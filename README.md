@@ -11,7 +11,7 @@ https://github.com/cobaltmods/Fallout34_Installer
 
 > **Beta:** setup, base conversion, and playing across all three
 > wastelands from one Vortex profile work. Automatic conversion of
-> newly added Fallout 3 / New Vegas mods is still being tested. If
+> newly added Fallout 3 / New Vegas mods works end to end. If
 > something stops, the Conversion tab explains why.
 
 ## Why use it?
@@ -19,7 +19,8 @@ https://github.com/cobaltmods/Fallout34_Installer
 - Fallout 34 gets a **dedicated copy of Fallout 4** and its own Vortex
   profiles. Your main Fallout 4 game is never touched.
 - Fallout 3, New Vegas, and Fallout 4 mods live in **one mod list**.
-  Fallout 3 / New Vegas mods are converted for you automatically.
+  Fallout 3 / New Vegas mods convert on Deploy, Play, or Convert
+  now — or right after install if you turn on automatic conversion.
 - **Play does the right thing**: it converts anything new, deploys,
   sorts your load order, then launches. If something can't convert, it
   tells you why instead of launching without your mods.
@@ -51,11 +52,11 @@ Updating works the same way: paste over, restart.
 2. **Add Fallout 34 in Vortex**, open its tab, and set the four paths:
    dedicated Fallout 4 copy, Fallout 3, New Vegas, and the installer
    folder. Suggestions are filled in where possible.
-3. **Check setup** until it reports no problems.
-4. **Install the prerequisites.** Each item has a Fix button opening
-   the correct download for your game version; downloads land in the
-   Fallout 34 profile automatically. Enable everything, deploy once,
-   and the list should read all **Present**.
+3. **Check setup** (top of the Fallout 34 tab) until it reports no
+   problems. Every problem is printed there with the fix to follow.
+4. **Install the required mods** (Tools & actions > Install required
+   mods). Downloads land in the Fallout 34 profile automatically.
+   Enable everything and deploy once.
 5. **Convert.** Click **Convert now** and watch the Conversion tab for
    live progress. If anything required is missing, it stops and says
    what to fix. Don't deploy or purge while it runs.
@@ -84,7 +85,7 @@ Updating works the same way: paste over, restart.
 
 - Fallout 34 as a separate Vortex game with its own profiles
 - Guided setup with path suggestions and a setup checker
-- Prerequisite list with Fix downloads matched to your game version
+- Required-mod downloads matched to your game version
 - Required Fallout 3 / New Vegas mods install from inside Fallout 34 —
   no switching games
 - Conversion run from Vortex, with live log and progress
@@ -102,23 +103,67 @@ Updating works the same way: paste over, restart.
 
 - **"Waiting on required mods" / "waiting on deployment"** — something
   required is missing, disabled, the wrong version, or not deployed.
-  The message names it; fix it from the Prerequisites list. "Waiting
+  The message names it; fix it via Tools & actions > Install required mods. "Waiting
   on deployment" fixes itself after one deploy.
 - **A mod is held back** — it needs another mod installed and enabled
   first. The message names it. Install it, deploy again, and both
   convert together.
 - **Conversion failed** — the Conversion tab names the mod and the
-  log. Other mods still convert; the game won't launch until the
-  failure is fixed or the mod is removed.
+  log. Partial converted output is deleted automatically; the
+  original mod and the failed log are kept, and the mod returns to
+  awaiting conversion. Other mods still convert; the game won't
+  launch until the failure is fixed or the mod is removed.
 - **Play won't launch** — on purpose, when conversion is waiting or
   failed. The notification and Conversion tab say why.
-- **External Changes dialog for `MCM\Settings\FallUI.ini`** — the game
-  saved its own settings. Choose **Use newer file**, then Confirm.
+- **Original files in a mod folder** — required Fallout 3 / New
+  Vegas prerequisite mods keep their original files (converted copy
+  lives in the Fallout 34 base mod); their folder carries a
+  `README - Installer Prerequisite.txt` explaining this. Converted
+  mods you add keep originals in a `Source Files` subfolder when
+  **Keep original files** is on (Fallout 34 tab > Conversion &
+  deployment, on by default), excluded from deployment and the
+  load order.
+- **Conversion timing** — **Convert mods automatically on install /
+  reinstall / enable** (Fallout 34 tab > Conversion & deployment)
+  is off by default, so you can build your mod list first; mods
+  stay Awaiting until you Deploy, Play, or Convert now. Play
+  always converts first. Turn it on to convert immediately after
+  installing, reinstalling, or enabling a mod.
+- **Hover help** — every setting, toggle and button on the Fallout
+  34 and Conversion tabs explains itself in plain language when
+  you hover over it; toggles and dropdowns also show a short
+  explanation underneath.
+- **External Changes** — handled automatically. Conversion and
+  game-written settings files are confirmed in the background
+  (newer file wins); no dialog to answer.
 - **Workshop Framework warning on Next Gen (1.10.984)** — wrong
-  version. Use the Prerequisites Fix button to get the right one.
+  version. Use Install required mods to get the right one.
 - **Version on the Fallout 34 tab doesn't match what you installed** —
   check that `%AppData%\Vortex\plugins\fallout34-support\index.js`
   exists, then restart Vortex.
+
+## Optional and community mods
+
+The Fallout 34 tab is for setup and management of the installer
+itself: Setup & paths, Optional components, Conversion &
+deployment, Downloads & deployment, and Tools & actions, plus a
+Community Supported Mods resource list. Optional components are
+part of the installer, not Nexus mods — they are placed by the
+initial setup and re-applied from that section. Installed
+components are ticked automatically and labelled; Apply skips
+them, and unticking cannot remove one (disable its plugin in
+the load order, or reconvert without it). Community mods
+are sourced from Nexus and treated as regular mods. The
+community section lists 55 mods: Classic NV Skill System (NVSS)
+plus 54 Fallout 3 mods the community has mod-converted and
+verified in game (source: the community conversion spreadsheet). Install the Fallout 3 entries
+like any Fallout 3 mod — they convert on Deploy/Play/Convert now. Classic NV Skill
+System (NVSS) is listed under Community Supported Mods. Use version **2.25 only** and install its
+listed needs. The Fallout 34 patch for it is built by the
+installer, not by mod conversion: tick **NVSS patch** in the Optional components
+subsection, then **Apply optional
+components**. That re-applies installer options without a full
+reconvert. Deploy afterwards.
 
 ## Limitations
 

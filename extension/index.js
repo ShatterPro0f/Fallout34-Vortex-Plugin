@@ -26,7 +26,7 @@ const { actions, fs, log, selectors, util } = require('vortex-api');
 const GAME_ID = 'fallout34';
 // Visible on the Fallout 34 tab + logged on activation so a stale
 // overtop install is provable from a screenshot/log (v0.3.19).
-const EXTENSION_VERSION = '0.3.38';
+const EXTENSION_VERSION = '0.3.59';
 // Health-check snapshot cache (v0.3.22, live testing: wall of
 // "Health check timed out" on Vortex load, native checks included).
 // Root cause: 16 dependency checks each ran a full dependencyEntries()
@@ -182,6 +182,7 @@ function healthStateFingerprint(api, extra) {
       const rec = records[id] || {};
       parts.push([id, rec.installerVersion || '', rec.sourceHash || '',
         rec.exitCode === undefined ? '' : rec.exitCode,
+        rec.complete ? 1 : 0, (rec.outputPlugins || []).join(','),
         rec.stale ? 1 : 0].join(':'));
     });
     return parts.join('|');
@@ -210,20 +211,20 @@ const NEXUS_PAGES = {
 // Optional installer components (--options ids, installer.ini [Optional.*]
 // + Plugin.<id> community add-ons; INSTALLER-NOTES Q1).
 const OPTIONAL_COMPONENTS = [
-  { id: 'SSRFix', label: 'SSR Fix - nicer reflections' },
-  { id: 'F34Online', label: 'Fallout 34 Online Multiplayer' },
-  { id: 'ReactorEnbInis', label: 'Reactor ENB tweaks' },
-  { id: 'FallUIGreen', label: 'FallUI: green Pip-Boy item colours' },
-  { id: 'RecommendedInis', label: 'Recommended view distances' },
-  { id: 'RecommendedInisGrids', label: 'Advanced: uGridsToLoad 7' },
-  { id: 'Precombines', label: 'Generate precombines & previs' },
-  { id: 'Plugin.casino_games', label: 'Gambling and Caravan' },
-  { id: 'Plugin.karma_patch', label: 'Karma patch' },
-  { id: 'Plugin.legendaries', label: 'Legendaries' },
-  { id: 'Plugin.nvss_patch', label: 'NVSS patch' },
-  { id: 'Plugin.power_armor', label: 'Power armor' },
-  { id: 'Plugin.settlements', label: 'Settlements' },
-  { id: 'Plugin.workbenches', label: 'Workbenches' },
+  { id: 'SSRFix', label: 'SSR Fix - nicer reflections', help: 'Fixes screen-space reflections (shiny/wet surfaces) in the converted worlds. The installer treats this as required.' },
+  { id: 'F34Online', label: 'Fallout 34 Online Multiplayer', help: 'Adds Fallout 34 Online multiplayer support. Only needed if you want to play online with others.', evidence: ['F34Online.esp'] },
+  { id: 'ReactorEnbInis', label: 'Reactor ENB tweaks', help: 'Settings tweaks for the Reactor ENB graphics preset. Only does anything if you use Reactor ENB.' },
+  { id: 'FallUIGreen', label: 'FallUI: green Pip-Boy item colours', help: 'Makes FallUI Pip-Boy item colours green, closer to Fallout 3 / New Vegas. Purely cosmetic.' },
+  { id: 'RecommendedInis', label: 'Recommended view distances', help: 'Raises view distances, grass density and shadow distance. Looks better, needs a stronger PC. Changes game settings files.' },
+  { id: 'RecommendedInisGrids', label: 'Advanced: uGridsToLoad 7', help: 'Loads more of the world around you at once (uGridsToLoad 7). More detail, heavier on performance and stability. Advanced — leave off unless you know you want it.' },
+  { id: 'Precombines', label: 'Generate precombines & previs', help: 'Combines scenery into bigger chunks so areas load faster with less stutter, like Fallout 4\'s own world. Recommended; generation adds time to conversion.' },
+  { id: 'Plugin.casino_games', label: 'Gambling and Caravan', help: 'Brings back gambling and Caravan card games from New Vegas.', evidence: ['F34_CasinoGames.esl'] },
+  { id: 'Plugin.karma_patch', label: 'Karma patch', help: 'Brings back the Karma system from Fallout 3 / New Vegas (good/evil reputation effects).', evidence: ['F34_KARMA.esp'] },
+  { id: 'Plugin.legendaries', label: 'Legendaries', help: 'Adds legendary enemies and legendary item effects to the converted worlds.', evidence: ['F34_Legendaries.esp'] },
+  { id: 'Plugin.nvss_patch', label: 'NVSS patch', help: 'Support patch for New Vegas Skill System (NVSS). Only tick if you install NVSS itself; see Community Supported Mods.', evidence: ['F34_NVSS.esp'] },
+  { id: 'Plugin.power_armor', label: 'Power armor', help: 'Classic-style power armour behaviour/frames for the converted worlds.', evidence: ['F34_ClassicPowerArmor_FO3.esp', 'F34_ClassicPowerArmor_FNV.esp'] },
+  { id: 'Plugin.settlements', label: 'Settlements', help: 'Lets you build settlements in the Capital Wasteland and Mojave, not just the Commonwealth.', evidence: ['F34_Settlements.esp'] },
+  { id: 'Plugin.workbenches', label: 'Workbenches', help: 'Adds weapon/armour workbench crafting support in the converted worlds.', evidence: ['F34_Workbenches.esp', 'F34_Workbenches_NV.esp'] },
 ];
 // Required FO4 mods as Vortex-native dependency rules (design decision:
 // Vortex should recognise these as mod dependencies, not our plugin
@@ -370,6 +371,531 @@ const REQUIRED_SOURCE_MODS = [
   { key: 'src-street-lights', game: 'fallout3', modType: 'f34-fo3-source', label: 'Fallout 3', name: 'Street Lights', modId: 8069, fileId: 72840, plugins: ['StreetLights*.esm', 'StreetLights*.esp'] },
 ];
 const SOURCE_MOD_TYPES = ['f34-fo3-source', 'f34-fnv-source'];
+// v0.3.55: prerequisite source mods keep original files in staging
+// (installer bakes converted copy into base mod) — label the folder
+// so Open in File Manager is not a mystery. Converted user mods can
+// keep originals in a 'Source Files' subfolder (setting, default on
+// for recovery); that subfolder is excluded from deployment (Vortex
+// file overrides + manifest reconcile), load order, plugin evidence,
+// hashing, and converter input.
+const SOURCE_FILES_DIR = 'Source Files';
+const PREREQUISITE_README = 'README - Installer Prerequisite.txt';
+function prerequisiteReadmeText(required) {
+  const name = (required && required.name) || 'This mod';
+  const game = (required && required.label) || 'Fallout 3 / New Vegas';
+  return [
+    'INSTALLER PREREQUISITE — DO NOT DELETE',
+    '',
+    `${name} is a required ${game} source mod for the Fallout 34`,
+    'installer. The files in this folder are the ORIGINAL mod files.',
+    'They stay here on purpose: the installer reads them from the',
+    'source game and bakes the converted copy into the Fallout 34',
+    'base mod, so there is no converted plugin in this folder.',
+    '',
+    'Do not delete or edit these files. Removing them breaks',
+    'reconversion and installer updates. To remove the mod, disable',
+    'or uninstall it in Vortex instead.',
+    '',
+  ].join('\r\n');
+}
+function ensurePrerequisiteReadmes(described, fsx) {
+  const f = fsx || nodeFs;
+  const written = [];
+  (described || []).forEach((desc) => {
+    if (!desc || !desc.dir || !isRequiredSourceDescriptor(desc)) return;
+    const required = REQUIRED_SOURCE_MODS.find(
+      (m) => m.key === desc.requiredSource)
+      || requiredSourceModForMod(desc.mod, desc.pluginNames);
+    const target = path.join(desc.dir, PREREQUISITE_README);
+    const text = prerequisiteReadmeText(required);
+    try {
+      let current = '';
+      try { current = f.readFileSync(target, 'utf8'); } catch (err) {}
+      if (current !== text) {
+        f.writeFileSync(target, text);
+        written.push(desc.id);
+      }
+    } catch (err) { /* labelling must never block deployment */ }
+  });
+  return written;
+}
+function listRelativeFiles(dir, fsx) {
+  const f = fsx || nodeFs;
+  const out = [];
+  const walk = (candidate, rel) => {
+    let entries = [];
+    try { entries = f.readdirSync(candidate, { withFileTypes: true }); }
+    catch (err) { return; }
+    entries.forEach((entry) => {
+      const name = typeof entry === 'string' ? entry : entry.name;
+      const r = rel ? `${rel}/${name}` : name;
+      const isDir = entry && typeof entry.isDirectory === 'function'
+        ? entry.isDirectory() : false;
+      if (isDir) walk(path.join(candidate, name), r);
+      else out.push(r);
+    });
+  };
+  walk(dir, '');
+  return out;
+}
+
+
+// Prerequisites tab sections (design ruling): Required /
+// Optional but Recommended / Community Supported Mods. The two
+// non-required catalogs share one entry shape so lists can grow
+// by adding data rows only:
+// { key, name, domain, modId?, url?, note?, pinnedVersion?,
+//   needs?, patchPlugin?, optionId?, evidence? }
+// evidence = verified plugin filename globs only (installer
+// payload/known_mods/perks scan, live base staging). Entries
+// without a known plugin filename rely on Nexus identity alone;
+// never invent evidence. v0.3.44: evidence in base staging,
+// dedicated Data, or an enabled mod's staging (converted
+// plugins) marks Present even when the mod arrived via the
+// installer rather than as a Vortex mod with Nexus identity
+// (live: F34Online.esp in base staging showed Install).
+// modId only where verified; otherwise url points at the source
+// list. Nothing in either catalog ever blocks conversion/Play.
+const COBALT_OPTIONAL_URL =
+  'https://github.com/cobaltmods/Fallout34_Installer'
+  + '#optional-but-recommended-mods';
+// Cobalt's "Optional but recommended mods" list (installer README).
+const OPTIONAL_BUT_RECOMMENDED_MODS = [
+  { key: 'campsite', name: 'Campsite - Simple Wasteland Camping', domain: 'fallout4', modId: 11734, evidence: ['Campsite.esp'] },
+  { key: 'more-grass', name: 'More Grass', domain: 'fallout4', evidence: ['More Grass*.esp'] },
+  { key: 'no-more-screen-blur', name: 'No More Screen Blur When Hit', domain: 'fallout4', evidence: ['NoBlurOnHit.esp'] },
+  { key: 'power-armor-classic-green', name: 'Power Armor Classic Green Interface', domain: 'fallout4' },
+  { key: 'reactor-enb', name: 'REACTOR - A Fallout 4 ENB', domain: 'fallout4', modId: 57321, evidence: ['ReactorENBWaterPatch*.esp'] },
+  { key: 'screen-flicker-killer', name: 'Screen Flicker Killer and no blur effect', domain: 'fallout4', evidence: ['Screen Flicker Killer_*.esp'] },
+  { key: 'synth-mules', name: 'Synth Mules - On-demand delivery', domain: 'fallout4' },
+  { key: 'true-storms', name: 'True Storms - Wasteland Edition', domain: 'fallout4', modId: 4472, evidence: ['TrueStormsFO4.esm'] },
+  { key: 'upscaling-custom', name: 'Upscaling Custom - DLSS/FSR/XeSS', domain: 'fallout4', modId: 99130 },
+  { key: 'vivid-weathers', name: 'Vivid Weathers - Fallout 4 Edition', domain: 'fallout4', modId: 15466, evidence: ['Vivid Weathers - FO4.esp'] },
+  { key: 'weather-synergy-2x', name: 'Weather Synergy - True Storms 2.x patch', domain: 'fallout4' },
+  { key: 'weather-synergy-merge', name: 'Weather Synergy - True Storms and Vivid Weathers merge patch', domain: 'fallout4', modId: 15908 },
+  { key: 'cube-experimental', name: 'Cube Experimental', domain: 'fallout3', note: 'Fallout 3 mod — converts like other FO3 mods', evidence: ['CubeExperimental*_F34.esp', 'CubeExperimental*_F34.esm', 'CubeExperimental*_F34.esl'] },
+  { key: 'custom-vector-maps', name: 'Custom Vector Maps (Monochrome version)', domain: 'fallout3', modId: 566 },
+];
+// Generic catalog rows. installedByModId keys are
+// "<domain>:<modId>" where the domain is known, bare modId where
+// it is not (harness/back-compat). evidencePlugins is a list of
+// plugin filenames found in base staging / dedicated Data /
+// enabled mods' staging; an entry whose verified evidence glob
+// matches is Present regardless of Nexus identity.
+function catalogEvidenceMatch(entry, evidencePlugins) {
+  const patterns = (entry && entry.evidence) || [];
+  if (!patterns.length) return '';
+  for (const name of evidencePlugins || []) {
+    if (patterns.some((pat) => globMatches(pat, name))) return name;
+  }
+  return '';
+}
+function buildCatalogEntries(catalog, installedByModId, sectionLabel,
+  evidencePlugins) {
+  return (catalog || []).map((m) => {
+    const map = installedByModId || {};
+    const inst = m.modId
+      ? (map[`${m.domain}:${m.modId}`] || map[m.modId]) : null;
+    const evidence = catalogEvidenceMatch(m, evidencePlugins);
+    const present = !!((inst && inst.enabled) || evidence);
+    return {
+      key: m.key, name: m.name, kind: 'catalog', optional: true,
+      missing: false,
+      state: present ? 'present' : 'not-installed',
+      statusLabel: present ? 'Present' : 'Optional',
+      requiredBy: sectionLabel,
+      version: m.pinnedVersion ? `${m.pinnedVersion} only` : 'latest',
+      url: m.modId
+        ? `${nexusModUrl(m.domain, m.modId)}?tab=files`
+        : (m.url || COBALT_OPTIONAL_URL),
+      fileHint: '', note: m.note || '',
+      detail: evidence && !(inst && inst.enabled)
+        ? `Detected from ${evidence} in the Fallout 34 install.`
+        : '',
+      evidencePlugin: evidence || '',
+    };
+  });
+}
+function catalogInstalledByModId(api) {
+  const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID]) || {};
+  const profile = activeFallout34Profile(api);
+  const modState = (profile && profile.modState) || {};
+  const out = {};
+  Object.values(mods).forEach((mod) => {
+    if (!mod || mod.id === BASE_MOD_ID) return;
+    if (!Object.prototype.hasOwnProperty.call(modState, mod.id)) return;
+    const attrs = mod.attributes || {};
+    const modId = Number(attrs.modId);
+    if (!modId) return;
+    const domain = String(attrs.downloadGame || attrs.domainName
+      || { fallout3: 'fallout3', newvegas: 'newvegas',
+        fallout4: 'fallout4' }[attrs.f34Origin] || '');
+    const rec = {
+      enabled: !!(modState[mod.id] && modState[mod.id].enabled),
+      version: String(attrs.version || attrs.modVersion || ''),
+    };
+    if (domain) out[`${domain}:${modId}`] = rec;
+    else out[modId] = rec;
+  });
+  return out;
+}
+// Plugin filenames that can prove an optional/community entry is
+// already present: base mod staging (installer options land
+// there), dedicated Data (deployed), and every enabled profile
+// mod's staging root (converted plugins, FO4-native plugins).
+// Top level only; failures are evidence-only and ignored.
+function catalogEvidencePluginNames(api) {
+  const names = new Set();
+  const addDir = (dir) => {
+    if (!dir) return;
+    let entries = [];
+    try { entries = nodeFs.readdirSync(dir); } catch (err) { return; }
+    entries.forEach((name) => {
+      if (/\.(esp|esm|esl)$/i.test(name)) names.add(name);
+    });
+  };
+  try {
+    const settings = getSettings(api);
+    const staging = stagingPath(api);
+    if (staging) {
+      addDir(path.join(staging, BASE_MOD_ID));
+      addDir(path.join(staging, 'Fallout 34'));
+      const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID]) || {};
+      const profile = activeFallout34Profile(api);
+      const modState = (profile && profile.modState) || {};
+      Object.values(mods).forEach((mod) => {
+        if (!mod || mod.id === BASE_MOD_ID) return;
+        if (!(modState[mod.id] && modState[mod.id].enabled)) return;
+        addDir(path.join(staging, mod.id));
+      });
+    }
+    if (settings.dedicatedFo4Path) {
+      addDir(path.join(settings.dedicatedFo4Path, 'Data'));
+    }
+  } catch (err) {
+    log('warn', 'fallout34: catalog evidence scan failed', err);
+  }
+  return [...names];
+}
+// Optional / recommended mods (v0.3.39): shown under Prerequisites
+// but NEVER blocking — not in dependencyEntries, the conversion
+// gate, missing-prerequisite notifications, or Play checks.
+// NVSS evidence (installer 0.9.213 community plugin manifest
+// payload/community_plugins/nvss_patch/f34plugin.json): NVSS is a
+// Fallout 4 mod (Classic NV Skill System, Nexus fallout4 89337),
+// not a New Vegas mod and nothing is converted. The Fallout 34
+// patch is a community plugin (Plugin.nvss_patch, default OFF)
+// built by the installer at conversion time into F34_NVSS.esp; it
+// is not present unless that option was selected, and the mod
+// converter never applies it. Adding it later needs no full
+// reconvert: install NVSS + its needs, tick "NVSS patch" under
+// Optional components, then re-apply optional components
+// (installer --options-only, no conversion). Version pinned to
+// exactly 2.25 (installer notice + 0.9.195 release notes: older
+// or newer breaks the game slowly; saves self-repair on 2.25).
+// No file_id is pinned (unverified) — Fix opens the files tab.
+const COMMUNITY_SUPPORTED_MODS = [
+  {
+    key: 'nvss', name: 'Classic NV Skill System (NVSS)',
+    modIds: [89337], domain: 'fallout4', pinnedVersion: '2.25',
+    plugin: 'Classic Skill System.esp', patchPlugin: 'F34_NVSS.esp',
+    optionId: 'Plugin.nvss_patch',
+    needs: [
+      { name: 'Garden of Eden Papyrus Script Extender', modId: 74160 },
+      { name: 'RobCo Patcher', modId: 69798 },
+      { name: 'Runtime Database (RobCo Patcher needs it)', modId: 108394 },
+      { name: 'Perk Conditions Framework', modId: 109515 },
+      { name: 'LevelUpMenuEx (already a prerequisite)', modId: 28822 },
+    ],
+  },
+];
+// Proven Fallout 3 rows from the community conversion spreadsheet
+// (full structured copy: COMMUNITY-MODS.md; source:
+// https://docs.google.com/spreadsheets/d/19KZxvdAAQ-u3bdwpHom1uUzdIMuByr_BqFWrzwG6fIY/export?format=csv&gid=0
+// — the sheet carries no last-updated date). Included ONLY where
+// the sheet records Mod convert = X and Verified in game = X with
+// no warning comment (do-not-install / broken / error / crash /
+// CTD / doesn't-work / unable / visual-bugs / only-works-with-
+// full-convert). Game-convert-only rows are excluded: this
+// extension converts installed mods with the mod converter, so
+// only mod-convert evidence proves that route. 54 of 204 sheet
+// rows qualify; deduped by modId. No file_id is pinned for any
+// row (unverified) — Install opens the Nexus files tab. These
+// render through buildCatalogEntries, merged after the NVSS row
+// above; like NVSS they never block conversion or Play.
+const COMMUNITY_SUPPORTED_FO3_MODS = [
+  { key: 'fo3-19864', name: 'FO3 Flora Overhaul', domain: 'fallout3', modId: 19864, note: 'Fallout 3 · Texture overall · mod-converted, verified in game' },
+  { key: 'fo3-27730', name: 'Vurt\'s Animated Flora Overhaul', domain: 'fallout3', modId: 27730, note: 'Fallout 3 · Texture overall · mod-converted, verified in game' },
+  { key: 'fo3-12056', name: 'NMCs_Texture_Pack_for_FO3', domain: 'fallout3', modId: 12056, note: 'Fallout 3 · Texture overall · mod-converted, verified in game' },
+  { key: 'fo3-18101', name: 'MGs Neat Clutter', domain: 'fallout3', modId: 18101, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-19949', name: 'Precision Collision - Clutter', domain: 'fallout3', modId: 19949, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-23943', name: '4K Capital Wastescape', domain: 'fallout3', modId: 23943, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-19361', name: 'Decorative items', domain: 'fallout3', modId: 19361, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-22323', name: '6IXES Clutter Texture Pack', domain: 'fallout3', modId: 22323, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-21946', name: 'Collision Meshes', domain: 'fallout3', modId: 21946, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-23022', name: 'Zeta Clutter Items', domain: 'fallout3', modId: 23022, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-4157', name: 'Typewritter', domain: 'fallout3', modId: 4157, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-6894', name: 'Retextured Clutter Collection', domain: 'fallout3', modId: 6894, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-11922', name: 'Violin Retextured', domain: 'fallout3', modId: 11922, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-12378', name: 'Bobbleheads Retextured', domain: 'fallout3', modId: 12378, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-13036', name: 'Schematics', domain: 'fallout3', modId: 13036, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-15704', name: 'Detailed Collisions', domain: 'fallout3', modId: 15704, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-22904', name: 'Coffee Maker Retextured and improved', domain: 'fallout3', modId: 22904, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-24550', name: 'The Divine Bomb of Atom', domain: 'fallout3', modId: 24550, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-24551', name: 'High Quality Metal Barrels', domain: 'fallout3', modId: 24551, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-24702', name: 'Vault Meshes Vanilla Improved', domain: 'fallout3', modId: 24702, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-25893', name: 'Fallout 3 Billboards HD', domain: 'fallout3', modId: 25893, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-25907', name: 'Posters HD', domain: 'fallout3', modId: 25907, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-25924', name: 'FO3 Graffiti Redone', domain: 'fallout3', modId: 25924, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-26826', name: 'Suburban Furniture HD Collection', domain: 'fallout3', modId: 26826, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-26968', name: 'Fire Barrels', domain: 'fallout3', modId: 26968, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-27324', name: 'Sandbag', domain: 'fallout3', modId: 27324, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-27330', name: 'Clutter Collection', domain: 'fallout3', modId: 27330, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-27339', name: 'All Fridges', domain: 'fallout3', modId: 27339, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-27344', name: 'Bearly Hurts - HD Bear Traps', domain: 'fallout3', modId: 27344, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-27389', name: 'Improved Paintings', domain: 'fallout3', modId: 27389, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-21210', name: 'Pickable and placeable ashtray with cigar', domain: 'fallout3', modId: 21210, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-20436', name: 'Smaller Holotapes', domain: 'fallout3', modId: 20436, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-24546', name: 'Vanilla Hair Retextured', domain: 'fallout3', modId: 24546, note: 'Fallout 3 · NPCs textures and meshes · mod-converted, verified in game' },
+  { key: 'fo3-27783', name: 'Bounty System', domain: 'fallout3', modId: 27783, evidence: ['Bounty System*_F34.esp'], note: 'Fallout 3 · Content · mod-converted, verified in game' },
+  { key: 'fo3-27527', name: 'Outcasts - Infinitum', domain: 'fallout3', modId: 27527, note: 'Fallout 3 · Content · mod-converted, verified in game' },
+  { key: 'fo3-27530', name: 'Reilly\'s rangers - Infinitum', domain: 'fallout3', modId: 27530, note: 'Fallout 3 · Content · mod-converted, verified in game' },
+  { key: 'fo3-27521', name: 'Brotherhood of Steel - Infinitum', domain: 'fallout3', modId: 27521, note: 'Fallout 3 · Content · mod-converted, verified in game' },
+  { key: 'fo3-27772', name: 'Rivet City Waterfront', domain: 'fallout3', modId: 27772, note: 'Fallout 3 · Content · mod-converted, verified in game' },
+  { key: 'fo3-24352', name: 'Installation 101', domain: 'fallout3', modId: 24352, note: 'Fallout 3 · Content · mod-converted, verified in game' },
+  { key: 'fo3-24351', name: 'Jin\'s Revenge', domain: 'fallout3', modId: 24351, note: 'Fallout 3 · Content · mod-converted, verified in game' },
+  { key: 'fo3-19249', name: 'Early Enclave', domain: 'fallout3', modId: 19249, note: 'Fallout 3 · Content · mod-converted, verified in game' },
+  { key: 'fo3-19253', name: 'Enhanced Enclave Encampments', domain: 'fallout3', modId: 19253, note: 'Fallout 3 · Content · mod-converted, verified in game' },
+  { key: 'fo3-19433', name: 'Vault 691', domain: 'fallout3', modId: 19433, note: 'Fallout 3 · Content · mod-converted, verified in game' },
+  { key: 'fo3-25713', name: 'Mole Rat Raider Race Improved', domain: 'fallout3', modId: 25713, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
+  { key: 'fo3-25746', name: 'Shanty Arefu', domain: 'fallout3', modId: 25746, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
+  { key: 'fo3-24152', name: 'Army Trucks Overhaul', domain: 'fallout3', modId: 24152, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
+  { key: 'fo3-24161', name: 'Megaton - Beyond the Walls', domain: 'fallout3', modId: 24161, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
+  { key: 'fo3-24144', name: 'Floating Fix', domain: 'fallout3', modId: 24144, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
+  { key: 'fo3-24163', name: 'Ships of the sea', domain: 'fallout3', modId: 24163, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
+  { key: 'fo3-5253', name: 'Delay DLC', domain: 'fallout3', modId: 5253, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
+  { key: 'fo3-27060', name: 'Paradise Falls Expanded', domain: 'fallout3', modId: 27060, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
+  { key: 'fo3-27314', name: 'Living Canterburry Commons', domain: 'fallout3', modId: 27314, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
+  { key: 'fo3-27833', name: 'Capital Skyline', domain: 'fallout3', modId: 27833, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
+  { key: 'fo3-25267', name: 'The Megaton Walkway', domain: 'fallout3', modId: 25267, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
+];
+function nvssGuidance(patchPresent) {
+  return 'Optional — never blocks conversion or Play. Use version '
+    + '2.25 only; older or newer breaks the game slowly (saves '
+    + 'self-repair once 2.25 is installed). Also install its '
+    + 'needs: Garden of Eden Papyrus Script Extender (74160), '
+    + 'RobCo Patcher (69798), Runtime Database (108394), Perk '
+    + 'Conditions Framework (109515); LevelUpMenuEx is already a '
+    + 'prerequisite. The Fallout 34 patch (F34_NVSS.esp) is built '
+    + 'by the installer only — installing NVSS alone does not add '
+    + 'it, and mod conversion does not apply it. '
+    + (patchPresent
+      ? 'Patch plugin detected in the dedicated copy / base mod.'
+      : 'No patch plugin detected: tick "NVSS patch" under '
+        + 'Conversion > Optional components, then "Apply optional '
+        + 'components" — that re-applies installer options '
+        + '(--options-only) with no full reconvert.');
+}
+// Pure optional-row builder. input: { installed, enabled, version,
+// patchPresent } for the NVSS entry. missing is always false.
+function buildOptionalEntries(input) {
+  const o = input || {};
+  return COMMUNITY_SUPPORTED_MODS.map((m) => {
+    const version = String(o.version || '').trim();
+    const wrongVersion = !!o.installed && !!version
+      && version !== m.pinnedVersion;
+    let state; let statusLabel;
+    if (!o.installed) { state = 'not-installed'; statusLabel = 'Optional'; }
+    else if (wrongVersion) { state = 'wrong-version'; statusLabel = 'Wrong version'; }
+    else if (!o.enabled) { state = 'disabled'; statusLabel = 'Disabled'; }
+    else if (!o.patchPresent) { state = 'present-no-patch'; statusLabel = 'Patch not applied'; }
+    else { state = 'present'; statusLabel = 'Present'; }
+    return {
+      key: m.key, name: m.name, kind: 'optional', optional: true,
+      missing: false, state, statusLabel,
+      requiredBy: 'Community Supported Mods',
+      version: `${m.pinnedVersion} only`
+        + (version ? ` (installed: ${version})` : ''),
+      url: `${nexusModUrl(m.domain, m.modIds[0])}?tab=files`,
+      fileHint: `the ${m.pinnedVersion} file on the files tab`,
+      note: '', detail: nvssGuidance(!!o.patchPresent),
+      patchPresent: !!o.patchPresent, wrongVersion,
+    };
+  });
+}
+function optionalEntries(api) {
+  try {
+    const settings = getSettings(api);
+    const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID]) || {};
+    const profile = activeFallout34Profile(api);
+    const modState = (profile && profile.modState) || {};
+    let installed = false; let enabled = false; let version = '';
+    Object.values(mods).forEach((mod) => {
+      if (!mod || mod.id === BASE_MOD_ID) return;
+      const attrs = mod.attributes || {};
+      if (!COMMUNITY_SUPPORTED_MODS[0].modIds.includes(Number(attrs.modId))) return;
+      if (!Object.prototype.hasOwnProperty.call(modState, mod.id)) return;
+      installed = true;
+      if (modState[mod.id] && modState[mod.id].enabled) enabled = true;
+      version = String(attrs.version || attrs.modVersion || version || '');
+    });
+    if (!installed
+      && catalogEvidenceMatch(
+        { evidence: [COMMUNITY_SUPPORTED_MODS[0].plugin] },
+        catalogEvidencePluginNames(api))) {
+      installed = true; enabled = true;
+    }
+    let patchPresent = false;
+    const candidates = [];
+    if (settings.dedicatedFo4Path) {
+      candidates.push(path.join(settings.dedicatedFo4Path, 'Data', 'F34_NVSS.esp'));
+    }
+    try {
+      const staging = stagingPath(api);
+      if (staging) {
+        candidates.push(path.join(staging, BASE_MOD_ID, 'F34_NVSS.esp'));
+        candidates.push(path.join(staging, 'Fallout 34', 'F34_NVSS.esp'));
+      }
+    } catch (err) { /* evidence only */ }
+    patchPresent = candidates.some((f) => {
+      try { return nodeFs.existsSync(f); } catch (err) { return false; }
+    });
+    return buildOptionalEntries({ installed, enabled, version, patchPresent });
+  } catch (err) {
+    log('warn', 'fallout34: optionalEntries failed', err);
+    return buildOptionalEntries({});
+  }
+}
+// Re-apply installer optional components without reconverting
+// (installer --options-only). This is how a community-plugin
+// patch such as NVSS is added after the base conversion.
+// v0.3.43: Apply must respect ticked + already-installed state.
+// Pure planner (harness): selected = ticked ids, installed = ids with
+// evidence present. Only ticked-not-installed run.
+// v0.3.46 (live): installed components are shown ticked automatically
+// (evidence/applied list), so the user never searches for which of
+// the installed ones to tick. Effective ticked set = user-ticked
+// union installed, in catalog order, unknown ids dropped. Display
+// and Apply both use it; Apply still skips installed, so ticking by
+// detection never re-applies anything. Unticking an installed
+// component is not offered: --options-only cannot remove one, so
+// installed rows render ticked + labelled + disabled with guidance.
+function effectiveOptionalSelection(selected, installed) {
+  const wanted = new Set([...(selected || []), ...(installed || [])]);
+  return OPTIONAL_COMPONENTS.map((o) => o.id)
+    .filter((id) => wanted.has(id));
+}
+function planOptionalApply(selected, installed) {
+  const sel = (selected || []).filter((id) =>
+    OPTIONAL_COMPONENTS.some((o) => o.id === id));
+  const inst = new Set(installed || []);
+  const toApply = sel.filter((id) => !inst.has(id));
+  const skipped = sel.filter((id) => inst.has(id));
+  return { selected: sel, toApply, skipped,
+    action: !sel.length ? 'none-selected'
+      : (!toApply.length ? 'all-installed' : 'apply') };
+}
+function optionalLabel(id) {
+  const o = OPTIONAL_COMPONENTS.find((x) => x.id === id);
+  return o ? o.label : id;
+}
+// Detect installed components from evidence files in base staging or
+// dedicated Data, plus ids recorded after a successful apply.
+function detectInstalledOptionalComponents(api, settings) {
+  const installed = new Set(
+    (settings && settings.appliedOptionalComponents) || []);
+  const roots = [];
+  try {
+    const staging = stagingPath(api);
+    if (staging) {
+      roots.push(path.join(staging, BASE_MOD_ID));
+      roots.push(path.join(staging, 'Fallout 34'));
+    }
+  } catch (err) { /* evidence only */ }
+  if (settings && settings.dedicatedFo4Path) {
+    roots.push(path.join(settings.dedicatedFo4Path, 'Data'));
+  }
+  OPTIONAL_COMPONENTS.forEach((opt) => {
+    (opt.evidence || []).forEach((file) => {
+      if (roots.some((r) => {
+        try { return nodeFs.existsSync(path.join(r, file)); }
+        catch (err) { return false; }
+      })) installed.add(opt.id);
+    });
+  });
+  return [...installed];
+}
+async function applyOptionalComponents(api) {
+  const settings = getSettings(api);
+  const installedComponents = detectInstalledOptionalComponents(
+    api, settings);
+  const plan = planOptionalApply(
+    effectiveOptionalSelection(settings.optionsSelected || [],
+      installedComponents),
+    installedComponents);
+  if (plan.action === 'none-selected') {
+    api.sendNotification({
+      id: 'fallout34-options-applied', type: 'warning',
+      title: 'No optional components ticked',
+      message: 'Tick components under Fallout 34 tab > Optional '
+        + 'components first (installed components are ticked '
+        + 'automatically). Nothing was run.',
+    });
+    return { ok: false, noneSelected: true, plan };
+  }
+  if (plan.action === 'all-installed') {
+    api.sendNotification({
+      id: 'fallout34-options-applied', type: 'success',
+      title: 'Optional components already installed',
+      message: plan.skipped.map(optionalLabel).join(', ')
+        + ' — already present, nothing re-applied.',
+    });
+    return { ok: true, allInstalled: true, plan };
+  }
+  const lines = ['Apply these optional components (no reconvert)?',
+    '', ...plan.toApply.map((id) => `- ${optionalLabel(id)}`)];
+  if (plan.skipped.length) {
+    lines.push('', 'Already installed, skipped:',
+      ...plan.skipped.map((id) => `- ${optionalLabel(id)}`));
+  }
+  const choice = await api.showDialog('question',
+    'Fallout 34 — apply optional components',
+    { text: lines.join('\n') }, [{ label: 'Cancel' }, { label: 'Apply' }]);
+  if (!choice || choice.action !== 'Apply') {
+    return { ok: false, cancelled: true, plan };
+  }
+  const result = await runInstallerSilent(api,
+    { optionsOnly: true, optionsOverride: plan.toApply });
+  if (result && result.ok) {
+    const applied = [...new Set([
+      ...(settings.appliedOptionalComponents || []), ...plan.toApply])];
+    setSetting(api, 'appliedOptionalComponents', applied);
+    api.sendNotification({
+      id: 'fallout34-options-applied', type: 'success',
+      title: 'Fallout 34 optional components applied',
+      message: plan.toApply.map(optionalLabel).join(', ')
+        + ' applied without reconverting. Deploy, then check '
+        + 'the load order.',
+    });
+  } else if (result && result.alreadyRunning) {
+    api.sendNotification({
+      id: 'fallout34-options-applied', type: 'warning',
+      title: 'Fallout 34 installer already running',
+      message: 'Wait for the current conversion to finish, then apply '
+        + 'optional components again.',
+    });
+  } else {
+    api.sendNotification({
+      id: 'fallout34-options-applied', type: 'warning',
+      title: 'Applying optional components failed',
+      message: 'See the Conversion tab log. No reconversion was '
+        + 'started. Check the installer folder and selected '
+        + 'optional components, then retry.',
+    });
+  }
+  return result;
+}
+
 // Identify a required source mod from a Fallout 34 profile mod entry.
 // Primary: Nexus modId match with a compatible (or routing-overwritten
 // / absent) domain. Fallback: staging plugin filename matching the
@@ -844,18 +1370,136 @@ const SETTING_DEFAULTS = {
   moveFiles: false,        // --move
   keepWorkFolder: true,
   offerImportOnDownload: true,
-  autoConvert: true,       // conversion pipeline intercepts will-deploy
+  autoConvert: false,      // v0.3.57 default off: build list first;
+                           // Deploy/Play/Convert now still convert
   routeDownloads: true,    // FO3/NV/FO4 downloads land in F34 while active
   lootSort: true,          // LOOT autosort after deploy / before Play
   redirectLaunch: false,   // LOCALAPPDATA-redirect launch (test first)
   optionsTouched: false,   // false = omit --options (installer defaults)
   optionsSelected: [],
+  appliedOptionalComponents: [],
+  cancelConfirmHidden: false, // v0.3.50 Don't show again on cancel dialog
+  keepOriginalFiles: true, // v0.3.55 originals in 'Source Files' subfolder
 };
 
 // Work-folder help text (live-test question: "what is it, must I
 // create it?" — answer: no, never; installer creates/manages it).
 const WORK_FOLDER_HINT = 'Conversion cache. Leave blank — the installer '
   + 'creates it automatically; you never need to create it.';
+
+// v0.3.58: plain-language hover help for every setting/toggle/button
+// on the Fallout 34 and Conversion tabs. Shown as a tooltip (title)
+// and, for toggles/selects, a short help line under the control.
+// Wording assumes no knowledge of installer/plugin internals.
+const HELP_TEXTS = {
+  dedicatedFo4Path: 'Your separate copy of Fallout 4 that Fallout 34 '
+    + 'lives in. It must contain Fallout4.exe. Your main Fallout 4 '
+    + 'install is never touched — do not point this at it.',
+  fo3Path: 'Your Fallout 3 install folder (the one containing '
+    + 'Fallout3.exe). Fallout 34 is converted from these game files; '
+    + 'nothing here is changed.',
+  fnvPath: 'Your Fallout New Vegas install folder (the one containing '
+    + 'FalloutNV.exe). Fallout 34 is converted from these game files; '
+    + 'nothing here is changed.',
+  installerPath: 'Folder containing Fallout34Setup.exe, the Fallout 34 '
+    + 'installer from the Cobalt Discord. This extension runs it for '
+    + 'you; you do not need to run it yourself.',
+  workFolder: WORK_FOLDER_HINT + ' It can grow large during '
+    + 'conversion, so only set it if the default drive is short on '
+    + 'space.',
+  autoConvert: 'Off (default): build your mod list first — installing, '
+    + 'reinstalling, or enabling mods does not start conversion. '
+    + 'Deploy, Play, or Convert now converts everything awaiting. '
+    + 'On: conversion also starts automatically after '
+    + 'install/reinstall/enable.',
+  keepOriginalFiles: 'Converted Fallout 3 / New Vegas mods keep their '
+    + 'original files in a Source Files subfolder, excluded from '
+    + 'deployment and the load order. Turn off to remove them; '
+    + 'reconversion still uses the preserved source cache.',
+  packaging: 'How converted mod files are stored. BA2 archives '
+    + '(recommended) pack files into Fallout 4 archive files — '
+    + 'faster loading, fewer loose files. Loose files leaves every '
+    + 'file separate, which is easier to inspect or patch by hand. '
+    + 'Applies to conversions run after you change it.',
+  lodQuality: 'Detail of distant scenery (buildings and terrain seen '
+    + 'from far away) generated during conversion. Higher looks '
+    + 'better far away but conversion takes longer and uses more '
+    + 'disk. Medium is the installer default.',
+  maxSpeed: 'Lets the installer use all CPU cores at high priority '
+    + 'during conversion. Faster, but the PC may feel sluggish '
+    + 'until it finishes. Memory limits still apply.',
+  moveFiles: 'Moves converted files into place instead of copying '
+    + 'them. Faster and saves disk space, but the copies in the '
+    + 'work folder are not kept, so some recovery/retry paths have '
+    + 'less to fall back on. Leave off if unsure.',
+  routeDownloads: 'While Fallout 34 is the active game, Fallout 3, '
+    + 'New Vegas and Fallout 4 downloads from Nexus are added to '
+    + 'Fallout 34 instead of their own games, so all three kinds of '
+    + 'mods live in one mod list. Turn off if you also manage those '
+    + 'games separately in Vortex.',
+  offerImportOnDownload: 'Only matters when download routing above '
+    + 'is off: when a Fallout 3 / New Vegas / Fallout 4 download '
+    + 'finishes while Fallout 34 is active, Vortex asks whether to '
+    + 'import it into Fallout 34.',
+  lootSort: 'After deploying, automatically sorts the load order '
+    + 'with LOOT (a load-order sorting tool) so plugins load in a '
+    + 'safe order. First sort is fed the installer load order; '
+    + 'LOOT handles it from there. Off preserves your manual drag '
+    + 'order.',
+  redirectLaunch: 'Experimental. Launches with a separate plugin-list '
+    + 'folder for Fallout 34, so its plugins.txt/loadorder.txt '
+    + 'cannot mix with your main Fallout 4 list. Leave off unless '
+    + 'you are testing it — if the game ignores the redirect, '
+    + 'plugins may not load.',
+  checkSetup: 'Runs every setup check (folders, game version, '
+    + 'required mods, pending conversions, missing masters) and '
+    + 'prints each problem with the fix to follow.',
+  cancelConversion: 'Stops the running conversion. Progress is '
+    + 'removed, partial output is deleted, original mods and the '
+    + 'log are kept, and the mods must convert again later.',
+  applyOptional: 'Adds the ticked optional components that are not '
+    + 'installed yet, without reconverting the games. Installed '
+    + 'components are skipped. Deploy afterwards.',
+  convertNow: 'Converts everything awaiting conversion now: the base '
+    + 'games if needed, then enabled Fallout 3 / New Vegas mods. '
+    + 'Can take a long time for the base games.',
+  sortLoot: 'Sorts the load order with LOOT now, so plugins load in '
+    + 'a safe order. Your manual drag order is replaced by the '
+    + 'sorted order.',
+  installRequired: 'Shows the mods Fallout 34 requires and lets you '
+    + 'download/install the missing ones at the right version for '
+    + 'your game.',
+  importDownloads: 'Brings Fallout 3 / New Vegas / Fallout 4 mods you '
+    + 'already downloaded for those games into Fallout 34.',
+  launch: 'Starts Fallout 34 through F4SE. Anything awaiting '
+    + 'conversion converts and deploys first; the game only '
+    + 'launches once everything is ready.',
+  resetConversion: 'Deletes converted output so the games/mods '
+    + 'convert again from scratch. Your original mods and downloads '
+    + 'are kept. Asks for confirmation first.',
+  removeManagement: 'Stops Vortex managing Fallout 34 and removes '
+    + 'its converted files and records. Your main Fallout 4, '
+    + 'Fallout 3 and New Vegas installs are not touched. Asks for '
+    + 'confirmation first.',
+  viewSetup: 'Opens the Fallout 34 tab: setup checks, folders, '
+    + 'optional components and settings.',
+  openLog: 'Opens the full conversion log file — the detailed '
+    + 'record to send when reporting a conversion problem.',
+  openLogLocation: 'Opens the folder containing the conversion log '
+    + 'in File Explorer, with the log file selected.',
+  back: 'Returns to the tab you were on before conversion started.',
+  retryConversion: 'Runs conversion again for everything still '
+    + 'awaiting it.',
+  catalogFilter: 'Type part of a mod name to narrow the Community '
+    + 'Supported Mods list.',
+  catalogInstall: 'Opens this mod on Nexus so you can download it. '
+    + 'It then installs like a regular mod and converts on '
+    + 'Deploy/Play/Convert now if needed.',
+  catalogFix: 'Opens this mod on Nexus — the installed copy is '
+    + 'missing or the wrong version/file.',
+  browse: 'Pick the folder with a file dialog instead of typing '
+    + 'the path.',
+};
 
 const ACT_SET_SETTING = 'F34_SET_SETTING';
 const ACT_MARK_IMPORTED = 'F34_MARK_IMPORTED';
@@ -915,6 +1559,7 @@ const persistentReducer = {
     staleConvertedCheck: null,
     blockedPlugins: [],
     blockedPluginsByProfile: {},
+    autoConvertDefaultMigratedV57: false,
   },
 };
 
@@ -1492,6 +2137,23 @@ function getPersistent(api) {
 function setSetting(api, key, value) {
   api.store.dispatch({ type: ACT_SET_SETTING, payload: { key, value } });
 }
+// v0.3.57: autoConvert shipped default-on through .56, so a stored
+// true is the old default, not necessarily a user choice. One-time
+// migration to the new default (off: build the mod list first, then
+// Deploy/Play/Convert now). Turning it back on afterwards sticks.
+function migrateAutoConvertDefault(api) {
+  try {
+    if (getPersistent(api).autoConvertDefaultMigratedV57) return false;
+    setSetting(api, 'autoConvert', false);
+    setPersistent(api, 'autoConvertDefaultMigratedV57', true);
+    log('info', 'fallout34: Convert mods automatically defaulted '
+      + 'off (v0.3.57); Deploy/Play/Convert now still convert', {});
+    return true;
+  } catch (err) {
+    log('warn', 'fallout34: autoConvert migration failed', err);
+    return false;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Pure helpers (exported for the Node test harness).
@@ -1515,7 +2177,10 @@ function buildInstallerArgs(settings, opts) {
   if (o.appdataDir) args.push('--appdata', o.appdataDir);
   if (settings.workFolder) args.push('--work', settings.workFolder);
   if (o.update) args.push('--update');
-  if (settings.optionsTouched) {
+  if (o.optionsOverride) {
+    args.push('--options', o.optionsOverride.length
+      ? o.optionsOverride.join(',') : 'none');
+  } else if (settings.optionsTouched) {
     const ids = settings.optionsSelected || [];
     args.push('--options', ids.length ? ids.join(',') : 'none');
   }
@@ -1535,10 +2200,13 @@ function buildInstallerArgs(settings, opts) {
 // is not on PATH under our spawn — the NV test mod crashed in
 // convert_world_maps -> _write_dds with WinError 2 AFTER writing
 // its converted .esp, and the FO3 test mod's 3 texture failures were the
-// same missing helper. Strings audit: convert_mod accepts
-// --texconv/--ffmpeg and F34P_TEXCONV/F34P_FFMPEG env. Pass all
-// three surfaces (args, env, PATH prepend) so child processes
-// (build_plugin.py --jobs 1) inherit a working lookup.
+// same missing helper. v0.3.42 correction (live .41): convert_mod.py
+// does NOT accept --texconv/--ffmpeg (exit 2, unrecognized arguments;
+// usage is --mod/--check/--out/--game/--name/--work/--loose/--jobs/
+// --f34 only) — those flags belong to another installer entry point
+// and the strings audit misled. Helpers are found via
+// F34P_TEXCONV/F34P_FFMPEG env + payload/bin PATH prepend only, so
+// child processes (build_plugin.py --jobs 1) inherit the lookup.
 function installerBinDir(settings) {
   return settings && settings.installerPath
     ? path.join(settings.installerPath, 'payload', 'bin') : '';
@@ -1548,11 +2216,7 @@ function buildConvertModArgs(settings, o) {
     '--game', o.game];
   if (o.f34Dir) args.push('--f34', o.f34Dir);
   if (o.workDir) args.push('--work', o.workDir);
-  const bin = installerBinDir(settings);
-  if (bin) {
-    args.push('--texconv', path.join(bin, 'texconv.exe'));
-    args.push('--ffmpeg', path.join(bin, 'ffmpeg.exe'));
-  }
+  // No --texconv/--ffmpeg args: convert_mod.py rejects them (v0.3.42).
   if (settings.packaging === 'loose') args.push('--loose');
   return args;
 }
@@ -1561,7 +2225,8 @@ function buildConvertModArgs(settings, o) {
 // (design decision, .34 the NV test mod). Never discard that silently — name the stage.
 function describeConvertFailure(tail) {
   const text = String(tail || '');
-  const wrote = /wrote .*?([\w .\-]+\.(?:esp|esm|esl)):/i.exec(text);
+  const wroteNames = parseConvertedPluginWrites(text);
+  const wrote = wroteNames.length ? [null, wroteNames[0]] : null;
   const texFail = (text.match(/texture failed:/g) || []).length;
   let stage = '';
   if (/convert_world_maps|world_map_texture|_write_dds/.test(text)) {
@@ -1618,10 +2283,19 @@ function buildConvertModEnv(settings, origin) {
     env.F34_FNV_DATA = path.join(settings.fnvPath, 'Data');
   }
   // v0.3.35: texconv/ffmpeg helpers in payload/bin (see
-  // buildConvertModArgs). Env names from strings audit; PATH
+  // buildConvertModArgs). Env + PATH only, never CLI args; PATH
   // prepend preserves the inherited PATH for child processes.
   const bin = installerBinDir(settings);
   if (bin) {
+    // v0.3.50 evidence (f34conv.exe 0.9.213 strings, f34/paths.py):
+    // TEXCONV = env F34_TEXCONV or TOOLS_DIR/texconv.exe, TOOLS_DIR =
+    // env F34_TOOLS_DIR or <repo>/_tools (absent in shipped layout,
+    // helpers live in payload/bin). F34P_* is the installer-entry
+    // config mapping; convert_mod children read F34_* directly, which
+    // is why .42-.49 still hit WinError 2 in _write_dds. Set both.
+    env.F34_TEXCONV = path.join(bin, 'texconv.exe');
+    env.F34_FFMPEG = path.join(bin, 'ffmpeg.exe');
+    env.F34_TOOLS_DIR = bin;
     env.F34P_TEXCONV = path.join(bin, 'texconv.exe');
     env.F34P_FFMPEG = path.join(bin, 'ffmpeg.exe');
     const inherited = (typeof process !== 'undefined'
@@ -1924,6 +2598,24 @@ function pendingConversions(mods, records, installerVersion) {
     if (!m.enabled || (m.origin !== 'fo3' && m.origin !== 'fnv')) return false;
     if (m.id === BASE_MOD_ID) return false;
     const rec = (records || {})[m.id];
+    // v0.3.49 atomic conversion: a complete record whose staging
+    // holds converted output only is done, even though staging hash
+    // (converted files) differs from record sourceHash (originals).
+    // Comparing those two hashes made converted mods look pending
+    // forever and invited reconversion over partial output.
+    const state = conversionStateForDescriptor(m, rec);
+    if (state.partial) return true;
+    if (state.complete && !state.stagingOriginalNames.length) {
+      return !!(installerVersion && rec && rec.installerVersion
+        && rec.installerVersion !== installerVersion);
+    }
+    // v0.3.53: output-only staging (converted plugin, no original)
+    // is never reconverted, record or no record — reconversion
+    // would feed converted output back as source and destroy the
+    // preserved original cache. Record recovery rebuilds the
+    // complete record in the pipeline.
+    if (state.outputOnly) return false;
+    if (state.stagingOriginalNames.length) return true;
     return !rec || rec.sourceHash !== m.sourceHash
       || (installerVersion && rec.installerVersion !== installerVersion);
   });
@@ -2492,7 +3184,7 @@ function notifyMissingDependencies(api, entries, force) {
       title: 'Install required mods',
       action: (dismiss) => { dismiss(); showRequiredModsDialog(api); },
     }, {
-      title: 'View prerequisites',
+      title: 'View setup',
       action: (dismiss) => { dismiss(); openFallout34Page(api); },
     }],
   });
@@ -2849,6 +3541,416 @@ function descriptorProvidedNames(desc, records) {
   });
   return { original, converted };
 }
+
+// ---------------------------------------------------------------------------
+// Atomic conversion state (v0.3.49, live testing: Bounty System_F34.esp
+// AND original Bounty System.esp both enabled in dedicated load order).
+// A converted plugin is deployable ONLY with a complete-success record
+// (exit 0, output installed atomically). Converted output with no such
+// record, or original+converted present together, is partial evidence
+// from a failed/interrupted conversion: it is excluded from load
+// order/plugins.txt/LOOT and purged before the next conversion, which
+// then reconverts cleanly from the preserved original. Original
+// FO3/FNV plugins are never deployable to dedicated Data at all.
+// ---------------------------------------------------------------------------
+function isConvertedPluginName(name) {
+  return /_(?:F34|FNV34)\.(?:esm|esp|esl)$/i.test(String(name || ''));
+}
+function originalPluginNameForConverted(name) {
+  return String(name || '').replace(/_(?:F34|FNV34)(\.(?:esm|esp|esl))$/i, '$1');
+}
+// v0.3.51 (live .49/.50 logs): the converter names mod output after
+// the mod FOLDER, not the plugin — original 'Bounty System.esp' in
+// folder 'Bounty System v1.0.0 - Initial Release 27783 1.0.0' wrote
+// '...27783 1.0_F34.esp'. Predicted plugin-name counterparts are
+// therefore not a completeness test. Converted output is any NEW
+// _F34/_FNV34 plugin in the output that was not in the source;
+// the converter log's 'wrote ..._F34.esp' lines name the actual
+// files and are preferred for ordering/record mapping. Incomplete
+// means zero converted plugins, nothing else.
+function parseConvertedPluginWrites(text) {
+  const names = [];
+  const re = /(?:^|\n)\s*(?:mod-only:\s*)?wrote\s+(.+?\.(?:esm|esp|esl))(?::|\s|$)/gi;
+  let m;
+  while ((m = re.exec(String(text || ''))) !== null) {
+    const base = m[1].trim().split(/[\\/]/).pop();
+    if (base && isConvertedPluginName(base)
+      && !names.some((n) => n.toLowerCase() === base.toLowerCase())) {
+      names.push(base);
+    }
+  }
+  return names;
+}
+// v0.3.56 (live .54/.55): source-cache lost the original plugin in
+// the External Changes delete chain; converter ran on an empty mod
+// folder, wrote an empty light 'carrier' plugin (+0 files, no
+// archives) and exit 0 was declared Conversion complete. False
+// success is unacceptable: no original plugin in converter input,
+// a no-plugin/empty-carrier log, or carrier-only output (tiny
+// converted plugin(s), no archives, no other files) is a FAILURE.
+const CARRIER_PLUGIN_MAX_BYTES = 4096;
+function pluginStatsInDir(dir, fsx) {
+  const f = fsx || nodeFs;
+  const stats = [];
+  if (!dir) return stats;
+  [dir, path.join(dir, 'Data')].forEach((candidate) => {
+    let entries = [];
+    try { entries = f.readdirSync(candidate); } catch (err) { return; }
+    entries.filter((name) => /\.(?:esm|esp|esl)$/i.test(name))
+      .forEach((name) => {
+        if (stats.some((pl) => pl.name.toLowerCase()
+          === name.toLowerCase())) return;
+        let size = 0;
+        try { size = f.statSync(path.join(candidate, name)).size; }
+        catch (err) { size = 0; }
+        stats.push({ name, size, dir: candidate });
+      });
+  });
+  return stats;
+}
+function archiveNamesInDir(dir, fsx) {
+  const f = fsx || nodeFs;
+  const names = [];
+  if (!dir) return names;
+  [dir, path.join(dir, 'Data')].forEach((candidate) => {
+    let entries = [];
+    try { entries = f.readdirSync(candidate); } catch (err) { return; }
+    entries.filter((name) => /\.ba2$/i.test(name)).forEach((name) => {
+      if (!names.some((n) => n.toLowerCase() === name.toLowerCase())) {
+        names.push(name);
+      }
+    });
+  });
+  return names;
+}
+// Inspect a folder that claims to hold converted output. Carrier-only
+// = converted plugin(s) present but every one tiny, no BA2 archives
+// and no other payload files — the empty light plugin convert_mod
+// writes for a mod folder containing no plugin at all.
+function inspectConvertedOutputDir(dir, fsx) {
+  const f = fsx || nodeFs;
+  const plugins = pluginStatsInDir(dir, f);
+  const converted = plugins.filter((pl) => isConvertedPluginName(pl.name));
+  const originals = plugins.filter((pl) => !isConvertedPluginName(pl.name));
+  const archives = archiveNamesInDir(dir, f);
+  let otherFiles = [];
+  try {
+    otherFiles = listRelativeFiles(dir, f).filter((rel) => {
+      const base = rel.split('/').pop();
+      return !/\.(?:esm|esp|esl|ba2)$/i.test(base)
+        && !rel.startsWith(`${SOURCE_FILES_DIR}/`)
+        && base !== 'modconv_report.json';
+    });
+  } catch (err) { otherFiles = []; }
+  const carrierOnly = converted.length > 0
+    && converted.every((pl) => pl.size <= CARRIER_PLUGIN_MAX_BYTES)
+    && archives.length === 0 && otherFiles.length === 0;
+  return { plugins, converted, originals, archives, otherFiles,
+    carrierOnly };
+}
+function converterLogShowsNoPlugin(text) {
+  const t = String(text || '');
+  return /no plugin in the mod/i.test(t)
+    || /empty light plugin/i.test(t)
+    || /plugins:\s*\(none\)/i.test(t);
+}
+function validateConvertedOutput(input) {
+  const opts = input || {};
+  const outputPlugins = pluginNamesOf(opts.outputPlugins);
+  const sourcePlugins = pluginNamesOf(
+    opts.sourcePlugins || opts.originalNames)
+    .filter((name) => !isConvertedPluginName(name));
+  const sourceNames = new Set(pluginNamesOf(
+    opts.sourcePlugins || opts.originalNames)
+    .map((name) => name.toLowerCase()));
+  const logText = opts.logText || opts.tail || '';
+  const logPlugins = parseConvertedPluginWrites(logText);
+  const converted = outputPlugins.filter((name) => (
+    isConvertedPluginName(name)
+    && !sourceNames.has(name.toLowerCase())));
+  // Log-named files first (actual converter output), then any other
+  // new converted plugins found in the output folder.
+  const convertedPlugins = [
+    ...logPlugins.filter((name) => converted.some(
+      (c) => c.toLowerCase() === name.toLowerCase()))
+      .map((name) => converted.find(
+        (c) => c.toLowerCase() === name.toLowerCase())),
+    ...converted.filter((name) => !logPlugins.some(
+      (c) => c.toLowerCase() === name.toLowerCase())),
+  ];
+  const originalInOutput = outputPlugins.filter((name) => (
+    !isConvertedPluginName(name)
+    && sourceNames.has(name.toLowerCase())));
+  // v0.3.56 false-success guards. sourcePlugins explicitly passed
+  // empty = converter input held no original plugin. Carrier-only
+  // from log evidence and/or output inspection (stats/archives).
+  const sourceMissing = (opts.sourcePlugins !== undefined
+    || opts.originalNames !== undefined) && sourcePlugins.length === 0;
+  const stats = opts.outputPluginStats || [];
+  const convertedStats = stats.filter((pl) => pl && pl.name
+    && convertedPlugins.some((name) => name.toLowerCase()
+      === String(pl.name).toLowerCase()));
+  const archives = opts.outputArchives || [];
+  const otherFiles = opts.outputOtherFiles || [];
+  const carrierByStats = convertedPlugins.length > 0
+    && convertedStats.length === convertedPlugins.length
+    && convertedStats.every((pl) => (pl.size || 0)
+      <= CARRIER_PLUGIN_MAX_BYTES)
+    && archives.length === 0 && otherFiles.length === 0
+    && (opts.outputArchives !== undefined
+      || opts.outputOtherFiles !== undefined);
+  const carrierOnly = carrierByStats
+    || (converterLogShowsNoPlugin(logText)
+      && archives.length === 0);
+  const reason = sourceMissing ? 'source-missing'
+    : carrierOnly ? 'carrier-only'
+      : convertedPlugins.length === 0 ? 'no-converted-plugin' : '';
+  return {
+    outputPlugins,
+    convertedPlugins,
+    logPlugins,
+    originalInOutput,
+    sourceMissing,
+    carrierOnly,
+    reason,
+    incomplete: !!reason,
+  };
+}
+// Partial converted plugins must never be converter INPUT: live log
+// showed 'loadorder: Bounty System_F34.esp skipped, masters not
+// loaded' and the partial counted as a second mod plugin to convert.
+// Strip _F34/_FNV34 plugins (and same-stem archives) from the
+// source-cache copy before spawning the converter. The preserved
+// originals stay; staging itself is untouched here.
+function stripConvertedPluginsFromDir(dir, fsx) {
+  const f = fsx || nodeFs;
+  const removed = [];
+  const walk = (candidate, depth) => {
+    if (!candidate || depth > 4) return;
+    let entries = [];
+    try { entries = f.readdirSync(candidate, { withFileTypes: true }); }
+    catch (err) { return; }
+    const stems = new Set();
+    entries.forEach((entry) => {
+      const name = typeof entry === 'string' ? entry : entry.name;
+      const isDir = entry && typeof entry.isDirectory === 'function'
+        ? entry.isDirectory() : false;
+      if (isDir) { walk(path.join(candidate, name), depth + 1); return; }
+      if (isConvertedPluginName(name)) {
+        stems.add(name.replace(/\.(?:esm|esp|esl)$/i, '').toLowerCase());
+        try {
+          f.rmSync(path.join(candidate, name), { force: true });
+          removed.push(path.join(candidate, name));
+        } catch (err) { /* converter input check below still runs */ }
+      }
+    });
+    entries.forEach((entry) => {
+      const name = typeof entry === 'string' ? entry : entry.name;
+      const lower = String(name).toLowerCase();
+      const isArchive = [...stems].some((stem) => lower === `${stem}.ba2`
+        || lower === `${stem} - main.ba2`
+        || lower === `${stem} - textures.ba2`
+        || lower === `${stem} - voices.ba2`);
+      if (!isArchive) return;
+      try {
+        f.rmSync(path.join(candidate, name), { force: true });
+        removed.push(path.join(candidate, name));
+      } catch (err) { /* best effort */ }
+    });
+  };
+  walk(dir, 0);
+  return removed;
+}
+function listOutputPluginNames(outDir, fsx) {
+  const f = fsx || nodeFs;
+  const names = [];
+  [outDir, outDir ? path.join(outDir, 'Data') : ''].forEach((dir) => {
+    if (!dir) return;
+    let entries = [];
+    try { entries = f.readdirSync(dir); } catch (err) { return; }
+    entries.filter((name) => /\.(?:esm|esp|esl)$/i.test(name))
+      .forEach((name) => {
+        if (!names.some((n) => n.toLowerCase() === name.toLowerCase())) {
+          names.push(name);
+        }
+      });
+  });
+  return names;
+}
+function pluginNamesOf(list) {
+  return (list || []).map((entry) => (typeof entry === 'string'
+    ? entry : entry && entry.name)).filter(Boolean);
+}
+function descriptorPluginNameSets(desc, rec) {
+  const staging = [...new Set([
+    ...pluginNamesOf(desc && desc.stagingPlugins),
+    ...pluginNamesOf(desc && desc.pluginNames),
+  ])];
+  const original = [...new Set([
+    ...pluginNamesOf(desc && desc.originalPlugins),
+  ])];
+  const stagingOriginalNames = staging.filter(
+    (name) => !isConvertedPluginName(name));
+  const stagingConvertedNames = staging.filter(isConvertedPluginName);
+  const recordedOriginalNames = pluginNamesOf(rec && rec.originalPlugins)
+    .filter((name) => !isConvertedPluginName(name));
+  const originalNames = [...new Set([
+    ...original.filter((name) => !isConvertedPluginName(name)),
+    ...recordedOriginalNames,
+    ...stagingOriginalNames,
+    // Folder-named converted output (v0.3.51) does not strip back to
+    // the original plugin name, so derivation is only a fallback
+    // when no recorded originals exist.
+    ...(recordedOriginalNames.length ? [] : [
+      ...stagingConvertedNames.map(originalPluginNameForConverted),
+      ...pluginNamesOf(rec && rec.outputPlugins)
+        .map(originalPluginNameForConverted),
+    ]),
+  ])];
+  const convertedNames = [...new Set([
+    ...stagingConvertedNames,
+    ...pluginNamesOf(rec && rec.outputPlugins)
+      .filter(isConvertedPluginName),
+    ...originalNames.map((name) => convertedPluginName(
+      name, desc && desc.origin)),
+  ])];
+  return {
+    staging, stagingOriginalNames, stagingConvertedNames,
+    originalNames, convertedNames,
+  };
+}
+function conversionStateForDescriptor(desc, rec, dataNames) {
+  const sets = descriptorPluginNameSets(desc, rec);
+  const data = new Set((dataNames || [])
+    .map((name) => String(name).toLowerCase()));
+  const dataOriginalNames = sets.originalNames.filter(
+    (name) => data.has(name.toLowerCase()));
+  const dataConvertedNames = sets.convertedNames.filter(
+    (name) => data.has(name.toLowerCase()));
+  const convertedPresent = sets.stagingConvertedNames.length > 0
+    || dataConvertedNames.length > 0
+    || pluginNamesOf(rec && rec.outputPlugins)
+      .some(isConvertedPluginName);
+  // v0.3.53 (live .52): Bigguns converted successfully, then Deploy
+  // reconverted it and both converted mods vanished from the load
+  // order. Cause: a stale ORIGINAL plugin still sitting in dedicated
+  // Data beside the converted plugin counted as both-present
+  // partial evidence, overriding the explicit complete record;
+  // partial cleanup then purged the converted staging and deleted
+  // the record. Staging is the truth about conversion state: only
+  // original+converted together IN STAGING is partial evidence.
+  // An original in Data is stale deployment to remove/exclude,
+  // never a reason to destroy a completed conversion.
+  const stagingBothPresent = sets.stagingOriginalNames.length > 0
+    && sets.stagingConvertedNames.length > 0;
+  const dataBothPresent = dataOriginalNames.length > 0
+    && dataConvertedNames.length > 0;
+  const bothPresent = stagingBothPresent;
+  const outputOnly = sets.stagingConvertedNames.length > 0
+    && !sets.stagingOriginalNames.length;
+  const archiveNames = [...new Set([
+    ...pluginNamesOf(desc && desc.archiveNames),
+    ...pluginNamesOf(desc && desc.stagingArchives),
+  ])];
+  const hasConvertedArchive = archiveNames.some((name) => {
+    const lower = String(name).toLowerCase();
+    return lower.endsWith('.ba2') && sets.stagingConvertedNames
+      .some((plugin) => {
+        const stem = plugin.replace(/\.(?:esm|esp|esl)$/i, '')
+          .toLowerCase();
+        return lower === `${stem}.ba2`
+          || lower.startsWith(`${stem} - `);
+      });
+  });
+  const explicitComplete = !!(rec && rec.complete === true
+    && rec.exitCode === 0);
+  const explicitIncomplete = !!(rec && (rec.complete === false
+    || (rec.exitCode !== undefined && rec.exitCode !== 0)));
+  // Legacy records (pre-v0.3.49) carry no complete flag. Infer
+  // completion only from clean evidence: record + converted staging
+  // only + no original beside it in staging.
+  const legacyComplete = !!(rec && !explicitIncomplete
+    && rec.convertedAt && pluginNamesOf(rec.outputPlugins).length
+    && outputOnly);
+  // Record lost (deleted/never persisted) but staging holds only
+  // converted output plus its BA2 archive: that staging shape is
+  // only produced by the atomic install after exit 0, so infer
+  // complete and let the pipeline rebuild the record. Never purge
+  // or reconvert output-only staging.
+  const inferredComplete = !explicitComplete && !legacyComplete
+    && outputOnly && hasConvertedArchive;
+  const complete = (explicitComplete || legacyComplete
+    || inferredComplete) && !stagingBothPresent
+    && sets.stagingConvertedNames.length > 0;
+  const partial = !!desc && (desc.origin === 'fo3' || desc.origin === 'fnv')
+    && !isRequiredSourceDescriptor(desc)
+    && convertedPresent && !complete
+    && (stagingBothPresent || explicitIncomplete
+      || (dataBothPresent && !outputOnly));
+  return {
+    ...sets, dataOriginalNames, dataConvertedNames,
+    convertedPresent, bothPresent, stagingBothPresent,
+    dataBothPresent, outputOnly, archiveNames,
+    hasConvertedArchive, complete, partial,
+    explicitComplete, legacyComplete, inferredComplete,
+  };
+}
+function isCompleteConversionRecord(desc, rec, dataNames) {
+  return conversionStateForDescriptor(desc, rec, dataNames).complete;
+}
+// Plugin names that must never enter dedicated load order /
+// plugins.txt / LOOT: every FO3/FNV original, required-source
+// originals, and converted output of partial (incomplete) mods.
+function excludedSourcePluginNames(described, records, dataNames) {
+  const excluded = new Map();
+  const add = (name, reason) => {
+    if (name) excluded.set(String(name).toLowerCase(), reason);
+  };
+  (described || []).forEach((desc) => {
+    if (!desc || desc.id === BASE_MOD_ID) return;
+    if (isRequiredSourceDescriptor(desc)) {
+      descriptorPluginNameSets(desc, (records || {})[desc.id])
+        .originalNames.forEach((name) => add(name, 'required-source'));
+      return;
+    }
+    if (desc.origin !== 'fo3' && desc.origin !== 'fnv') return;
+    const rec = (records || {})[desc.id];
+    const state = conversionStateForDescriptor(desc, rec, dataNames);
+    state.originalNames.forEach((name) => add(name, 'source-original'));
+    if (state.partial) {
+      state.convertedNames.forEach(
+        (name) => add(name, 'partial-conversion'));
+    }
+  });
+  REQUIRED_SOURCE_MODS.forEach((mod) => (mod.plugins || [])
+    .forEach((glob) => {
+      // Glob names are patterns; concrete stray names are caught by
+      // isRequiredSourcePluginName at scan time.
+      if (!glob.includes('*')) add(glob, 'required-source');
+    }));
+  return excluded;
+}
+function isSourceOriginalPlugin(plugin, excluded) {
+  if (!plugin || !plugin.name) return false;
+  const name = String(plugin.name);
+  if (isConvertedPluginName(name)) {
+    return !!(excluded
+      && excluded.get(name.toLowerCase()) === 'partial-conversion');
+  }
+  if (excluded && excluded.has(name.toLowerCase())) return true;
+  if (isRequiredSourcePluginName(name)) return true;
+  const masters = (plugin.masters || [])
+    .map((master) => String(master).toLowerCase());
+  // A plugin mastering the original FO3/FNV base can only be an
+  // unconverted original; converted output masters Fallout34.esm /
+  // FalloutNV34.esm. This catches strays with no descriptor at all.
+  if (masters.includes('fallout3.esm')
+    || masters.includes('falloutnv.esm')) return true;
+  if ((plugin.origin === 'fo3' || plugin.origin === 'fnv')
+    && plugin.modId) return true;
+  return false;
+}
+
 // Resolve masters for every pending conversion. Pure: descriptors
 // carry plugin headers (live wrapper reads them from disk).
 // input: { described, pending, records, basePending, dataPlugins }
@@ -3039,6 +4141,22 @@ function validateConvertedMasters(input) {
   described.forEach((desc) => {
     if (!desc.enabled) return;
     if (pendingIds.has(desc.id)) return; // originals never deploy
+    if (desc.origin === 'fo3' || desc.origin === 'fnv') {
+      // Only COMPLETE converted output is deployable (v0.3.49).
+      // Mapping an awaiting original's name to its future
+      // _F34/_FNV34 name, or partial output from a failed
+      // conversion, must not satisfy another plugin's master.
+      if (!isCompleteConversionRecord(desc, records[desc.id],
+        opts.dataPlugins)) return;
+      descriptorStagingPlugins(desc).forEach((plugin) => {
+        if (plugin && plugin.name && isConvertedPluginName(plugin.name)) {
+          deployable.add(String(plugin.name).toLowerCase());
+        }
+      });
+      (((records[desc.id] || {}).outputPlugins) || [])
+        .forEach((n) => deployable.add(String(n).toLowerCase()));
+      return;
+    }
     const names = descriptorProvidedNames(desc, records);
     names.converted.forEach((name, lower) => deployable.add(lower));
   });
@@ -3055,7 +4173,15 @@ function validateConvertedMasters(input) {
       if (deployable.has(lower)) return;
       const mapped = mapMasterName(master,
         ownerDesc ? ownerDesc.origin : 'fo4');
-      if (mapped.kind === 'base' && opts.basePending) return;
+      // Original base masters (Fallout3.esm, FalloutNV.esm, DLC)
+      // are satisfied by their converted counterparts once the
+      // base exists — Fallout3.esm -> Fallout34.esm etc. Flagging
+      // the original name after a successful base conversion was
+      // the v0.3.48 live false positive (awaiting FO3 mod whose
+      // original header names Fallout3.esm).
+      if (mapped.kind === 'base'
+        && (opts.basePending
+          || deployable.has(mapped.converted.toLowerCase()))) return;
       const dependentNexus = dependentNexusIdentity(ownerDesc);
       const entry = makeMissingMasterEntry({
         kind: mapped.kind === 'base' ? 'base' : 'converted',
@@ -3088,6 +4214,21 @@ function validateConvertedMasters(input) {
     }
   };
   const ownedNames = new Set();
+  // Awaiting source mods: originals are not FO4 deployables and
+  // must never be validated as such, including a stray copy that
+  // reached dedicated Data before conversion (v0.3.48 live:
+  // Bounty System.esp flagged for Fallout3.esm). Record every
+  // original/staging name as owned so the unmanaged-Data pass
+  // below cannot re-flag it.
+  described.forEach((desc) => {
+    if (!pendingIds.has(desc.id)) return;
+    [...descriptorOriginalPlugins(desc),
+      ...descriptorStagingPlugins(desc)].forEach((plugin) => {
+      if (plugin && plugin.name) {
+        ownedNames.add(String(plugin.name).toLowerCase());
+      }
+    });
+  });
   described.forEach((desc) => {
     if (!desc.enabled || pendingIds.has(desc.id)) return;
     // Required source mods deploy to FO3/FNV Data via their mod
@@ -3108,6 +4249,19 @@ function validateConvertedMasters(input) {
     }
     descriptorStagingPlugins(desc).forEach((plugin) => {
       ownedNames.add(String(plugin.name).toLowerCase());
+      // Arbitrary awaiting FO3/FNV originals (not just required
+      // source mods): staging still holds the original plugin,
+      // which deploys to source Data / holding, never dedicated
+      // FO4 Data. Only converted output (_F34/_FNV34 or recorded
+      // output) is validated here; originals are owned above so
+      // stray Data copies are not re-flagged (v0.3.48).
+      if ((desc.origin === 'fo3' || desc.origin === 'fnv')
+        && !/_(?:F34|FNV34)\.(?:esm|esp|esl)$/i.test(plugin.name)
+        && !(((records[desc.id] || {}).outputPlugins) || [])
+          .some((n) => String(n).toLowerCase()
+            === String(plugin.name).toLowerCase())) {
+        return;
+      }
       checkPlugin(plugin, desc);
     });
   });
@@ -3366,9 +4520,16 @@ function renderLoadOrderEntries(entries) {
 // drop out. Locked entries are forced to the top, enabled.
 function buildLoadOrderEntries(input) {
   const opts = input || {};
+  const excluded = opts.excludedPluginNames instanceof Map
+    ? opts.excludedPluginNames
+    : new Map((opts.excludedPluginNames || [])
+      .map((name) => [String(name).toLowerCase(), 'source-original']));
   const plugins = (opts.plugins || [])
     .filter((plugin) => plugin && plugin.name
-      && String(plugin.name).toLowerCase() !== 'fallout4.esm');
+      && String(plugin.name).toLowerCase() !== 'fallout4.esm'
+      // v0.3.49: originals + partial converted output never enter
+      // the load order, whatever stored/current order claims.
+      && !isSourceOriginalPlugin(plugin, excluded));
   const byLower = new Map(plugins.map((plugin) => [
     String(plugin.name).toLowerCase(), plugin,
   ]));
@@ -4232,6 +5393,82 @@ function issueNotifications(issues) {
     });
 }
 
+// Check setup section data (v0.3.46, live: the summary notification
+// said "see the Fallout 34 tab" but the tab printed no problem
+// detail anywhere). Pure builder over collectSetupIssues output:
+// every category, every problem line, an exact followable
+// instruction per category, and the action button that applies.
+// The Fallout 34 tab renders this at the very top; the summary
+// notification points at that section by name.
+const SETUP_CHECK_GUIDANCE = {
+  paths: {
+    instruction: 'Fix the folder in Setup & paths below: set it to '
+      + 'the folder named in the problem line (Browse button), then '
+      + 'press Check setup again.',
+    action: null,
+  },
+  version: {
+    instruction: 'Point Dedicated Fallout 4 (Setup & paths below) '
+      + 'at a copy on a supported runtime: 1.10.163, 1.10.984 or '
+      + '1.11.x, then press Check setup again.',
+    action: null,
+  },
+  knownBad: {
+    instruction: 'Remove or disable the named mod in its source '
+      + 'game folder / profile — the installer flags it as '
+      + 'breaking conversion — then press Check setup again.',
+    action: null,
+  },
+  dependencies: {
+    instruction: 'Press Install required mods and download each '
+      + 'missing mod at the version shown, enable them in the '
+      + 'Fallout 34 profile, deploy, then press Check setup again.',
+    action: 'install-required',
+  },
+  conversions: {
+    instruction: 'Press Convert now (or deploy / Play) and let '
+      + 'conversion finish; do not deploy again mid-conversion.',
+    action: 'convert',
+  },
+  masters: {
+    instruction: 'Install and enable each missing master first '
+      + '(the dependent mod\'s Nexus page lists its prerequisites), '
+      + 'then deploy. The Conversion tab lists every missing master.',
+    action: 'conversion-tab',
+  },
+  installerUpdate: {
+    instruction: 'Press Convert now to reconvert with the current '
+      + 'installer, or deploy / Play to convert automatically. '
+      + 'For a downgrade, convert only if it is intentional.',
+    action: 'convert',
+  },
+};
+function buildSetupCheckData(issues) {
+  const src = issues || {};
+  const categories = Object.keys(ISSUE_CATEGORIES)
+    .filter((cat) => (src[cat] || []).length > 0)
+    .map((cat) => ({
+      id: cat,
+      title: ISSUE_CATEGORIES[cat].title,
+      fixLabel: ISSUE_CATEGORIES[cat].fixLabel,
+      instruction: SETUP_CHECK_GUIDANCE[cat].instruction,
+      action: SETUP_CHECK_GUIDANCE[cat].action,
+      items: [...src[cat]],
+    }));
+  const total = categories.reduce((n, c) => n + c.items.length, 0);
+  return {
+    total,
+    checkCount: categories.length,
+    ok: total === 0,
+    statusLine: total === 0
+      ? 'All checks pass — folders, game version, required mods, '
+        + 'masters and conversions are in order.'
+      : `${total} problem(s) in ${categories.length} check(s) — `
+        + 'each problem and its fix are listed below.',
+    categories,
+  };
+}
+
 let healthChecksRegistered = false;
 const notifiedSignatures = new Set();
 
@@ -4248,12 +5485,17 @@ function sendSetupSummary(api, signature, message, withInstallAction, force) {
     title: 'Fallout 34 setup',
     message,
   };
-  if (withInstallAction) {
-    notification.actions = [{
+  notification.actions = [withInstallAction
+    ? {
       title: 'Install required mods',
       action: (dismiss) => { dismiss(); showRequiredModsDialog(api); },
+    }
+    : {
+      // v0.3.46: detail lives in the Check setup section at the
+      // top of the Fallout 34 tab; the notification opens it.
+      title: 'Open Fallout 34 tab',
+      action: (dismiss) => { dismiss(); openFallout34Page(api); },
     }];
-  }
   api.sendNotification(notification);
   return true;
 }
@@ -4290,9 +5532,11 @@ function presentSetupIssues(api, issues, force) {
     const total = specs.reduce(
       (n, spec) => n + (issues[spec.category] || []).length, 0);
     const signature = specs.map((spec) => spec.signature).join(';;');
+    const firstProblem = (issues[specs[0].category] || [])[0] || '';
     sendSetupSummary(api, signature,
-      `${total} problem(s) in ${specs.length} check(s) — `
-        + 'see the Fallout 34 tab for details and fixes.',
+      `${total} problem(s) in ${specs.length} check(s): `
+        + `${firstProblem} Full list with fixes: Fallout 34 tab > `
+        + 'Check setup (top of the tab).',
       false, force);
     return;
   }
@@ -4340,7 +5584,9 @@ async function prepareForModding(api, discovery, force) {
   }
   markConversionsStale(api, installerUpdateState(api, getSettings(api)));
   presentSetupIssues(api, issues, !!force);
-  return Promise.resolve();
+  // v0.3.46: return issues so the tab's Check setup section can
+  // print exactly what the notification summarised.
+  return { issues, fo4Path };
 }
 
 // Health checks (registerHealthCheck, types/IHealthCheck.ts). Guarded:
@@ -4464,6 +5710,41 @@ function makeHealthChecks(api) {
         },
       });
     });
+  // v0.3.53 annotation: Vortex's native Suggestions still list the
+  // original Nexus author requirements of converted mods (FOSE for
+  // a converted FO3 mod, ENB/Vivid Weathers for optional SSR/ENB
+  // content). Those cannot be suppressed from an extension — the
+  // native check is keyed to Nexus identity — so say plainly here
+  // that they do not apply after conversion.
+  checks.push({
+    id: 'fallout34-converted-requirements-note',
+    name: 'Fallout 34: converted-mod requirement suggestions',
+    description: 'Why FOSE/NVSE/ENB suggestions for converted mods '
+      + 'can be ignored.',
+    category: 'requirements',
+    severity: 'info',
+    gameId: GAME_ID,
+    triggers: ['game-changed', 'profile-changed', 'mods-changed',
+      'settings-changed', 'manual'],
+    check: async () => ({
+      checkId: 'fallout34-converted-requirements-note',
+      status: 'passed',
+      severity: 'info',
+      message: 'Suggestions such as FOSE/NVSE for converted '
+        + 'Fallout 3 / New Vegas mods, or ENB / Vivid Weathers for '
+        + 'optional content, come from the original Nexus mod '
+        + 'pages. After conversion they are not required: script '
+        + 'extender functions are converted by the installer, and '
+        + 'ENB/Vivid Weathers are only needed if you choose those '
+        + 'optional mods. Ignore those suggestions for Fallout 34. '
+        + 'A converted mod briefly flagged redundant after an '
+        + 'External Changes dialog is restored automatically on '
+        + 'the next deploy when its converted output survives.',
+      executionTime: 0,
+      timestamp: new Date(),
+    }),
+    fix: async () => { openFallout34Page(api); },
+  });
   return checks;
 }
 function holdingRoot(api) {
@@ -5054,13 +6335,78 @@ async function tailFile(filePath, maxLines) {
   }
 }
 
+// v0.3.50 cancel: the currently running converter/installer child.
+let activeConversionChild = null;
+let conversionCancelRequested = false;
+function mergeEnvCaseInsensitive(base, extra) {
+  // Windows env keys are case-insensitive but JS objects are not:
+  // process.env carries 'Path', our override 'PATH' — both keys in
+  // the spawn env can leave the ORIGINAL Path winning, silently
+  // dropping the payload/bin prepend. Extra keys win, duplicates
+  // differing only by case are removed.
+  const out = { ...(base || {}) };
+  Object.keys(extra || {}).forEach((key) => {
+    Object.keys(out).forEach((existing) => {
+      if (existing.toLowerCase() === key.toLowerCase()
+        && existing !== key) delete out[existing];
+    });
+    out[key] = extra[key];
+  });
+  return out;
+}
+function killProcessTree(child) {
+  if (!child || child.killed) return false;
+  try {
+    if (process.platform === 'win32' && child.pid) {
+      childProcess.spawn('taskkill.exe',
+        ['/PID', String(child.pid), '/T', '/F'],
+        { windowsHide: true, stdio: 'ignore' });
+    } else {
+      child.kill('SIGTERM');
+    }
+    return true;
+  } catch (err) { return false; }
+}
+// Cancel conversion (v0.3.50): confirmation explains progress is
+// removed and mods must convert again; Don't show again persists.
+// Killing the child makes the running unit fail, which runs the
+// atomic purge (partial output deleted, original + log kept) and
+// the pipeline stops instead of continuing the queue.
+async function requestCancelConversion(api) {
+  if (getProgress(api).status !== 'running') return false;
+  const settings = getSettings(api);
+  if (!settings.cancelConfirmHidden) {
+    let result = null;
+    try {
+      result = await api.showDialog('question', 'Cancel conversion?', {
+        text: 'Cancelling removes all progress from this conversion. '
+          + 'Partial output is deleted (your original mods and the '
+          + 'conversion log are kept), and the mods will have to '
+          + 'convert again from the start next time.',
+        checkboxes: [{
+          id: 'dontShowAgain', value: false,
+          text: "Don't show this again",
+        }],
+      }, [{ label: 'Keep converting' }, { label: 'Cancel conversion' }]);
+    } catch (err) { result = null; }
+    if (!result || result.action !== 'Cancel conversion') return false;
+    if (result.input && result.input.dontShowAgain) {
+      setSetting(api, 'cancelConfirmHidden', true);
+    }
+  }
+  conversionCancelRequested = true;
+  setProgress(api, { phase: 'Cancelling…' });
+  killProcessTree(activeConversionChild);
+  return true;
+}
 function spawnAndWait(exe, args, opts) {
   return new Promise((resolve, reject) => {
     const child = childProcess.spawn(String(exe),
       (args || []).map((arg) => String(arg)), {
       cwd: opts.cwd, windowsHide: true,
-      env: { ...process.env, ...(opts.env || {}) },
+      env: mergeEnvCaseInsensitive(process.env, opts.env || {}),
     });
+    if (opts.trackCancel) activeConversionChild = child;
     let tail = '';
     let partial = '';
     const onData = (chunk) => {
@@ -5076,8 +6422,12 @@ function spawnAndWait(exe, args, opts) {
     };
     if (child.stdout) child.stdout.on('data', onData);
     if (child.stderr) child.stderr.on('data', onData);
-    child.on('error', reject);
+    child.on('error', (err) => {
+      if (activeConversionChild === child) activeConversionChild = null;
+      reject(err);
+    });
     child.on('close', (code) => {
+      if (activeConversionChild === child) activeConversionChild = null;
       if (opts.onLine && partial) opts.onLine(partial);
       resolve({ code, tail });
     });
@@ -5135,8 +6485,8 @@ async function runInstallerSilent(api, opts) {
     logPath, (line) => emitLine(line, 'log')).start();
   try {
     const { code, tail } = await spawnAndWait(exe, args, {
-      cwd: settings.installerPath,
-      env: { F34_PACKAGING: settings.packaging || 'archives' },
+      cwd: settings.installerPath, trackCancel: true,
+      env: buildConvertModEnv(settings, ''),
       onLine: (line) => emitLine(line, 'stdout'),
     }).finally(() => logTailer.stop());
     const records = { ...(getPersistent(api).conversionRecords || {}) };
@@ -5145,6 +6495,11 @@ async function runInstallerSilent(api, opts) {
       installerVersion: installerVersion(settings),
       packaging: settings.packaging,
     };
+    if (code === 0 && opts && opts.optionsOnly) {
+      // Re-applying optional components is not a base conversion:
+      // keep the original conversion record/duration/order seed.
+      return { ok: true, code, logPath, optionsOnly: true };
+    }
     if (code === 0) {
       records.base = { ...attempt,
         finishedAt: new Date().toISOString(),
@@ -5240,6 +6595,8 @@ function hashDirSync(dir, opts) {
     try { entries = nodeFs.readdirSync(d, { withFileTypes: true }); }
     catch (err) { return; }
     entries.sort((a, b) => a.name.localeCompare(b.name)).forEach((e) => {
+      // v0.3.55: kept originals never change conversion identity.
+      if (!rel && e.isDirectory() && e.name === SOURCE_FILES_DIR) return;
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) walk(path.join(d, e.name), r);
       else {
@@ -5321,7 +6678,8 @@ function describeMods(api, profileId, opts) {
       const hit = describeModsCache.get(cacheKey);
       if (hit) {
         perfStats.describeModsCacheHits += 1;
-        return hit.map((d) => ({ ...d, pluginNames: [...d.pluginNames] }));
+        return hit.map((d) => ({ ...d, pluginNames: [...d.pluginNames],
+          archiveNames: [...(d.archiveNames || [])] }));
       }
     } catch (err) { cacheKey = ''; }
   }
@@ -5343,7 +6701,7 @@ function describeMods(api, profileId, opts) {
       ? path.join(staging, String(mod.installationPath || id)) : '';
     const evidence = dir && id !== BASE_MOD_ID
       ? pluginEvidenceInModDir(dir, 0, o)
-      : { masters: [], names: [] };
+      : { masters: [], names: [], archives: [] };
     const origin = id === BASE_MOD_ID ? 'fo4'
       : detectModOrigin(mod, evidence.masters, evidence.names);
     const requiredSource = requiredSourceModForMod(mod, evidence.names);
@@ -5356,6 +6714,7 @@ function describeMods(api, profileId, opts) {
     return {
       id, mod, dir, origin,
       pluginNames: evidence.names,
+      archiveNames: evidence.archives || [],
       requiredSource: requiredSource ? requiredSource.key : '',
       enabled: !!(modState[id] && modState[id].enabled),
       sourceHash: needsHash
@@ -5365,7 +6724,8 @@ function describeMods(api, profileId, opts) {
   if (cacheKey) {
     if (describeModsCache.size > 20) describeModsCache.clear();
     describeModsCache.set(cacheKey, described);
-    return described.map((d) => ({ ...d, pluginNames: [...d.pluginNames] }));
+    return described.map((d) => ({ ...d, pluginNames: [...d.pluginNames],
+      archiveNames: [...(d.archiveNames || [])] }));
   }
   return described;
 }
@@ -5415,7 +6775,7 @@ function pluginHeadersInModDir(dir, opts) {
 function pluginEvidenceInModDir(dir, depth, opts) {
   const o = opts || {};
   const level = depth || 0;
-  if (!dir || level > 3) return { names: [], masters: [] };
+  if (!dir || level > 3) return { names: [], masters: [], archives: [] };
   let cacheKey = '';
   let rootMtime = null;
   if (level === 0 && !o.fresh) {
@@ -5425,12 +6785,13 @@ function pluginEvidenceInModDir(dir, depth, opts) {
       const hit = pluginEvidenceCache.get(cacheKey);
       if (hit && hit.rootMtimeMs === rootMtime) {
         perfStats.evidenceCacheHits += 1;
-        return { names: [...hit.names], masters: [...hit.masters] };
+        return { names: [...hit.names], masters: [...hit.masters],
+          archives: [...(hit.archives || [])] };
       }
     }
   }
   if (level === 0) perfStats.evidenceWalks += 1;
-  const out = { names: [], masters: [] };
+  const out = { names: [], masters: [], archives: [] };
   let entries = [];
   try { entries = nodeFs.readdirSync(dir, { withFileTypes: true }); }
   catch (err) { return out; }
@@ -5440,18 +6801,25 @@ function pluginEvidenceInModDir(dir, depth, opts) {
     const isDir = entry && typeof entry.isDirectory === 'function'
       ? entry.isDirectory() : false;
     if (isDir) {
+      // v0.3.55: kept originals are not staging plugins — counting
+      // them would read a converted mod as both-present partial.
+      if (level === 0 && name === SOURCE_FILES_DIR) return;
       const sub = pluginEvidenceInModDir(full, level + 1, o);
       out.names.push(...sub.names); out.masters.push(...sub.masters);
+      out.archives.push(...(sub.archives || []));
     } else if (/\.(esm|esp|esl)$/i.test(name)) {
       out.names.push(name);
       const header = readPluginHeaderSync(full, o);
       if (header) out.masters.push(...header.masters);
+    } else if (/\.ba2$/i.test(name)) {
+      out.archives.push(name);
     }
   });
   if (cacheKey) {
     if (pluginEvidenceCache.size > 500) pluginEvidenceCache.clear();
     pluginEvidenceCache.set(cacheKey, {
       rootMtimeMs: rootMtime, names: out.names, masters: out.masters,
+      archives: out.archives,
     });
   }
   return out;
@@ -5751,149 +7119,1166 @@ function baseConversionPending(api, settings) {
     && version !== base.installerVersion);
 }
 
+
+// --- Atomic conversion cleanup (v0.3.49) -------------------------------
+// Failed/partial conversion evidence is deleted; original mod and
+// failed conversion log are kept. Data files are removed ONLY with
+// ownership evidence: a Vortex deployment-manifest entry sourced to
+// this mod, or a hardlink to this mod's staging/source-cache file.
+// Unmanaged copies are excluded from load order but never deleted.
+function replaceDirWithCopy(sourceDir, destDir, fsx, opts) {
+  const f = fsx || nodeFs;
+  const parent = path.dirname(destDir);
+  const stamp = `${process.pid}-${Date.now()}`;
+  const nextDir = path.join(parent,
+    `.fallout34-next-${path.basename(destDir)}-${stamp}`);
+  const backupDir = path.join(parent,
+    `.fallout34-backup-${path.basename(destDir)}-${stamp}`);
+  f.mkdirSync(parent, { recursive: true });
+  try { f.rmSync(nextDir, { recursive: true, force: true }); } catch (err) {}
+  const excludeTop = new Set(((opts && opts.excludeTopLevel) || [])
+    .map((n) => String(n).toLowerCase()));
+  f.cpSync(sourceDir, nextDir, { recursive: true,
+    filter: excludeTop.size ? (src) => {
+      const rel = path.relative(sourceDir, src);
+      const top = rel.split(path.sep)[0];
+      return !top || !excludeTop.has(top.toLowerCase());
+    } : undefined });
+  let backedUp = false;
+  try {
+    if (f.existsSync(destDir)) {
+      try {
+        f.renameSync(destDir, backupDir);
+      } catch (renameErr) {
+        f.cpSync(destDir, backupDir, { recursive: true });
+        f.rmSync(destDir, { recursive: true, force: true });
+      }
+      backedUp = true;
+    }
+    try {
+      f.renameSync(nextDir, destDir);
+    } catch (renameErr) {
+      f.cpSync(nextDir, destDir, { recursive: true });
+      f.rmSync(nextDir, { recursive: true, force: true });
+    }
+  } catch (err) {
+    try { f.rmSync(destDir, { recursive: true, force: true }); } catch (e) {}
+    if (backedUp && f.existsSync(backupDir)) {
+      try { f.renameSync(backupDir, destDir); }
+      catch (e) { f.cpSync(backupDir, destDir, { recursive: true }); }
+    }
+    try { f.rmSync(nextDir, { recursive: true, force: true }); } catch (e) {}
+    throw err;
+  }
+  if (backedUp) {
+    try { f.rmSync(backupDir, { recursive: true, force: true }); }
+    catch (err) { /* next cleanup can remove the backup */ }
+  }
+}
+function convertedArtifactNames(state) {
+  const names = new Set();
+  [...(state.originalNames || []), ...(state.convertedNames || [])]
+    .forEach((name) => {
+      names.add(String(name).toLowerCase());
+      const stem = String(name).replace(/\.(?:esm|esp|esl)$/i, '');
+      names.add(`${stem.toLowerCase()}.ba2`);
+      names.add(`${stem.toLowerCase()} - main.ba2`);
+      names.add(`${stem.toLowerCase()} - textures.ba2`);
+      names.add(`${stem.toLowerCase()} - voices.ba2`);
+    });
+  return names;
+}
+function removeArtifactsFromDir(dir, artifactNames, fsx) {
+  const f = fsx || nodeFs;
+  const removed = [];
+  [dir, dir ? path.join(dir, 'Data') : ''].forEach((candidate) => {
+    if (!candidate) return;
+    let entries = [];
+    try { entries = f.readdirSync(candidate); } catch (err) { return; }
+    entries.forEach((name) => {
+      if (!artifactNames.has(String(name).toLowerCase())) return;
+      try {
+        f.rmSync(path.join(candidate, name), { force: true });
+        removed.push(path.join(candidate, name));
+      } catch (err) { /* reported by caller state */ }
+    });
+  });
+  return removed;
+}
+// External Changes auto-confirm (v0.3.52): conversion swaps staging
+// content (original -> converted) and the installer rewrites base
+// staging/Data stamp files while Vortex deployment manifests still
+// describe the old deployment. On the next deploy Vortex therefore
+// showed its External Changes dialog (live: base 3 modified,
+// converted mods' originals "source deleted") and made the user
+// pick Use newer / Save by hand. Vortex runs will-deploy handlers
+// before its external-change check, so reconcile the manifests
+// here, in the background, with the same outcomes those choices
+// produce (Vortex externalChanges.ts applyFileActions):
+//   source deleted  -> drop deployed file + manifest entry (Save)
+//   dest deleted    -> drop manifest entry, redeploy from staging
+//   same file (hardlink) modified -> entry time updated (content
+//                      is already in staging through the link)
+//   link replaced, staging newer -> drop dest + entry, redeploy
+//   link replaced, dest newer    -> import dest into staging
+//                      (Use newer), drop entry, redeploy
+// Scoped to Fallout 34's own targets (dedicated copy + holding
+// folders); other games' manifests and move deployment are left
+// alone. Merged-mod entries are Vortex-auto-resolved already.
+function deploymentManifestTargets(api, settings) {
+  const s = settings || {};
+  const targets = [];
+  if (s.dedicatedFo4Path) {
+    targets.push(path.join(s.dedicatedFo4Path, 'Data'));
+    targets.push(s.dedicatedFo4Path);
+  }
+  let holding = '';
+  try { holding = holdingRoot(api); } catch (err) { holding = ''; }
+  if (holding) {
+    targets.push(path.join(holding, 'pending-no-deploy'));
+    targets.push(path.join(holding, 'base-no-deploy'));
+    targets.push(path.join(holding, 'fo4-root-no-deploy'));
+  }
+  const seen = new Set();
+  return targets.filter((target) => {
+    const key = String(target).replace(/\\/g, '/').toLowerCase();
+    if (!target || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+function reconcileExternalChanges(api, settings, hooks) {
+  const h = hooks || {};
+  const f = h.fs || nodeFs;
+  const staging = h.staging !== undefined ? h.staging : stagingPath(api);
+  const targets = h.targets || deploymentManifestTargets(api, settings);
+  const result = {
+    manifests: 0, entries: 0, dropped: 0, restored: 0,
+    imported: 0, retimed: 0, removedEntries: 0, skipped: 0,
+  };
+  if (!staging) return result;
+  const norm = (value) => String(value || '')
+    .replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const statOrNull = (file) => {
+    try { return f.statSync(file); } catch (err) { return null; }
+  };
+  targets.forEach((targetDir) => {
+    let names = [];
+    try { names = f.readdirSync(targetDir); } catch (err) { return; }
+    names.filter((name) => /^vortex\.deployment(?:\..+)?\.json$/i
+      .test(name)).forEach((manifestName) => {
+      const manifestPath = path.join(targetDir, manifestName);
+      let manifest = null;
+      try {
+        manifest = JSON.parse(f.readFileSync(manifestPath, 'utf8'));
+      } catch (err) { result.skipped += 1; return; }
+      if (!manifest || !Array.isArray(manifest.files)) {
+        result.skipped += 1;
+        return;
+      }
+      // Another game's manifest, a staging folder we do not own, or
+      // move deployment (staging files legitimately absent): leave
+      // Vortex's own handling in charge.
+      if ((manifest.gameId && manifest.gameId !== GAME_ID)
+        || (manifest.stagingPath
+          && norm(manifest.stagingPath) !== norm(staging))
+        || manifest.deploymentMethod === 'move') {
+        result.skipped += 1;
+        return;
+      }
+      result.manifests += 1;
+      let changed = false;
+      const kept = [];
+      manifest.files.forEach((entry) => {
+        result.entries += 1;
+        const relPath = entry && String(entry.relPath || '');
+        const source = entry && String(entry.source || '');
+        const parts = relPath.split(/[\\/]+/).filter(Boolean);
+        if (!relPath || !source || parts.includes('..')
+          || source.startsWith('__') || (entry && entry.merge)) {
+          kept.push(entry);
+          return;
+        }
+        const src = path.join(staging, source, ...parts);
+        const dst = path.join(targetDir, ...parts);
+        const srcStat = statOrNull(src);
+        const dstStat = statOrNull(dst);
+        const dropDestAndEntry = (counter) => {
+          try { f.rmSync(dst, { force: true }); } catch (err) {}
+          result[counter] += 1;
+          result.removedEntries += 1;
+          changed = true;
+        };
+        // v0.3.55: kept originals never deploy. If Vortex linked
+        // them before file overrides landed, drop dest + entry.
+        if (parts[0] && parts[0].toLowerCase()
+          === SOURCE_FILES_DIR.toLowerCase()) {
+          if (dstStat) dropDestAndEntry('dropped');
+          else { result.removedEntries += 1; changed = true; }
+          return;
+        }
+        if (!srcStat && !dstStat) {
+          result.removedEntries += 1;
+          changed = true;
+          return;
+        }
+        if (!srcStat) { dropDestAndEntry('dropped'); return; }
+        if (!dstStat) {
+          // 'Links were deleted' (v0.3.54, live .53): the deployed
+          // hardlink is gone but staging holds the converted file.
+          // Dropping the entry was not enough — Vortex's external
+          // check can run before will-deploy, so the dialog still
+          // appeared and its Save choice deleted the STAGING file,
+          // emptying the mod. Recreate the link (copy fallback)
+          // and keep+retime the entry: Vortex then sees no change
+          // at all, whenever its check runs.
+          try {
+            f.mkdirSync(path.dirname(dst), { recursive: true });
+            try { f.linkSync(src, dst); }
+            catch (linkErr) { f.copyFileSync(src, dst); }
+            try { f.utimesSync(dst, srcStat.atime, srcStat.mtime); }
+            catch (err) { /* link shares mtime anyway */ }
+            entry.time = Math.round(srcStat.mtimeMs);
+            result.restored += 1;
+            changed = true;
+            kept.push(entry);
+          } catch (err) {
+            log('warn', 'fallout34: external-change relink failed; '
+              + 'leaving entry for Vortex', { relPath, source, err });
+            kept.push(entry);
+          }
+          return;
+        }
+        if (srcStat.isDirectory() || dstStat.isDirectory()) {
+          kept.push(entry);
+          return;
+        }
+        const sameFile = srcStat.ino !== 0
+          && srcStat.dev === dstStat.dev && srcStat.ino === dstStat.ino;
+        if (sameFile) {
+          // Modified through the hardlink (game/installer wrote the
+          // deployed name): staging already holds the new content.
+          if (Math.abs((entry.time || 0) - srcStat.mtimeMs) > 2) {
+            entry.time = Math.round(srcStat.mtimeMs);
+            result.retimed += 1;
+            changed = true;
+          }
+          kept.push(entry);
+          return;
+        }
+        if (srcStat.mtimeMs >= dstStat.mtimeMs) {
+          dropDestAndEntry('dropped');
+          return;
+        }
+        // Deployed file is newer and no longer linked: Use newer —
+        // import it into staging, then redeploy from there.
+        try {
+          const temp = `${src}.fallout34-import-${process.pid}`;
+          f.copyFileSync(dst, temp);
+          f.renameSync(temp, src);
+          try {
+            f.utimesSync(src, dstStat.atime, dstStat.mtime);
+          } catch (err) { /* redeploy still correct */ }
+          dropDestAndEntry('imported');
+        } catch (err) {
+          log('warn', 'fallout34: external-change import failed; '
+            + 'leaving entry for Vortex', { relPath, source, err });
+          kept.push(entry);
+        }
+      });
+      if (changed) {
+        manifest.files = kept;
+        const temp = `${manifestPath}.fallout34-tmp-${process.pid}`;
+        try {
+          f.writeFileSync(temp, JSON.stringify(manifest));
+          f.renameSync(temp, manifestPath);
+        } catch (err) {
+          // Locked/held manifest must not abort reconcile for the
+          // remaining targets (dialog would return): direct write.
+          try { f.writeFileSync(manifestPath, JSON.stringify(manifest)); }
+          catch (err2) {
+            log('warn', 'fallout34: deployment manifest write failed',
+              { manifestPath, err: err2 });
+          }
+        }
+      }
+    });
+  });
+  const acted = result.dropped + result.restored + result.imported
+    + result.retimed;
+  if (acted) {
+    log('info', 'fallout34: external changes auto-confirmed '
+      + '(no dialog)', result);
+  }
+  return result;
+}
+function deploymentManifestDataCleanup(dataDir, desc, artifactNames,
+  counterpartPaths, fsx) {
+  const f = fsx || nodeFs;
+  const removed = [];
+  if (!dataDir) return removed;
+  const sourceIds = new Set([
+    desc && desc.id,
+    desc && desc.mod && desc.mod.installationPath,
+    desc && desc.dir ? path.basename(desc.dir) : '',
+  ].filter(Boolean).map((value) => String(value).toLowerCase()));
+  const isArtifactRelPath = (relPath) => {
+    const normalized = String(relPath || '').replace(/\\/g, '/');
+    const base = normalized.split('/').pop().toLowerCase();
+    return artifactNames.has(base);
+  };
+  let entries = [];
+  try { entries = f.readdirSync(dataDir); } catch (err) { return removed; }
+  entries.filter((name) => /^vortex\.deployment(?:\..+)?\.json$/i.test(name))
+    .forEach((manifestName) => {
+      const manifestPath = path.join(dataDir, manifestName);
+      let manifest = null;
+      try {
+        manifest = JSON.parse(f.readFileSync(manifestPath, 'utf8'));
+      } catch (err) { return; }
+      if (!manifest || !Array.isArray(manifest.files)) return;
+      let changed = false;
+      manifest.files = manifest.files.filter((entry) => {
+        const owned = entry && sourceIds.has(
+          String(entry.source || '').toLowerCase())
+          && isArtifactRelPath(entry.relPath);
+        if (!owned) return true;
+        const target = path.join(dataDir,
+          String(entry.relPath).replace(/[\\/]+/g, path.sep));
+        // Never follow a manifest path outside dedicated Data.
+        const relative = path.relative(dataDir, target);
+        if (relative.startsWith('..') || path.isAbsolute(relative)) {
+          return true;
+        }
+        try {
+          f.rmSync(target, { force: true });
+          removed.push(target);
+        } catch (err) { return true; }
+        changed = true;
+        return false;
+      });
+      if (changed) {
+        const temp = `${manifestPath}.fallout34-tmp-${process.pid}`;
+        f.writeFileSync(temp, JSON.stringify(manifest));
+        f.renameSync(temp, manifestPath);
+      }
+    });
+  // Hardlink evidence: Data file is the same file object as this
+  // mod's staging/source-cache counterpart. Removing the Data name
+  // leaves the original staging/cache file intact.
+  const counterparts = (counterpartPaths || []).filter(Boolean);
+  entries.forEach((name) => {
+    if (!artifactNames.has(String(name).toLowerCase())) return;
+    const target = path.join(dataDir, name);
+    if (removed.includes(target)) return;
+    let targetStat = null;
+    try { targetStat = f.statSync(target); } catch (err) { return; }
+    if (!targetStat || !(targetStat.nlink > 1)) return;
+    const linked = counterparts.some((counterpart) => {
+      try {
+        const stat = f.statSync(counterpart);
+        return stat.dev === targetStat.dev
+          && stat.ino === targetStat.ino && stat.ino !== 0;
+      } catch (err) { return false; }
+    });
+    if (!linked) return;
+    try {
+      f.rmSync(target, { force: true });
+      removed.push(target);
+    } catch (err) { /* excluded from load order regardless */ }
+  });
+  return removed;
+}
+function purgeConversionWork(api, settings, desc, hooks) {
+  const keepConvertOut = !!(hooks && hooks.keepConvertOut);
+  const h = hooks || {};
+  const f = h.fs || nodeFs;
+  const removed = [];
+  let holding = '';
+  try { holding = h.holdingRoot || holdingRoot(api); } catch (err) {}
+  const candidates = [];
+  if (holding) {
+    // v0.3.54: on success keep convert-out as the recovery copy —
+    // if staging is later emptied (External Changes Save choice),
+    // converted output restores from here without reconversion.
+    if (!keepConvertOut) {
+      candidates.push(path.join(holding, 'convert-out', desc.id));
+    }
+    candidates.push(path.join(holding, 'modconv-work',
+      desc.origin, 'run'));
+  }
+  if (settings && settings.workFolder) {
+    candidates.push(path.join(settings.workFolder, 'modconv',
+      desc.origin, 'run'));
+    candidates.push(path.join(settings.workFolder, 'modconv-work',
+      desc.origin, 'run'));
+  }
+  // modconv.log lives beside run/, never inside it: failed log kept.
+  [...new Set(candidates)].forEach((candidate) => {
+    try {
+      if (f.existsSync(candidate)) {
+        f.rmSync(candidate, { recursive: true, force: true });
+        removed.push(candidate);
+      }
+    } catch (err) { /* best effort, state still excluded */ }
+  });
+  return removed;
+}
+// v0.3.53 record recovery: staging holds only converted output
+// (+ BA2) but the complete record is missing/incomplete — rebuild
+// it instead of reconverting. Also restore deployable mod type for
+// every complete conversion (a converted mod left f34-pending
+// deploys to the holding folder and vanishes from the load order),
+// and remove stale ORIGINAL plugins from dedicated Data for
+// complete mods (manifest-owned/hardlink evidence only; unmanaged
+// copies stay excluded from load order, never deleted blindly).
+// v0.3.54 empty-staging recovery: External Changes 'Save' on a
+// links-deleted entry deleted the converted staging files, leaving
+// an empty (redundant) mod folder. If converted output survives in
+// convert-out or the converter work run, restore it to staging —
+// no reconversion. Only when nothing survives does the mod fall
+// back to awaiting/reconverting in the pipeline.
+function recoverEmptyStaging(api, described, records, settings, hooks) {
+  const h = hooks || {};
+  const f = h.fs || nodeFs;
+  const result = { restored: [] };
+  let holding = '';
+  try { holding = h.holdingRoot || holdingRoot(api); } catch (err) {}
+  (described || []).forEach((desc) => {
+    if (!desc || desc.id === BASE_MOD_ID || !desc.dir
+      || (desc.origin !== 'fo3' && desc.origin !== 'fnv')
+      || isRequiredSourceDescriptor(desc)) return;
+    let stagingEntries = [];
+    try { stagingEntries = f.readdirSync(desc.dir); } catch (err) {}
+    const stagingPlugins = pluginHeadersInModDir(desc.dir)
+      .map((pl) => pl.name);
+    if (stagingPlugins.length) return; // not empty of plugins
+    const sources = [];
+    if (holding) {
+      sources.push(path.join(holding, 'convert-out', desc.id));
+      sources.push(path.join(holding, 'modconv-work', desc.origin,
+        'run', 'Data'));
+      sources.push(path.join(holding, 'modconv-work', desc.origin,
+        'run'));
+    }
+    if (settings && settings.workFolder) {
+      sources.push(path.join(settings.workFolder, 'modconv',
+        desc.origin, 'run', 'Data'));
+      sources.push(path.join(settings.workFolder, 'modconv-work',
+        desc.origin, 'run', 'Data'));
+    }
+    const source = sources.find((candidate) => {
+      try {
+        if (!f.existsSync(candidate)) return false;
+        // v0.3.56: never recover a carrier-only output (empty light
+        // plugin, no archives/files) as a completed conversion.
+        const inspected = inspectConvertedOutputDir(candidate, f);
+        return inspected.converted.length > 0 && !inspected.carrierOnly;
+      } catch (err) { return false; }
+    });
+    if (!source) return;
+    try {
+      replaceDirWithCopy(source, desc.dir, f);
+      // Work-run Data may also hold an original copy: converted
+      // output only in staging.
+      const originals = pluginHeadersInModDir(desc.dir)
+        .map((pl) => pl.name)
+        .filter((name) => !isConvertedPluginName(name));
+      if (originals.length) {
+        removeArtifactsFromDir(desc.dir, new Set(
+          originals.map((name) => name.toLowerCase())), f);
+      }
+    } catch (err) {
+      log('error', 'fallout34: empty-staging recovery failed',
+        { id: desc.id, source, err });
+      return;
+    }
+    const outputPlugins = pluginHeadersInModDir(desc.dir)
+      .map((pl) => pl.name).filter(isConvertedPluginName);
+    if (!outputPlugins.length) return;
+    if (records && !(records[desc.id]
+      && records[desc.id].complete)) {
+      const cacheDir = holding
+        ? path.join(holding, 'source-cache', desc.id) : '';
+      records[desc.id] = {
+        ...(records[desc.id] || {}),
+        origin: desc.origin, complete: true, exitCode: 0,
+        recovered: true,
+        convertedAt: new Date().toISOString(),
+        outputPlugins,
+        originalPlugins: cacheDir && f.existsSync(cacheDir)
+          ? pluginHeadersInModDir(cacheDir).map((pl) => pl.name)
+            .filter((name) => !isConvertedPluginName(name)) : [],
+        cacheDir,
+        installerVersion: installerVersion(settings || {}),
+      };
+    }
+    if (desc.mod && desc.mod.type === 'f34-pending'
+      && actions && typeof actions.setModType === 'function'
+      && api && api.store) {
+      api.store.dispatch(actions.setModType(GAME_ID, desc.id, ''));
+    }
+    result.restored.push(desc.id);
+    log('warn', 'fallout34: restored converted output to empty '
+      + 'staging; not reconverting', { id: desc.id, source });
+    void stagingEntries;
+  });
+  if (result.restored.length && api && api.store && records) {
+    setPersistent(api, 'conversionRecords', { ...records });
+    invalidateHealthSnapshots();
+    clearPerfScanCaches();
+  }
+  return result;
+}
+// v0.3.56: a mod already declared converted whose staging is
+// carrier-only AND whose source cache holds no original plugin is
+// a false success (empty converter input). Purge the carrier,
+// delete the record, return the mod to awaiting with reinstall
+// guidance. A real converted staging (archives/payload/larger
+// plugin) or a preserved original in cache is never touched.
+function invalidateCarrierConversions(api, described, records,
+  settings, hooks) {
+  const h = hooks || {};
+  const f = h.fs || nodeFs;
+  const result = { invalidated: [] };
+  let holding = '';
+  try { holding = h.holdingRoot || holdingRoot(api); } catch (err) {}
+  (described || []).forEach((desc) => {
+    if (!desc || desc.id === BASE_MOD_ID || !desc.dir
+      || (desc.origin !== 'fo3' && desc.origin !== 'fnv')
+      || isRequiredSourceDescriptor(desc)) return;
+    const rec = (records || {})[desc.id];
+    const state = conversionStateForDescriptor(desc, rec);
+    if (!state.outputOnly && !(rec && rec.complete)) return;
+    if (!f.existsSync(desc.dir)) return;
+    const staging = inspectConvertedOutputDir(desc.dir, f);
+    if (!staging.carrierOnly) return;
+    const cacheDir = (rec && rec.cacheDir)
+      || (holding ? path.join(holding, 'source-cache', desc.id) : '');
+    const cachedOriginals = cacheDir && f.existsSync(cacheDir)
+      ? pluginStatsInDir(cacheDir, f)
+        .filter((pl) => !isConvertedPluginName(pl.name)) : [];
+    const keptOriginals = pluginStatsInDir(
+      path.join(desc.dir, SOURCE_FILES_DIR), f)
+      .filter((pl) => !isConvertedPluginName(pl.name));
+    if (cachedOriginals.length || keptOriginals.length) return;
+    try {
+      removeArtifactsFromDir(desc.dir, new Set(
+        staging.converted.map((pl) => pl.name.toLowerCase())), f);
+    } catch (err) { /* excluded below regardless */ }
+    purgeConversionWork(api, settings, desc, h);
+    if (records && records[desc.id]) delete records[desc.id];
+    if (actions && typeof actions.setModType === 'function'
+      && api && api.store) {
+      api.store.dispatch(actions.setModType(
+        GAME_ID, desc.id, 'f34-pending'));
+    }
+    result.invalidated.push(desc.id);
+    log('error', 'fallout34: false conversion invalidated — '
+      + 'carrier-only output and no original plugin preserved; '
+      + 'reinstall/redownload the mod, then convert again',
+      { id: desc.id });
+  });
+  if (result.invalidated.length && api && api.store && records) {
+    setPersistent(api, 'conversionRecords', { ...records });
+    invalidateHealthSnapshots();
+    clearPerfScanCaches();
+  }
+  return result;
+}
+function recoverConvertedRecords(api, described, records, settings,
+  dataNames, hooks) {
+  const h = hooks || {};
+  const f = h.fs || nodeFs;
+  const result = { recovered: [], retyped: [], removedDataFiles: [] };
+  let holding = '';
+  try { holding = h.holdingRoot || holdingRoot(api); } catch (err) {}
+  const dataDir = settings && settings.dedicatedFo4Path
+    ? path.join(settings.dedicatedFo4Path, 'Data') : '';
+  (described || []).forEach((desc) => {
+    if (!desc || desc.id === BASE_MOD_ID
+      || (desc.origin !== 'fo3' && desc.origin !== 'fnv')
+      || isRequiredSourceDescriptor(desc)) return;
+    const rec = (records || {})[desc.id];
+    const state = conversionStateForDescriptor(desc, rec, dataNames);
+    if (!state.complete) return;
+    if (!state.explicitComplete && records) {
+      const cacheDir = (rec && rec.cacheDir)
+        || (holding ? path.join(holding, 'source-cache', desc.id) : '');
+      const cachedOriginals = cacheDir && f.existsSync(cacheDir)
+        ? pluginHeadersInModDir(cacheDir).map((pl) => pl.name)
+          .filter((name) => !isConvertedPluginName(name))
+        : [];
+      records[desc.id] = {
+        ...(rec || {}),
+        origin: desc.origin,
+        sourceHash: (rec && rec.sourceHash)
+          || (cacheDir && f.existsSync(cacheDir)
+            ? hashDirSync(cacheDir, { fresh: true }) : ''),
+        outputHash: desc.dir && f.existsSync(desc.dir)
+          ? hashDirSync(desc.dir, { fresh: true }) : '',
+        installerVersion: (rec && rec.installerVersion)
+          || installerVersion(settings || {}),
+        convertedAt: (rec && rec.convertedAt)
+          || new Date().toISOString(),
+        outputPlugins: state.stagingConvertedNames,
+        originalPlugins: cachedOriginals.length
+          ? cachedOriginals : state.originalNames,
+        cacheDir,
+        complete: true,
+        exitCode: 0,
+        recovered: true,
+      };
+      result.recovered.push(desc.id);
+      log('warn', 'fallout34: rebuilt complete conversion record '
+        + 'from converted staging output; not reconverting',
+        { id: desc.id, outputPlugins: state.stagingConvertedNames });
+    }
+    if (desc.mod && desc.mod.type === 'f34-pending'
+      && actions && typeof actions.setModType === 'function'
+      && api && api.store) {
+      api.store.dispatch(actions.setModType(GAME_ID, desc.id, ''));
+      result.retyped.push(desc.id);
+    }
+    if (dataDir && state.dataOriginalNames.length) {
+      const artifactNames = new Set(state.dataOriginalNames
+        .map((name) => name.toLowerCase()));
+      const cacheDir = ((records || {})[desc.id] || {}).cacheDir
+        || (holding ? path.join(holding, 'source-cache', desc.id) : '');
+      const counterpartPaths = [];
+      state.dataOriginalNames.forEach((name) => {
+        [cacheDir, cacheDir ? path.join(cacheDir, 'Data') : '']
+          .forEach((dir) => {
+            if (dir) counterpartPaths.push(path.join(dir, name));
+          });
+      });
+      result.removedDataFiles.push(...deploymentManifestDataCleanup(
+        dataDir, desc, artifactNames, counterpartPaths, f));
+    }
+  });
+  if (result.recovered.length && api && api.store) {
+    setPersistent(api, 'conversionRecords', { ...records });
+    invalidateHealthSnapshots();
+    clearPerfScanCaches();
+  }
+  return result;
+}
+function cleanupPartialConversions(api, described, records, settings,
+  dataNames, hooks) {
+  const h = hooks || {};
+  const f = h.fs || nodeFs;
+  const result = { cleaned: [], failures: [], removedDataFiles: [] };
+  let holding = '';
+  try { holding = h.holdingRoot || holdingRoot(api); } catch (err) {}
+  const dataDir = settings && settings.dedicatedFo4Path
+    ? path.join(settings.dedicatedFo4Path, 'Data') : '';
+  (described || []).forEach((desc) => {
+    if (!desc || desc.id === BASE_MOD_ID
+      || (desc.origin !== 'fo3' && desc.origin !== 'fnv')
+      || isRequiredSourceDescriptor(desc)) return;
+    const rec = (records || {})[desc.id];
+    const state = conversionStateForDescriptor(desc, rec, dataNames);
+    if (!state.partial) return;
+    const cacheDir = (rec && rec.cacheDir)
+      || (holding ? path.join(holding, 'source-cache', desc.id) : '');
+    const cacheExists = !!(cacheDir && f.existsSync(cacheDir));
+    const stagingExists = !!(desc.dir && f.existsSync(desc.dir));
+    // Nothing physical to clean (fixture / already purged): load
+    // order exclusion still applies, no destructive guessing.
+    if (!stagingExists && !cacheExists
+      && !state.dataConvertedNames.length
+      && !state.dataOriginalNames.length) return;
+    try {
+      const artifactNames = convertedArtifactNames(state);
+      const counterpartPaths = [];
+      [...state.originalNames, ...state.convertedNames].forEach((name) => {
+        [desc.dir, desc.dir ? path.join(desc.dir, 'Data') : '',
+          cacheDir, cacheDir ? path.join(cacheDir, 'Data') : '']
+          .forEach((dir) => {
+            if (dir) counterpartPaths.push(path.join(dir, name));
+          });
+      });
+      result.removedDataFiles.push(...deploymentManifestDataCleanup(
+        dataDir, desc, artifactNames, counterpartPaths, f));
+      if (cacheExists && desc.dir) {
+        // Original preserved in source cache: staging returns to
+        // exactly the original mod, converted output gone.
+        replaceDirWithCopy(cacheDir, desc.dir, f);
+      } else if (stagingExists && state.stagingOriginalNames.length) {
+        removeArtifactsFromDir(desc.dir, new Set(
+          [...artifactNames].filter((name) => !state.originalNames
+            .some((original) => original.toLowerCase() === name))), f);
+      } else if (stagingExists) {
+        throw new Error('original source cache missing; '
+          + 'partial output left excluded, reinstall the mod');
+      }
+      purgeConversionWork(api, settings, desc, h);
+      if (records && records[desc.id]) delete records[desc.id];
+      if (actions && typeof actions.setModType === 'function'
+        && api && api.store) {
+        api.store.dispatch(actions.setModType(
+          GAME_ID, desc.id, 'f34-pending'));
+      }
+      result.cleaned.push(desc.id);
+      log('warn', 'fallout34: purged partial conversion output; '
+        + 'mod returned to awaiting conversion', { id: desc.id });
+    } catch (err) {
+      result.failures.push({
+        id: desc.id, error: err && err.message ? err.message : String(err),
+      });
+      log('error', 'fallout34: partial conversion cleanup failed',
+        { id: desc.id, err });
+    }
+  });
+  if (result.cleaned.length && api) {
+    try {
+      const persistent = getPersistent(api) || {};
+      const targetNames = new Set();
+      (described || []).filter((desc) => result.cleaned.includes(desc.id))
+        .forEach((desc) => {
+          const state = conversionStateForDescriptor(
+            desc, null, dataNames);
+          [...state.originalNames, ...state.convertedNames]
+            .forEach((name) => targetNames.add(name.toLowerCase()));
+        });
+      const strip = (entries) => (entries || []).filter((entry) => {
+        const name = entry && (entry.name || entry.id || entry);
+        return !targetNames.has(String(name).toLowerCase());
+      });
+      if (persistent.conversionRecords) {
+        const nextRecords = { ...persistent.conversionRecords };
+        result.cleaned.forEach((id) => { delete nextRecords[id]; });
+        setPersistent(api, 'conversionRecords', nextRecords);
+      }
+      if (persistent.pluginLoadOrderByProfile) {
+        const byProfile = {};
+        Object.keys(persistent.pluginLoadOrderByProfile)
+          .forEach((profileId) => {
+            byProfile[profileId] = strip(
+              persistent.pluginLoadOrderByProfile[profileId]);
+          });
+        setPersistent(api, 'pluginLoadOrderByProfile', byProfile);
+      }
+      if (persistent.pluginLoadOrder) {
+        setPersistent(api, 'pluginLoadOrder',
+          strip(persistent.pluginLoadOrder));
+      }
+      if (persistent.blockedPluginsByProfile) {
+        const byProfile = {};
+        Object.keys(persistent.blockedPluginsByProfile)
+          .forEach((profileId) => {
+            byProfile[profileId] = strip(
+              persistent.blockedPluginsByProfile[profileId]);
+          });
+        setPersistent(api, 'blockedPluginsByProfile', byProfile);
+      }
+      if (persistent.blockedPlugins) {
+        setPersistent(api, 'blockedPlugins',
+          strip(persistent.blockedPlugins));
+      }
+    } catch (err) {
+      log('warn', 'fallout34: partial cleanup record update failed', err);
+    }
+    invalidateHealthSnapshots();
+    clearPerfScanCaches();
+  }
+  return result;
+}
+
+// v0.3.55 Keep original files: mirror the preserved source cache
+// into staging/'Source Files' for converted user mods (backfill for
+// mods converted before the option existed), or remove that folder
+// when the option is off. Awaiting mods are untouched — originals
+// already sit at staging root and a running conversion must not be
+// disturbed. Deployment exclusion: Vortex file overrides per file
+// (native), plus reconcileExternalChanges drops any deployed
+// 'Source Files' manifest entry as a belt-and-braces guard.
+function setSourceFilesOverrides(api, desc, relFiles, override) {
+  if (!actions || typeof actions.setFileOverride !== 'function') return 0;
+  const existing = new Set(((desc.mod && desc.mod.fileOverrides) || [])
+    .map((n) => String(n).replace(/\\/g, '/').toLowerCase()));
+  let dispatched = 0;
+  (relFiles || []).forEach((rel) => {
+    const filePath = `${SOURCE_FILES_DIR}/${rel}`;
+    const has = existing.has(filePath.toLowerCase());
+    if (override === has) return;
+    try {
+      api.store.dispatch(actions.setFileOverride(
+        GAME_ID, desc.id, filePath, override));
+      dispatched += 1;
+    } catch (err) { /* reconcile guard still applies */ }
+  });
+  return dispatched;
+}
+// v0.3.59: old-format converted staging can still hold original
+// archives/plugins beside converted output (duplicate of the
+// Source Files copy). Remove root originals that exist in the
+// preserved source set; never touch converted _F34/_FNV34 output,
+// BA2s, or loose files (same-path loose files may be converted).
+function cleanupConvertedStagingOriginals(desc, cacheDir, dest, f) {
+  const preserved = new Set();
+  [cacheDir, dest].forEach((dir) => {
+    if (dir && f.existsSync(dir)) {
+      listRelativeFiles(dir, f).forEach((rel) => {
+        if (!rel.includes('/')) preserved.add(rel.toLowerCase());
+      });
+    }
+  });
+  let removed = 0;
+  listRelativeFiles(desc.dir, f).forEach((rel) => {
+    if (rel.includes('/')) return;
+    if (!/\.(bsa|esp|esm|esl)$/i.test(rel)) return;
+    if (/_F(NV)?34\.(esp|esm|esl)$/i.test(rel)) return;
+    if (!preserved.has(rel.toLowerCase())) return;
+    try { f.rmSync(path.join(desc.dir, rel), { force: true }); removed += 1; }
+    catch (err) { /* leave for next pipeline run */ }
+  });
+  return removed;
+}
+function syncSourceFilesForMod(api, desc, settings, hooks) {
+  const h = hooks || {};
+  const f = h.fs || nodeFs;
+  if (!desc || !desc.dir || desc.id === BASE_MOD_ID
+    || isRequiredSourceDescriptor(desc)
+    || (desc.origin !== 'fo3' && desc.origin !== 'fnv')) {
+    return { id: desc && desc.id, action: 'skipped' };
+  }
+  const dest = path.join(desc.dir, SOURCE_FILES_DIR);
+  const keep = !settings || settings.keepOriginalFiles !== false;
+  // v0.3.59 cleanup runs regardless of the keep setting: converted
+  // staging root holds converted output only.
+  {
+    const records0 = h.records || {};
+    const state0 = conversionStateForDescriptor(desc, records0[desc.id]);
+    if (state0.stagingConvertedNames.length > 0) {
+      let holding0 = '';
+      try { holding0 = h.holdingRoot || holdingRoot(api); } catch (err) {}
+      const cache0 = h.cacheDir
+        || (holding0 ? path.join(holding0, 'source-cache', desc.id) : '');
+      cleanupConvertedStagingOriginals(desc, cache0, dest, f);
+    }
+  }
+  if (!keep) {
+    const relFiles = listRelativeFiles(dest, f);
+    if (relFiles.length || f.existsSync(dest)) {
+      try { f.rmSync(dest, { recursive: true, force: true }); }
+      catch (err) { return { id: desc.id, action: 'remove-failed' }; }
+      setSourceFilesOverrides(api, desc, relFiles, false);
+      return { id: desc.id, action: 'removed', files: relFiles.length };
+    }
+    return { id: desc.id, action: 'absent' };
+  }
+  const records = h.records || {};
+  const state = conversionStateForDescriptor(desc, records[desc.id]);
+  const convertedStaging = state.stagingConvertedNames.length > 0
+    && !state.stagingOriginalNames.length;
+  if (!convertedStaging && !h.justConverted) {
+    return { id: desc.id, action: 'awaiting' };
+  }
+  let holding = '';
+  try { holding = h.holdingRoot || holdingRoot(api); } catch (err) {}
+  const cacheDir = h.cacheDir
+    || (holding ? path.join(holding, 'source-cache', desc.id) : '');
+  if (!cacheDir || !f.existsSync(cacheDir)) {
+    return { id: desc.id, action: 'no-cache' };
+  }
+  // Idempotent: pipeline runs this every deploy, so only recopy
+  // when the kept set differs from the cache (paths + sizes).
+  const fingerprint = (dir) => listRelativeFiles(dir, f)
+    .filter((rel) => !rel.startsWith(`${SOURCE_FILES_DIR}/`))
+    .sort().map((rel) => {
+      let size = 0;
+      try { size = f.statSync(path.join(dir, rel)).size; }
+      catch (err) { size = -1; }
+      return `${rel}:${size}`;
+    }).join(';');
+  if (fingerprint(dest) !== fingerprint(cacheDir)) {
+    replaceDirWithCopy(cacheDir, dest, f,
+      { excludeTopLevel: [SOURCE_FILES_DIR] });
+  }
+  const relFiles = listRelativeFiles(dest, f);
+  setSourceFilesOverrides(api, desc, relFiles, true);
+  return { id: desc.id, action: 'kept', files: relFiles.length };
+}
+function syncSourceFiles(api, described, records, settings, hooks) {
+  const h = hooks || {};
+  const results = (described || []).map((desc) => {
+    try {
+      return syncSourceFilesForMod(api, desc, settings,
+        { ...h, records });
+    } catch (err) {
+      log('warn', 'fallout34: Source Files sync failed',
+        { id: desc && desc.id, err });
+      return { id: desc && desc.id, action: 'failed' };
+    }
+  });
+  return results;
+}
+
 async function convertOneMod(api, settings, desc, onProgress) {
   const holding = holdingRoot(api);
   const cacheDir = path.join(holding, 'source-cache', desc.id);
   const records = { ...(getPersistent(api).conversionRecords || {}) };
   const existing = records[desc.id];
-  // Preserve originals outside staging (first conversion: staging holds
-  // originals; reconversion after update: staging holds new originals
-  // only if Vortex reinstalled — hash change means treat staging as new
-  // source; same hash + stale installer means convert from cache).
-  const stagingIsSource = !existing || existing.sourceHash !== desc.sourceHash;
-  if (stagingIsSource) {
-    await fs.ensureDirWritableAsync(cacheDir);
-    // Replace cache with current staging content.
-    try { nodeFs.rmSync(cacheDir, { recursive: true, force: true }); } catch (err) { /* fresh */ }
-    nodeFs.cpSync(desc.dir, cacheDir, { recursive: true });
-  }
+  const existingState = conversionStateForDescriptor(desc, existing);
+  // v0.3.56: carrier-only staging is not a complete conversion to
+  // preserve on failure, whatever the record claims.
+  const stagingCarrierOnly = desc.dir && nodeFs.existsSync(desc.dir)
+    ? inspectConvertedOutputDir(desc.dir).carrierOnly : false;
+  const hadComplete = existingState.complete && !stagingCarrierOnly;
+  // Staging is source only when it actually holds originals (first
+  // conversion, reinstall/update, or partial cleanup restored it).
+  // A complete converted staging must never overwrite the preserved
+  // original cache on reconversion (v0.3.49).
+  const stagingIsSource = existingState.stagingOriginalNames.length > 0
+    || (!hadComplete && !existingState.outputOnly);
   const outDir = path.join(holding, 'convert-out', desc.id);
-  try { nodeFs.rmSync(outDir, { recursive: true, force: true }); } catch (err) { /* fresh */ }
-  await fs.ensureDirWritableAsync(outDir);
   const workDir = settings.workFolder
     ? path.join(settings.workFolder, 'modconv')
     : path.join(holding, 'modconv-work');
-  const exe = path.join(settings.installerPath, 'payload', 'app', 'f34conv.exe');
-  const env = buildConvertModEnv(settings, desc.origin);
-  const master = sourceMasterFor(desc.origin);
-  if (!env.F34_SOURCE_DATA || (master
-    && !nodeFs.existsSync(path.join(env.F34_SOURCE_DATA, master)))) {
-    throw new Error(`Cannot convert ${desc.id}: ${master || 'source master'} `
-      + `not found in ${env.F34_SOURCE_DATA || '(source folder not set)'}. `
-      + 'Check the Fallout 3 / New Vegas folder on the Fallout 34 tab.');
-  }
-  // v0.3.33: converter also needs Fallout4.esm from the dedicated
-  // copy (F34_FO4_DATA); preflight so the error names our setting,
-  // not the installer's payload folder.
-  if (!env.F34_FO4_DATA
-    || !nodeFs.existsSync(path.join(env.F34_FO4_DATA, 'Fallout4.esm'))) {
-    throw new Error(`Cannot convert ${desc.id}: Fallout4.esm not found in `
-      + `${env.F34_FO4_DATA || '(dedicated Fallout 4 folder not set)'}. `
-      + 'Check the dedicated Fallout 4 folder on the Fallout 34 tab.');
-  }
-  let f34Dir = baseModDir(api);
-  if (!f34Dir || !nodeFs.existsSync(path.join(f34Dir, 'Fallout34.esm'))) {
-    const dedicatedData = settings.dedicatedFo4Path
-      ? path.join(settings.dedicatedFo4Path, 'Data') : '';
-    if (dedicatedData
-      && nodeFs.existsSync(path.join(dedicatedData, 'Fallout34.esm'))) {
-      f34Dir = dedicatedData;
-    }
-  }
-  const args = buildConvertModArgs(settings, {
-    modDir: cacheDir, outDir, game: desc.origin, f34Dir, workDir,
-  });
-  // External Changes guard: converter may rewrite its stamp inside
-  // dedicated Data (F34/version.ini et al.), which Vortex then flags
-  // as an externally changed deployed file. Snapshot known stamps,
-  // restore after conversion; staging copy keeps the new stamp.
-  const stampPaths = settings.dedicatedFo4Path ? [
-    path.join(settings.dedicatedFo4Path, 'Data', 'F34', 'version.ini'),
-    path.join(settings.dedicatedFo4Path, 'Data', '_f34_stamp.txt'),
-    path.join(settings.dedicatedFo4Path, 'Fallout34_install.log'),
-  ] : [];
-  const stampSnapshot = stampPaths.map((f) => {
-    try { return { f, data: nodeFs.readFileSync(f) }; }
-    catch (err) { return { f, data: null }; }
-  });
-  log('info', 'fallout34: converting mod', { id: desc.id, args });
-  // v0.3.24: same live logging for mod conversion — stdout plus a
-  // tail of <work>/modconv.log (INSTALLER-NOTES Q2), starting at the
-  // current end so a previous run's lines are not replayed.
-  const modLogPath = modconvLogPath(workDir, desc.origin);
-  setProgress(api, {
-    logPath: modLogPath,
-    logCandidates: modconvLogCandidates(workDir, desc.origin),
-  });
-  const emitModLine = (line, source) => {
-    if (typeof onProgress === 'function') onProgress(line, source);
-  };
-  const modLogTailer = makeLogTailer(
-    modLogPath, (line) => emitModLine(line, 'log'),
-    { startAtEnd: true }).start();
-  const { code, tail } = await spawnAndWait(exe, args, {
-    // cwd = dedicated copy, never the installer folder: converter
-    // children default game paths relative to payload otherwise
-    // (design decision, modconv.log: build_plugin.py cwd payload\\app, ctx.py
-    // loaded payload\\game\\Data\\Fallout4.esm).
-    cwd: settings.dedicatedFo4Path || settings.installerPath,
-    env,
-    onLine: (line) => emitModLine(line, 'stdout'),
-  }).finally(() => {
-    modLogTailer.stop();
-    stampSnapshot.forEach(({ f, data }) => {
+  const failCleanup = () => {
+    // Atomic failure: delete every converted artifact this attempt
+    // produced (temp output + converter work run), keep original
+    // mod/source cache and modconv.log. A previous COMPLETE
+    // conversion stays installed; anything else returns to
+    // awaiting with no record and pending type.
+    purgeConversionWork(api, settings, desc, { holdingRoot: holding });
+    if (!hadComplete) {
+      const nextRecords = {
+        ...(getPersistent(api).conversionRecords || {}),
+      };
+      if (nextRecords[desc.id]) {
+        delete nextRecords[desc.id];
+        setPersistent(api, 'conversionRecords', nextRecords);
+      }
       try {
-        if (data === null) {
-          if (nodeFs.existsSync(f)) nodeFs.rmSync(f, { force: true });
-        } else if (!nodeFs.existsSync(f)
-          || !nodeFs.readFileSync(f).equals(data)) {
-          nodeFs.mkdirSync(path.dirname(f), { recursive: true });
-          nodeFs.writeFileSync(f, data);
-          log('info', 'fallout34: restored converter stamp in Data '
-            + 'to avoid External Changes dialog', { file: f });
-        }
-      } catch (err) { /* deploy dialog remains the fallback */ }
-    });
-  });
-  if (code !== 0) {
-    // v0.3.35: report the stage accurately — plugin may already be
-    // written (partial success), partial output never installed.
-    const failure = describeConvertFailure(tail);
-    throw new Error(`Converting ${desc.id} failed (exit ${code}). `
-      + `${failure.summary}\n${tail.slice(-2000)}`);
-  }
-  // Texture failures inside convert_assets are non-fatal (exit 0
-  // still packs/installs); surface the count, never bury it.
-  const texFailures = (String(tail).match(/texture failed:/g) || []).length;
-  if (texFailures > 0) {
-    log('warn', 'fallout34: mod converted with texture failures', {
-      id: desc.id, textureFailures: texFailures,
-    });
-  }
-  // Replace staging content with converted output. Metadata on the mod
-  // entry (Nexus id, version) is untouched — only files change.
-  const outputPlugins = nodeFs.readdirSync(outDir)
-    .filter((f) => /\.(esm|esp|esl)$/i.test(f));
-  nodeFs.rmSync(desc.dir, { recursive: true, force: true });
-  nodeFs.cpSync(outDir, desc.dir, { recursive: true });
-  records[desc.id] = {
-    origin: desc.origin,
-    sourceHash: stagingIsSource ? desc.sourceHash
-      : (existing && existing.sourceHash),
-    installerVersion: installerVersion(settings),
-    convertedAt: new Date().toISOString(),
-    outputPlugins,
-    cacheDir,
+        cleanupPartialConversions(api, [desc], nextRecords, settings,
+          undefined, { holdingRoot: holding });
+      } catch (err) { /* exclusion still applies */ }
+      if (actions && typeof actions.setModType === 'function') {
+        api.store.dispatch(actions.setModType(
+          GAME_ID, desc.id, 'f34-pending'));
+      }
+    }
+    invalidateHealthSnapshots();
+    clearPerfScanCaches();
   };
-  setPersistent(api, 'conversionRecords', records);
-  invalidateHealthSnapshots();
-  // Converted: deploy to Data like an FO4 mod.
-  if (actions && typeof actions.setModType === 'function') {
-    api.store.dispatch(actions.setModType(GAME_ID, desc.id, ''));
-  }
-  if (actions && typeof actions.setModAttribute === 'function') {
-    api.store.dispatch(actions.setModAttribute(
-      GAME_ID, desc.id, 'f34Origin', desc.origin));
+  try {
+    if (stagingIsSource) {
+      await fs.ensureDirWritableAsync(cacheDir);
+      // Replace cache atomically with current original staging.
+      replaceDirWithCopy(desc.dir, cacheDir, undefined,
+        { excludeTopLevel: [SOURCE_FILES_DIR] });
+    } else if (!nodeFs.existsSync(cacheDir)) {
+      throw new Error(`Cannot reconvert ${desc.id}: preserved `
+        + 'original source cache is missing. Reinstall the mod, '
+        + 'then convert again.');
+    }
+    // Converter input is originals only (v0.3.51): a partial
+    // _F34/_FNV34 plugin left in staging/cache was fed back in as a
+    // second mod plugin ('loadorder: ..._F34.esp skipped, masters
+    // not loaded'). Strip converted artifacts from the cache copy.
+    const strippedPartials = stripConvertedPluginsFromDir(cacheDir);
+    if (strippedPartials.length) {
+      log('warn', 'fallout34: stripped partial converted plugin(s) '
+        + 'from converter input', { id: desc.id, strippedPartials });
+    }
+    const sourcePlugins = pluginHeadersInModDir(cacheDir, { fresh: true })
+      .map((plugin) => plugin.name)
+      .filter((name) => !isConvertedPluginName(name));
+    // v0.3.56 preflight: converter input MUST contain the original
+    // plugin(s). An empty source-cache otherwise produces an empty
+    // carrier plugin and a false Conversion complete.
+    if (!sourcePlugins.length) {
+      throw new Error(`Cannot convert ${desc.id}: the original `
+        + 'plugin is missing from the mod folder/source cache, so '
+        + 'there is nothing to convert. Reinstall the mod from its '
+        + 'archive in Vortex Downloads (or redownload it), enable '
+        + 'it, then deploy/convert again. The empty carrier output '
+        + 'was not installed; the mod is awaiting conversion.');
+    }
+    try { nodeFs.rmSync(outDir, { recursive: true, force: true }); }
+    catch (err) { /* fresh */ }
+    await fs.ensureDirWritableAsync(outDir);
+    const exe = path.join(settings.installerPath,
+      'payload', 'app', 'f34conv.exe');
+    const env = buildConvertModEnv(settings, desc.origin);
+    const master = sourceMasterFor(desc.origin);
+    if (!env.F34_SOURCE_DATA || (master
+      && !nodeFs.existsSync(path.join(env.F34_SOURCE_DATA, master)))) {
+      throw new Error(`Cannot convert ${desc.id}: ${master || 'source master'} `
+        + `not found in ${env.F34_SOURCE_DATA || '(source folder not set)'}. `
+        + 'Check the Fallout 3 / New Vegas folder on the Fallout 34 tab.');
+    }
+    if (!env.F34_FO4_DATA
+      || !nodeFs.existsSync(path.join(env.F34_FO4_DATA, 'Fallout4.esm'))) {
+      throw new Error(`Cannot convert ${desc.id}: Fallout4.esm not found in `
+        + `${env.F34_FO4_DATA || '(dedicated Fallout 4 folder not set)'}. `
+        + 'Check the dedicated Fallout 4 folder on the Fallout 34 tab.');
+    }
+    let f34Dir = baseModDir(api);
+    if (!f34Dir || !nodeFs.existsSync(path.join(f34Dir, 'Fallout34.esm'))) {
+      const dedicatedData = settings.dedicatedFo4Path
+        ? path.join(settings.dedicatedFo4Path, 'Data') : '';
+      if (dedicatedData
+        && nodeFs.existsSync(path.join(dedicatedData, 'Fallout34.esm'))) {
+        f34Dir = dedicatedData;
+      }
+    }
+    const args = buildConvertModArgs(settings, {
+      modDir: cacheDir, outDir, game: desc.origin, f34Dir, workDir,
+    });
+    const stampPaths = settings.dedicatedFo4Path ? [
+      path.join(settings.dedicatedFo4Path, 'Data', 'F34', 'version.ini'),
+      path.join(settings.dedicatedFo4Path, 'Data', '_f34_stamp.txt'),
+      path.join(settings.dedicatedFo4Path, 'Fallout34_install.log'),
+    ] : [];
+    const stampSnapshot = stampPaths.map((f) => {
+      try { return { f, data: nodeFs.readFileSync(f) }; }
+      catch (err) { return { f, data: null }; }
+    });
+    // v0.3.50 helper preflight: never start a conversion that will
+    // die mid-way on a missing texconv/ffmpeg. Log resolved paths.
+    const helperPaths = [env.F34_TEXCONV, env.F34_FFMPEG].filter(Boolean);
+    const missingHelpers = helperPaths.filter(
+      (f) => !nodeFs.existsSync(f));
+    if (!helperPaths.length || missingHelpers.length) {
+      throw new Error(`Cannot convert ${desc.id}: converter helper(s) `
+        + `not found (${missingHelpers.join(', ')
+          || 'installer folder not set'}). Check the Fallout 34 `
+        + 'installer folder on the Fallout 34 tab — texconv.exe and '
+        + 'ffmpeg.exe ship in its payload\\bin folder.');
+    }
+    log('info', 'fallout34: converting mod',
+      { id: desc.id, args, texconv: env.F34_TEXCONV,
+        ffmpeg: env.F34_FFMPEG, toolsDir: env.F34_TOOLS_DIR });
+    const modLogPath = modconvLogPath(workDir, desc.origin);
+    setProgress(api, {
+      logPath: modLogPath,
+      logCandidates: modconvLogCandidates(workDir, desc.origin),
+    });
+    const emitModLine = (line, source) => {
+      if (typeof onProgress === 'function') onProgress(line, source);
+    };
+    const modLogTailer = makeLogTailer(
+      modLogPath, (line) => emitModLine(line, 'log'),
+      { startAtEnd: true }).start();
+    const { code, tail } = await spawnAndWait(exe, args, {
+      cwd: settings.dedicatedFo4Path || settings.installerPath,
+      env, trackCancel: true,
+      onLine: (line) => emitModLine(line, 'stdout'),
+    }).finally(() => {
+      modLogTailer.stop();
+      stampSnapshot.forEach(({ f, data }) => {
+        try {
+          if (data === null) {
+            if (nodeFs.existsSync(f)) nodeFs.rmSync(f, { force: true });
+          } else if (!nodeFs.existsSync(f)
+            || !nodeFs.readFileSync(f).equals(data)) {
+            nodeFs.mkdirSync(path.dirname(f), { recursive: true });
+            nodeFs.writeFileSync(f, data);
+          }
+        } catch (err) { /* deploy dialog remains the fallback */ }
+      });
+    });
+    if (code !== 0) {
+      const failure = describeConvertFailure(tail);
+      throw new Error(`Converting ${desc.id} failed (exit ${code}). `
+        + `${failure.summary}\n${tail.slice(-2000)}`);
+    }
+    const texFailures = (String(tail).match(/texture failed:/g) || []).length;
+    if (texFailures > 0) {
+      log('warn', 'fallout34: mod converted with texture failures', {
+        id: desc.id, textureFailures: texFailures,
+      });
+    }
+    // Complete-success validation before anything installs
+    // (v0.3.51): converted output is any new _F34/_FNV34 plugin
+    // not in the source — the converter names it after the mod
+    // folder, not the plugin, so predicted counterparts must not
+    // gate success. Log 'wrote ...' names are preferred. Zero
+    // converted plugins is the only incomplete shape; an original
+    // plugin copied into output is removed, not a failure.
+    const outputPlugins = listOutputPluginNames(outDir);
+    const inspectedOutput = inspectConvertedOutputDir(outDir);
+    const validation = validateConvertedOutput({
+      outputPlugins,
+      sourcePlugins,
+      outputPluginStats: inspectedOutput.plugins,
+      outputArchives: inspectedOutput.archives,
+      outputOtherFiles: inspectedOutput.otherFiles,
+      tail,
+    });
+    if (validation.incomplete) {
+      throw new Error(validation.carrierOnly
+        || validation.sourceMissing
+        ? `Converting ${desc.id} produced only an empty carrier `
+          + 'plugin — the original plugin was not in the converter '
+          + 'input. Reinstall the mod from its archive in Vortex '
+          + 'Downloads (or redownload it), enable it, then convert '
+          + 'again. Carrier output was deleted; the mod is '
+          + 'awaiting conversion.'
+        : `Converting ${desc.id} produced incomplete `
+          + 'output (no converted _F34/_FNV34 plugin was written). '
+          + 'Partial output was deleted; original mod kept.');
+    }
+    if (validation.originalInOutput.length) {
+      removeArtifactsFromDir(outDir, new Set(
+        validation.originalInOutput.map((n) => n.toLowerCase())));
+      log('warn', 'fallout34: removed original plugin(s) from '
+        + 'converted output before install',
+        { id: desc.id, removed: validation.originalInOutput });
+    }
+    log('info', 'fallout34: mod conversion complete', {
+      id: desc.id, convertedPlugins: validation.convertedPlugins,
+    });
+    // Atomic install: staging swaps to converted output only now,
+    // after exit 0 + validation. Record carries complete/exitCode;
+    // only then does the mod type become deployable default.
+    replaceDirWithCopy(outDir, desc.dir);
+    // v0.3.55: kept originals beside converted output (excluded
+    // from deployment/hash/evidence; see syncSourceFilesForMod).
+    try {
+      syncSourceFilesForMod(api, desc, settings,
+        { holdingRoot: holding, cacheDir, justConverted: true });
+    } catch (err) {
+      log('warn', 'fallout34: Source Files keep failed',
+        { id: desc.id, err });
+    }
+    records[desc.id] = {
+      origin: desc.origin,
+      sourceHash: stagingIsSource ? desc.sourceHash
+        : (existing && existing.sourceHash),
+      outputHash: hashDirSync(desc.dir, { fresh: true }),
+      installerVersion: installerVersion(settings),
+      convertedAt: new Date().toISOString(),
+      outputPlugins: validation.convertedPlugins,
+      originalPlugins: sourcePlugins,
+      cacheDir,
+      complete: true,
+      exitCode: 0,
+    };
+    setPersistent(api, 'conversionRecords', records);
+    purgeConversionWork(api, settings, desc,
+      { holdingRoot: holding, keepConvertOut: true });
+    // Reconcile immediately after the staging swap, before any
+    // deploy/external-change check can see stale manifest entries.
+    try { reconcileExternalChanges(api, settings); }
+    catch (err) {
+      log('warn', 'fallout34: external-change reconcile failed', err);
+    }
+    invalidateHealthSnapshots();
+    clearPerfScanCaches();
+    if (actions && typeof actions.setModType === 'function') {
+      api.store.dispatch(actions.setModType(GAME_ID, desc.id, ''));
+    }
+    if (actions && typeof actions.setModAttribute === 'function') {
+      api.store.dispatch(actions.setModAttribute(
+        GAME_ID, desc.id, 'f34Origin', desc.origin));
+    }
+  } catch (err) {
+    failCleanup();
+    throw err;
   }
 }
 
@@ -6075,24 +8460,104 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
     // Late base mod (v0.3.4): no creation here. The base mod is
     // created below only after the precondition gate passes and base
     // conversion is actually pending — never while waiting.
-    const records = getPersistent(api).conversionRecords || {};
+    let records = { ...(getPersistent(api).conversionRecords || {}) };
     // Fresh scan: will-deploy conversion gate must never decide on
     // a cached descriptor/hash (v0.3.23 cache correctness boundary).
-    const described = enrichDescribedMods(api,
+    let described = enrichDescribedMods(api,
       (h.describeMods || describeMods)(api, profileId, { fresh: true }),
       records, { fresh: true });
+    let dataHeaders = h.dataPluginHeaders !== undefined
+      ? h.dataPluginHeaders
+      : dataPluginHeadersSync(api, settings, { fresh: true });
+    // Atomic conversion (v0.3.49): purge partial converted output
+    // before anything deploys or converts. Original + log kept;
+    // mod returns to awaiting and reconverts cleanly below.
+    // v0.3.54: reconcile before anything else — Vortex's external
+    // check can precede will-deploy, so stale manifest entries
+    // (links deleted etc.) must already be auto-confirmed, and an
+    // emptied staging restored, before deployment is considered.
+    try { reconcileExternalChanges(api, settings); }
+    catch (err) {
+      log('warn', 'fallout34: external-change reconcile failed', err);
+    }
+    const carrierInvalidation = h.invalidateCarriers
+      ? h.invalidateCarriers(api, described, records, settings)
+      : invalidateCarrierConversions(api, described, records, settings);
+    if (carrierInvalidation && carrierInvalidation.invalidated.length) {
+      records = { ...(getPersistent(api).conversionRecords || {}) };
+      described = enrichDescribedMods(api,
+        (h.describeMods || describeMods)(api, profileId, { fresh: true }),
+        records, { fresh: true });
+    }
+    const emptyRecovery = h.recoverEmpty
+      ? h.recoverEmpty(api, described, records, settings)
+      : recoverEmptyStaging(api, described, records, settings);
+    if (emptyRecovery && emptyRecovery.restored.length) {
+      records = { ...(getPersistent(api).conversionRecords || {}) };
+      described = enrichDescribedMods(api,
+        (h.describeMods || describeMods)(api, profileId, { fresh: true }),
+        records, { fresh: true });
+    }
+    const recovery = h.recoverRecords
+      ? h.recoverRecords(api, described, records, settings,
+        dataHeaders ? dataHeaders.map((pl) => pl.name) : undefined)
+      : recoverConvertedRecords(api, described, records, settings,
+        dataHeaders ? dataHeaders.map((pl) => pl.name) : undefined);
+    if (recovery && (recovery.recovered.length
+      || recovery.removedDataFiles.length)) {
+      records = { ...(getPersistent(api).conversionRecords || {}) };
+      described = enrichDescribedMods(api,
+        (h.describeMods || describeMods)(api, profileId, { fresh: true }),
+        records, { fresh: true });
+      dataHeaders = h.dataPluginHeaders !== undefined
+        ? h.dataPluginHeaders
+        : dataPluginHeadersSync(api, settings, { fresh: true });
+    }
+    const partialCleanup = h.cleanupPartials
+      ? h.cleanupPartials(api, described, records, settings,
+        dataHeaders ? dataHeaders.map((pl) => pl.name) : undefined)
+      : cleanupPartialConversions(api, described, records, settings,
+        dataHeaders ? dataHeaders.map((pl) => pl.name) : undefined);
+    if (partialCleanup && partialCleanup.failures
+      && partialCleanup.failures.length) {
+      const detail = partialCleanup.failures.map((failure) =>
+        `${failure.id}: ${failure.error}`).join('\n');
+      finishConversionUi(api, {
+        status: 'error',
+        summary: 'Partial conversion cleanup failed — deployment '
+          + 'was halted. See the Conversion tab.',
+        error: `${detail}\n\nPartial converted output is excluded `
+          + 'from the load order. Reinstall the mod, then deploy '
+          + 'again to reconvert cleanly.',
+      });
+      lastPipelineOutcome = {
+        converted: 0, halted: true,
+        error: new Error(`Partial conversion cleanup failed: ${detail}`),
+        partialCleanup,
+      };
+      return lastPipelineOutcome;
+    }
+    if (partialCleanup && partialCleanup.cleaned
+      && partialCleanup.cleaned.length) {
+      records = { ...(getPersistent(api).conversionRecords || {}) };
+      described = enrichDescribedMods(api,
+        (h.describeMods || describeMods)(api, profileId, { fresh: true }),
+        records, { fresh: true });
+      dataHeaders = h.dataPluginHeaders !== undefined
+        ? h.dataPluginHeaders
+        : dataPluginHeadersSync(api, settings, { fresh: true });
+    }
+    // v0.3.55: label prerequisite folders; backfill/remove kept
+    // originals per setting. Awaiting mods untouched, so a running
+    // or queued conversion is never disturbed by either.
+    try { ensurePrerequisiteReadmes(described); }
+    catch (err) { log('warn', 'fallout34: prerequisite label failed', err); }
+    try { syncSourceFiles(api, described, records, settings); }
+    catch (err) { log('warn', 'fallout34: Source Files sync failed', err); }
     const pending = pendingConversions(
       described, records, installerVersion(settings));
     const basePending = h.basePending !== undefined
       ? h.basePending : baseConversionPending(api, settings);
-    // Missing-master gating (v0.3.9): resolve every pending mod's
-    // masters before converting anything. Convertible mods queue in
-    // master-dependency (topological) order; mods with unresolved
-    // masters are skipped and stay pending — never converted into
-    // an unexplained crash.
-    const dataHeaders = h.dataPluginHeaders !== undefined
-      ? h.dataPluginHeaders
-      : dataPluginHeadersSync(api, settings, { fresh: true });
     const resolution = h.resolveMasters
       ? h.resolveMasters({ described, pending, records, basePending })
       : resolveConversionMasters({
@@ -6246,6 +8711,7 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
     // Conversion begins: focus to the progress tab (the design ruling),
     // one progress notification updated in place from here on.
     resetConversionLogBuffer();
+    conversionCancelRequested = false;
     beginConversionUi(api, reason, queue);
     const setQueueStatus = (id, status) => {
       const current = getProgress(api);
@@ -6263,6 +8729,12 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
             api, line, { index: 0 }, source),
         });
         if (!result || !result.ok) {
+          if (conversionCancelRequested) {
+            const cancelErr = new Error('Conversion cancelled. '
+              + 'Partial output was removed; convert again when ready.');
+            cancelErr.cancelled = true;
+            throw cancelErr;
+          }
           if (result && result.alreadyRunning) {
             finishConversionUi(api, {
               status: 'error',
@@ -6327,6 +8799,11 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
       }
       const modFailures = [];
       for (const desc of resolution.queue) {
+        if (conversionCancelRequested) {
+          const cancelErr = new Error('Conversion cancelled.');
+          cancelErr.cancelled = true;
+          throw cancelErr;
+        }
         setQueueStatus(desc.id, 'running');
         setProgress(api, { phase: `Converting ${modLabel(desc)}` });
         const index = unitIndex;
@@ -6337,6 +8814,14 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
               api, line, { index }, source));
           setQueueStatus(desc.id, 'done');
         } catch (err) {
+          if (conversionCancelRequested) {
+            setQueueStatus(desc.id, 'failed');
+            const cancelErr = new Error('Conversion cancelled. '
+              + 'Partial output was removed, original mods and log '
+              + 'kept; the mods will convert again next time.');
+            cancelErr.cancelled = true;
+            throw cancelErr;
+          }
           // v0.3.32: one mod failing must not strand the rest of
           // the queue (the FO3 test mod sat pending after the NV test mod failed).
           setQueueStatus(desc.id, 'failed');
@@ -6399,14 +8884,21 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
       log('error', 'fallout34: conversion failed, halting deployment', err);
       finishConversionUi(api, {
         status: 'error',
-        summary: 'Conversion failed — deployment was halted. See the '
-          + 'Conversion tab.',
-        error: `${err.message}\n\nDeployment was halted so a `
-          + 'half-converted state is not deployed. Fix the cause, then '
-          + 'deploy again or use Convert now.',
+        summary: err.cancelled
+          ? 'Conversion cancelled — partial output removed. '
+            + 'Deployment was halted.'
+          : 'Conversion failed — deployment was halted. See the '
+            + 'Conversion tab.',
+        error: err.cancelled
+          ? `${err.message}\n\nDeployment was halted. Deploy or `
+            + 'Convert now to convert the mods again.'
+          : `${err.message}\n\nDeployment was halted so a `
+            + 'half-converted state is not deployed. Fix the cause, then '
+            + 'deploy again or use Convert now.',
         logPath: err.logPath || '',
       });
-      lastPipelineOutcome = { converted: 0, halted: true, error: err };
+      lastPipelineOutcome = { converted: 0, halted: true,
+        cancelled: !!err.cancelled, error: err };
       return lastPipelineOutcome;
     }
   })();
@@ -6437,39 +8929,28 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
 // from will-deploy halts deployment without the unhandled-error stack
 // dialog. Fallback: a named error with the same shape.
 function deploymentCanceledError(message) {
-  // v0.3.33: construct the way Vortex's own code does —
-  // `new ProcessCanceled(message)` (util/CustomErrors). The .32
-  // Reflect.construct path still surfaced live as 'Class
-  // constructor ProcessCanceled cannot be invoked without new'
-  // plus an unhandled will-deploy stack, i.e. Vortex did not
-  // recognise the thrown shape. Direct `new` first, Reflect as
-  // fallback, plain named error last.
-  if (util && typeof util.ProcessCanceled === 'function') {
-    try {
-      const err = new util.ProcessCanceled(message);
-      err.data = { kind: 'process-canceled' };
-      err.f34DeploymentCanceled = true;
-      return err;
-    } catch (err) { /* try Reflect below */ }
-    try {
-      const err = Reflect.construct(util.ProcessCanceled,
-        [message, { kind: 'process-canceled' }]);
-      err.f34DeploymentCanceled = true;
-      return err;
-    } catch (err) { /* fall through */ }
-  }
+  // v0.3.42: do NOT construct util.ProcessCanceled/UserCanceled.
+  // Live through .41 both direct `new` and Reflect.construct still
+  // surfaced as Vortex Error dialogs ('Class constructor
+  // ProcessCanceled cannot be invoked without new', executable
+  // f4se_loader) — the class identity crossing the vortex-api shim
+  // is not recognised by Vortex's own cancellation handling.
+  // Vortex source (shared errors/base): identity lives in
+  // data.kind, not the class prototype, because prototype identity
+  // does not survive every boundary; internal code checks
+  // .data.kind. So throw a plain Error carrying the exact
+  // VortexError wire shape: name + data.kind + isTransient.
   const err = new Error(message);
   err.name = 'ProcessCanceled';
   err.data = { kind: 'process-canceled' };
+  err.isTransient = false;
   err.f34DeploymentCanceled = true;
   return err;
 }
 function isDeploymentCanceled(err) {
   return !!err && (err.f34DeploymentCanceled === true
     || (err.data && err.data.kind === 'process-canceled')
-    || err.name === 'ProcessCanceled'
-    || (util && typeof util.ProcessCanceled === 'function'
-      && err instanceof util.ProcessCanceled));
+    || err.name === 'ProcessCanceled');
 }
 
 // Auto-retry after deployment (v0.3.30, live testing:
@@ -6482,6 +8963,53 @@ function isDeploymentCanceled(err) {
 // conversion, then deployment lands converted output. One retry
 // per waiting signature; a still-failing gate never loops.
 let conversionRetrySignature = '';
+// v0.3.57 Convert mods automatically (default off). Vortex gives
+// will-deploy no source, so explicit intent is tracked: Play and
+// Convert now mark their deploys explicit; install/reinstall/enable
+// arms a one-shot suppression for the auto-deploy that follows
+// them. A later manual Deploy (suppression consumed/expired)
+// converts. On = every deploy converts (previous behaviour).
+let explicitConversionDeployDepth = 0;
+let suppressAutoConversionArmed = false;
+let suppressAutoConversionUntil = 0;
+const SUPPRESS_AUTO_CONVERSION_MS = 15000;
+function markModListChangedForAutoConvert(now) {
+  suppressAutoConversionArmed = true;
+  suppressAutoConversionUntil = (now || Date.now())
+    + SUPPRESS_AUTO_CONVERSION_MS;
+}
+function clearAutoConvertSuppression() {
+  suppressAutoConversionArmed = false;
+  suppressAutoConversionUntil = 0;
+}
+function conversionDeployDecision(input) {
+  const o = input || {};
+  if (o.explicit) return { convert: true, reason: 'explicit' };
+  if (o.autoConvert) return { convert: true, reason: 'auto' };
+  if (o.suppressArmed && (o.now || Date.now()) <= (o.suppressUntil || 0)) {
+    return { convert: false, reason: 'install-or-enable' };
+  }
+  return { convert: true, reason: 'deploy' };
+}
+// Pure: mod ids newly enabled in Fallout 34 profiles prev -> cur.
+function profileEnableChanges(prev, cur) {
+  const changed = [];
+  const before = prev || {};
+  const after = cur || {};
+  Object.keys(after).forEach((profileId) => {
+    const profile = after[profileId] || {};
+    if (profile.gameId !== GAME_ID) return;
+    const prevState = ((before[profileId] || {}).modState) || {};
+    const curState = profile.modState || {};
+    Object.keys(curState).forEach((modId) => {
+      if (curState[modId] && curState[modId].enabled
+        && !(prevState[modId] && prevState[modId].enabled)) {
+        changed.push(modId);
+      }
+    });
+  });
+  return changed;
+}
 function maybeRetryConversionAfterDeploy(api, profileId, hooks) {
   const h = hooks || {};
   try {
@@ -6491,7 +9019,10 @@ function maybeRetryConversionAfterDeploy(api, profileId, hooks) {
     if (resetInProgress) return false;
     if (typeof playFlowRunning !== 'undefined' && playFlowRunning) return false;
     const settings = getSettings(api);
-    if (!settings.autoConvert) return false;
+    if (!settings.autoConvert && explicitConversionDeployDepth === 0
+      && !(typeof playFlowRunning !== 'undefined' && playFlowRunning)) {
+      return false;
+    }
     const signature = (outcome.gate.missing || []).join('|');
     if (signature && signature === conversionRetrySignature) {
       return false;
@@ -6504,7 +9035,11 @@ function maybeRetryConversionAfterDeploy(api, profileId, hooks) {
     log('info', 'fallout34: gate now passes after deployment; '
       + 'retrying conversion via deploy', { profileId });
     const emit = h.emit || ((...args) => api.events.emit(...args));
-    emit('deploy-mods', () => {});
+    explicitConversionDeployDepth += 1;
+    emit('deploy-mods', () => {
+      explicitConversionDeployDepth = Math.max(
+        0, explicitConversionDeployDepth - 1);
+    });
     return true;
   } catch (err) {
     log('warn', 'fallout34: conversion retry after deploy failed', err);
@@ -6522,28 +9057,80 @@ function makeWillDeployHandler(api, pipeline) {
     const profile = selectors.profileById(api.getState(), profileId);
     if (!profile || profile.gameId !== GAME_ID) return;
     const settings = getSettings(api);
-    if (resetInProgress || !settings.autoConvert) return;
+    if (resetInProgress) return;
+    const decision = conversionDeployDecision({
+      autoConvert: !!settings.autoConvert,
+      explicit: explicitConversionDeployDepth > 0,
+      suppressArmed: suppressAutoConversionArmed,
+      suppressUntil: suppressAutoConversionUntil,
+      now: Date.now(),
+    });
+    if (!decision.convert) {
+      // Install/reinstall/enable auto-deploy with automatic
+      // conversion off: deploy the safe set only, mods stay
+      // Awaiting until Deploy/Play/Convert now. One-shot: the
+      // next Deploy converts. Reconcile still runs so staging
+      // swaps never surface Vortex's External Changes dialog.
+      clearAutoConvertSuppression();
+      log('info', 'fallout34: automatic conversion off; '
+        + 'install/enable deploy does not convert', {});
+      try { reconcileExternalChanges(api, settings); }
+      catch (err) {
+        log('warn', 'fallout34: external-change reconcile failed', err);
+      }
+      try {
+        if (getProgress(api).status !== 'running') {
+          setProgress(api, {
+            ...idleProgress(), status: 'waiting',
+            reason: 'auto-convert-off',
+            phase: 'Mods awaiting conversion',
+            summary: 'Automatic conversion is off — mods stay '
+              + 'Awaiting until you Deploy, Play, or Convert now.',
+            finishedAt: Date.now(),
+          });
+        }
+      } catch (err) { /* status board still shows Awaiting */ }
+      return;
+    }
+    clearAutoConvertSuppression();
+    try { reconcileExternalChanges(api, settings); }
+    catch (err) {
+      log('warn', 'fallout34: external-change reconcile failed', err);
+    }
     let result;
     try {
       result = await run(api, 'will-deploy', profileId);
     } catch (err) {
-      if (isDeploymentCanceled(err)) throw err;
+      // v0.3.53: never throw a canceled error from will-deploy.
+      // Live through .52 Vortex's runner surfaced it as an Error
+      // dialog ('Class constructor ProcessCanceled cannot be
+      // invoked without new', executable f4se_loader) whatever
+      // shape we threw. Deployment proceeding is safe by
+      // construction: unconverted mods are f34-pending (holding
+      // folder), partial/original plugins are excluded from the
+      // load order, and complete conversions deploy normally.
       log('error', 'fallout34: will-deploy pipeline error', err);
       try {
         finishConversionUi(api, {
           status: 'error',
-          summary: 'Conversion failed — deployment was halted. See '
-            + 'the Conversion tab.',
-          error: `${err.message}\n\nDeployment was halted so a `
-            + 'half-converted state is not deployed.',
+          summary: 'Conversion failed — see the Conversion tab. '
+            + 'Unconverted mods were not deployed.',
+          error: `${err.message}\n\nUnconverted mods stay in the `
+            + 'holding folder and out of the load order; fix the '
+            + 'cause, then deploy again or use Convert now.',
         });
       } catch (surfaceErr) { /* nothing left to surface with */ }
-      throw deploymentCanceledError(
-        'Fallout 34 conversion failed; deployment halted.');
+      result = { halted: true, error: err };
     }
     if (result && result.halted) {
-      throw deploymentCanceledError(
-        'Fallout 34 conversion failed; deployment halted.');
+      log('warn', 'fallout34: conversion halted; deploying only '
+        + 'the safe set (complete conversions), no canceled error');
+    }
+    // Auto-confirm conversion-caused external changes before
+    // Vortex's own check runs: no External Changes dialog.
+    try { reconcileExternalChanges(api, settings); }
+    catch (err) {
+      log('warn', 'fallout34: external-change reconcile failed', err);
     }
     // waiting / skipped / converted: deployment proceeds.
   };
@@ -6777,7 +9364,7 @@ function makeOriginTableAttribute(api) {
 // staging folders of base/FO4/converted mods. Pending FO3/FNV
 // staging holds originals and is deliberately NOT an owner source:
 // original plugins must never be mapped into the FO4 load order.
-function pluginOwnerMap(api) {
+function pluginOwnerMap(api, describedIn, recordsIn, dataNames) {
   let cacheKey = '';
   try {
     cacheKey = healthStateFingerprint(api, 'owners');
@@ -6788,19 +9375,32 @@ function pluginOwnerMap(api) {
   } catch (err) { cacheKey = ''; }
   perfStats.ownerMapScans += 1;
   const owners = new Map();
-  const records = getPersistent(api).conversionRecords || {};
-  Object.keys(records).forEach((modId) => {
-    const rec = records[modId] || {};
-    (rec.outputPlugins || []).forEach((name) => {
-      owners.set(String(name).toLowerCase(), {
-        modId, origin: rec.origin || 'fo4',
-      });
-    });
-  });
-  let described = [];
-  try { described = describeMods(api); } catch (err) { described = []; }
+  const records = recordsIn
+    || getPersistent(api).conversionRecords || {};
+  let described = describedIn || [];
+  if (!describedIn) {
+    try {
+      described = enrichDescribedMods(api, describeMods(api), records);
+    } catch (err) { described = []; }
+  }
+  const excluded = excludedSourcePluginNames(
+    described, records, dataNames);
+  // Only complete converted output owns a load-order plugin
+  // (v0.3.49): partial output and originals own nothing here.
   described.forEach((desc) => {
-    const converted = !!records[desc.id];
+    const rec = records[desc.id];
+    if ((desc.origin === 'fo3' || desc.origin === 'fnv')
+      && isCompleteConversionRecord(desc, rec, dataNames)) {
+      pluginNamesOf(rec && rec.outputPlugins).forEach((name) => {
+        owners.set(String(name).toLowerCase(), {
+          modId: desc.id, origin: desc.origin,
+        });
+      });
+    }
+  });
+  described.forEach((desc) => {
+    const converted = isCompleteConversionRecord(
+      desc, records[desc.id], dataNames);
     if (desc.id !== BASE_MOD_ID && desc.origin !== 'fo4'
       && desc.origin !== 'f34' && !converted) {
       return;
@@ -6809,7 +9409,8 @@ function pluginOwnerMap(api) {
       if (!dir) return;
       let entries = [];
       try { entries = nodeFs.readdirSync(dir); } catch (err) { return; }
-      entries.filter((f) => /\.(esm|esp|esl)$/i.test(f)).forEach((name) => {
+      entries.filter((f) => /\.(esm|esp|esl)$/i.test(f)
+        && !excluded.has(f.toLowerCase())).forEach((name) => {
         const lower = name.toLowerCase();
         if (!owners.has(lower)) {
           owners.set(lower, {
@@ -6836,15 +9437,24 @@ async function scanDataPlugins(api) {
     log('warn', 'fallout34: cannot scan Data for plugins', err);
     return null;
   }
-  const owners = pluginOwnerMap(api);
-  // Required source originals never belong in dedicated Data; a
-  // stray copy (manual copy, pre-v0.3.20 deployment) is excluded
-  // from load order / plugins.txt / LOOT rather than enabled into
-  // a missing-master crash. File itself is left untouched:
-  // Vortex-owned copies are removed by purge/redeploy, unmanaged
-  // copies are the to delete (v0.3.26).
-  const names = entries.filter((f) => /\.(esm|esp|esl)$/i.test(f)
-    && !isRequiredSourcePluginName(f));
+  const records = getPersistent(api).conversionRecords || {};
+  let described = [];
+  try {
+    described = enrichDescribedMods(api, describeMods(api), records);
+  } catch (err) { described = []; }
+  const dataNames = entries.filter(
+    (f) => /\.(esm|esp|esl)$/i.test(f));
+  const excluded = excludedSourcePluginNames(
+    described, records, dataNames);
+  const owners = pluginOwnerMap(api, described, records, dataNames);
+  // Originals and partial converted output never belong in
+  // dedicated Data load order / plugins.txt / LOOT (v0.3.49 live:
+  // Bounty System_F34.esp and original Bounty System.esp both
+  // enabled). Exclusion here is immediate; manifest-owned file
+  // cleanup runs in the conversion pipeline before deployment.
+  // Header-master check in readOne catches descriptor-less strays.
+  const names = dataNames.filter(
+    (f) => !excluded.has(f.toLowerCase()));
   // Batched parallel header reads with stat-validated cache
   // (v0.3.23): was one sequential awaited 64KB read per plugin on
   // every load-order write / LOOT sort / serialize.
@@ -6896,9 +9506,11 @@ async function scanDataPlugins(api) {
     await Promise.all(names.slice(i, i + 16)
       .map((name, j) => readOne(name, i + j)));
   }
+  const deployablePlugins = plugins.filter(
+    (plugin) => !isSourceOriginalPlugin(plugin, excluded));
   lastScannedPluginsByName = Object.fromEntries(
-    plugins.map((plugin) => [plugin.name.toLowerCase(), plugin]));
-  return plugins;
+    deployablePlugins.map((plugin) => [plugin.name.toLowerCase(), plugin]));
+  return deployablePlugins;
 }
 // Current shared plugins.txt is only trusted as this Fallout 34
 // profile's current order when it is byte-identical to what this
@@ -7745,8 +10357,11 @@ async function sortLoadOrderWithLootNow(api, options, hooks) {
       throw new Error('Dedicated Fallout 4 folder is not set');
     }
     migrateLegacyProfileState(api, profileId);
-    const plugins = h.scanPlugins
+    const scannedPlugins = h.scanPlugins
       ? await h.scanPlugins(api) : await scanDataPlugins(api);
+    const plugins = scannedPlugins
+      ? scannedPlugins.filter((plugin) => !isSourceOriginalPlugin(plugin))
+      : scannedPlugins;
     if (!plugins) {
       throw new Error('Cannot scan dedicated Fallout 4 Data folder');
     }
@@ -8018,24 +10633,34 @@ async function sortLoadOrderWithLoot(api, options, hooks) {
 // ---------------------------------------------------------------------------
 let playFlowRunning = false;
 function userCanceledError(message) {
-  // Direct `new` first, as Vortex's own code constructs it
-  // (v0.3.33; see deploymentCanceledError).
-  if (util && typeof util.UserCanceled === 'function') {
-    try {
-      const err = new util.UserCanceled();
-      err.f34UserCanceled = true;
-      return err;
-    } catch (err) { /* try Reflect below */ }
-    try {
-      const err = Reflect.construct(util.UserCanceled, []);
-      err.f34UserCanceled = true;
-      return err;
-    } catch (err) { /* fall through */ }
-  }
-  const err = new Error(message || 'Canceled');
+  // Plain Error, same reasoning as deploymentCanceledError
+  // (v0.3.42): data.kind 'user-canceled' is the identity Vortex
+  // checks; constructing util.UserCanceled produced Error dialogs.
+  const err = new Error(message || 'canceled by user');
   err.name = 'UserCanceled';
+  err.data = { kind: 'user-canceled', skipped: false };
+  err.isTransient = false;
+  err.skipped = false;
   err.f34UserCanceled = true;
   return err;
+}
+// v0.3.53: Play block without throwing. Throwing UserCanceled /
+// ProcessCanceled (real class, Reflect, or plain wire shape) all
+// surfaced live as Vortex 'Failed to run tool' Error dialogs
+// ('Class constructor ProcessCanceled cannot be invoked without
+// new', executable f4se_loader). Returning a no-op executable
+// instead: the tool runner spawns cmd.exe /c exit 0, nothing
+// launches, no error surface; our one notification + Conversion
+// tab already explained the block.
+function blockedLaunchInput(input) {
+  const base = input || {};
+  return {
+    ...base,
+    executable: 'cmd.exe',
+    args: ['/c', 'exit', '0'],
+    options: { ...(base.options || {}) },
+    f34LaunchBlocked: true,
+  };
 }
 function isFallout34Launch(api, input) {
   try {
@@ -8066,11 +10691,7 @@ function isFallout34Launch(api, input) {
 }
 function checkPlayPending(api) {
   const settings = getSettings(api);
-  if (!settings.autoConvert) {
-    // User opted out of automatic conversion; Vortex's own
-    // check-deployment prompt (priority 100) handles the rest.
-    return { needsWork: false, reason: 'autoConvert-off' };
-  }
+  // v0.3.57: Play always converts first, automatic setting or not.
   const records = getPersistent(api).conversionRecords || {};
   const described = enrichDescribedMods(api,
     describeMods(api, null, { fresh: true }), records, { fresh: true });
@@ -8104,11 +10725,20 @@ function checkPlayPending(api) {
     missingMasters,
   };
 }
-function deployModsAndWait(api) {
+function deployModsAndWait(api, opts) {
+  const explicit = !!(opts && opts.explicitConversion);
+  if (explicit) explicitConversionDeployDepth += 1;
   return new Promise((resolve) => {
     let settled = false;
     const done = (err) => {
-      if (!settled) { settled = true; resolve(err || null); }
+      if (!settled) {
+        settled = true;
+        if (explicit) {
+          explicitConversionDeployDepth = Math.max(
+            0, explicitConversionDeployDepth - 1);
+        }
+        resolve(err || null);
+      }
     };
     try {
       // deploy-mods(callback, profileId?) — callback receives err.
@@ -8198,8 +10828,7 @@ function makeStartHook(api, hooks) {
   return async (input) => {
     if (!(h.isLaunch || isFallout34Launch)(api, input)) return input;
     if (playFlowRunning) {
-      throw userCanceledError(
-        'Fallout 34 is already converting/deploying before launch.');
+      return blockedLaunchInput(input);
     }
     const checkPending = h.checkPending
       ? () => h.checkPending(api) : () => checkPlayPending(api);
@@ -8218,7 +10847,7 @@ function makeStartHook(api, hooks) {
             + 'see the Conversion tab.',
         });
       } catch (e) { /* tab still shows */ }
-      throw userCanceledError('Fallout 34 launch blocked: pending check failed.');
+      return blockedLaunchInput(input);
     }
     if (!pending.needsWork) {
       return (h.prepareInput || prepareLaunchInput)(api, input);
@@ -8233,7 +10862,8 @@ function makeStartHook(api, hooks) {
       // deployment); second runs conversion, then lands output.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         // eslint-disable-next-line no-await-in-loop
-        deployErr = await (h.deploy || deployModsAndWait)(api);
+        deployErr = await (h.deploy || deployModsAndWait)(api,
+          { explicitConversion: true });
         outcome = h.outcome ? h.outcome() : lastPipelineOutcome;
         if (deployErr || (outcome && outcome.halted)) break;
         // eslint-disable-next-line no-await-in-loop
@@ -8265,8 +10895,11 @@ function makeStartHook(api, hooks) {
             notify: false,
           });
         }
+        // One notification total: a halted conversion already sent
+        // 'Fallout 34 conversion failed' from the pipeline; Play
+        // adds its launch-blocked notice only for other reasons.
         try {
-          api.sendNotification({
+          if (!(outcome && outcome.halted)) api.sendNotification({
             id: 'fallout34-play-blocked', type: 'warning',
             title: 'Fallout 34 launch blocked',
             message: reason,
@@ -8278,8 +10911,7 @@ function makeStartHook(api, hooks) {
             }],
           });
         } catch (e) { /* tab still shows */ }
-        throw userCanceledError(
-          'Fallout 34 conversion did not complete; launch canceled.');
+        return blockedLaunchInput(input);
       }
       return await (h.prepareInput || prepareLaunchInput)(api, input);
     } finally {
@@ -8344,7 +10976,8 @@ async function convertNow(api, hooks) {
           notify('Fallout 34: deploying required mods first',
             'Required mods are installed and enabled; deploying so '
             + 'their files land, then converting.');
-          const deployErr = await (h.deploy || deployModsAndWait)(api);
+          const deployErr = await (h.deploy || deployModsAndWait)(api,
+          { explicitConversion: true });
           if (deployErr) {
             const msg = `Deployment failed: ${deployErr.message || deployErr}`;
             showStatus('Convert now blocked — deployment failed.', msg);
@@ -9338,7 +11971,8 @@ function assignPendingTypeOnInstall(api, gameId, archiveId) {
               ? 'fnv' : null)
           : null);
       if (origin !== 'fo3' && origin !== 'fnv') return;
-      if (records[id] && records[id].sourceHash) return; // converted
+      if (records[id] && records[id].complete === true
+        && records[id].exitCode === 0) return; // complete conversion
       if (actions && typeof actions.setModType === 'function') {
         api.store.dispatch(actions.setModType(GAME_ID, id, 'f34-pending'));
         assigned.push(id);
@@ -9447,6 +12081,30 @@ function prerequisiteRows(entries) {
     runtimeLabel: e.runtimeLabel || '',
   }));
 }
+// Tab organisation (v0.3.41): one home for prerequisites on the
+// Fallout 34 tab, split into collapsible subsections so the page
+// stays clean as catalogs grow. Pure helpers, harness-tested.
+// Collapsed subsections render no rows at all (lazy), so a large
+// community catalog costs nothing until opened.
+function catalogCounts(rows) {
+  const list = rows || [];
+  const present = list.filter((r) => !r.missing
+    && (r.status === 'Present' || r.statusLabel === 'Present'
+      || r.state === 'present')).length;
+  return { present, total: list.length };
+}
+function subsectionDefaultOpen(id, counts) {
+  if (id === 'checksetup') return true;
+  if (id === 'setup') return true;
+  if (id === 'tools') return true;
+  return false;
+}
+function filterCatalogRows(rows, query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return rows || [];
+  return (rows || []).filter((r) => [r.name, r.requiredBy, r.note,
+    r.detail, r.version].join(' ').toLowerCase().includes(q));
+}
 // Scroll container (v0.3.17, design decision: the Fallout 34 tab needs
 // a scroll bar still so i cant see everything on the page").
 // height:100% failed live: Vortex 2.10.1's main-page parent has no
@@ -9488,6 +12146,7 @@ function makeFallout34PageComponent(api) {
     .f34-row label { flex: 0 0 240px; margin: 0; font-weight: normal; }
     .f34-row .form-control { flex: 1; }
     .f34-help { opacity: .6; font-size: 12px; margin: -4px 0 8px 252px; }
+    .f34-help-toggle { opacity: .6; font-size: 12px; margin: -4px 0 8px 46px; }
     .f34-toggle { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; cursor: pointer; }
     .f34-toggle input { display: none; }
     .f34-switch { flex: 0 0 36px; width: 36px; height: 20px; border-radius: 10px;
@@ -9516,13 +12175,44 @@ function makeFallout34PageComponent(api) {
     .f34-prereq .st.present { opacity: .55; }
     .f34-prereq .body { flex: 1; }
     .f34-prereq .meta { opacity: .65; font-size: 12.5px; }
+    .f34-subhead { display: flex; align-items: center; gap: 8px;
+      width: 100%; text-align: left; background: none; border: none;
+      padding: 6px 0; cursor: pointer; color: inherit; }
+    .f34-subhead h3 { margin: 0; font-size: 15px; font-weight: 600; }
+    .f34-subhead .count { opacity: .65; font-size: 12.5px; }
+    .f34-subhead .chev { opacity: .65; font-size: 12px; }
+    .f34-filter { margin: 0 0 8px; max-width: 320px; }
+    .f34-setup-status { font-size: 13px; font-weight: 600;
+      margin: 0 0 8px; }
+    .f34-setup-status.ok { opacity: .65; font-weight: normal; }
+    .f34-setup-cat { margin: 0 0 10px; }
+    .f34-setup-cat h4 { margin: 0 0 4px; font-size: 13.5px; }
+    .f34-setup-line { font-family: Consolas, monospace;
+      font-size: 12px; white-space: pre-wrap; word-break: break-word;
+      border-left: 3px solid var(--theme-warning, #d97706);
+      padding: 3px 8px; margin: 0 0 4px; }
+    .f34-setup-fix { opacity: .75; font-size: 12.5px;
+      margin: 0 0 6px; }
+    .f34-installed { opacity: .6; font-size: 12px; }
   `;
 
-  function Section(props) {
+  function Subsection(props) {
     return h('div', { className: 'f34-section' },
-      h('h3', null, props.title),
-      props.desc ? h('p', { className: 'f34-desc' }, props.desc) : null,
-      props.children);
+      h('button', {
+        className: 'f34-subhead', onClick: props.onToggle,
+        'aria-expanded': !!props.open,
+        title: props.help || props.desc || props.title,
+      },
+        h('span', { className: 'chev' }, props.open ? '▾' : '▸'),
+        h('h3', null, props.title),
+        props.countLabel
+          ? h('span', { className: 'count' }, props.countLabel) : null),
+      props.open && props.desc
+        ? h('p', { className: 'f34-desc' }, props.desc) : null,
+      props.open
+        ? (typeof props.children === 'function'
+          ? props.children() : props.children)
+        : null);
   }
 
   function PathRow(props) {
@@ -9534,41 +12224,86 @@ function makeFallout34PageComponent(api) {
       }
     };
     return h('div', null,
-      h('div', { className: 'f34-row' },
-        h('label', null, props.label),
+      h('div', { className: 'f34-row', title: props.help || props.hint || '' },
+        h('label', { title: props.help || props.hint || '' }, props.label),
         h('input', {
           className: 'form-control', type: 'text',
           value: props.value || '',
           placeholder: props.placeholder || '',
+          title: props.help || props.hint || '',
           onChange: (evt) => props.onChange(evt.target.value),
         }),
         typeof api.selectDir === 'function'
-          ? h('button', { className: 'btn btn-default', onClick: browse }, 'Browse')
+          ? h('button', {
+            className: 'btn btn-default', onClick: browse,
+            title: HELP_TEXTS.browse,
+          }, 'Browse')
           : null),
       props.hint ? h('p', { className: 'f34-help' }, props.hint) : null);
   }
 
   function ToggleRow(props) {
-    return h('label', { className: 'f34-toggle' },
-      h('input', {
-        type: 'checkbox', checked: !!props.value,
-        onChange: (evt) => props.onChange(evt.target.checked),
-      }),
-      h('span', { className: 'f34-switch' }),
-      h('span', null, props.label));
+    return h('div', null,
+      h('label', { className: 'f34-toggle', title: props.help || '' },
+        h('input', {
+          type: 'checkbox', checked: !!props.value,
+          title: props.help || '',
+          onChange: (evt) => props.onChange(evt.target.checked),
+        }),
+        h('span', { className: 'f34-switch', title: props.help || '' }),
+        h('span', { title: props.help || '' }, props.label)),
+      props.help
+        ? h('p', { className: 'f34-help-toggle' }, props.help) : null);
   }
 
   function SelectRow(props) {
-    return h('div', { className: 'f34-row' },
-      h('label', null, props.label),
-      h('select', {
-        className: 'form-control', value: props.value,
-        onChange: (evt) => props.onChange(evt.target.value),
-      }, props.options.map((o) => h('option',
-        { key: o.value, value: o.value }, o.label))));
+    return h('div', null,
+      h('div', { className: 'f34-row', title: props.help || '' },
+        h('label', { title: props.help || '' }, props.label),
+        h('select', {
+          className: 'form-control', value: props.value,
+          title: props.help || '',
+          onChange: (evt) => props.onChange(evt.target.value),
+        }, props.options.map((o) => h('option',
+          { key: o.value, value: o.value, title: o.help || '' },
+          o.label)))),
+      props.help ? h('p', { className: 'f34-help' }, props.help) : null);
   }
 
   class Fallout34Page extends React.Component {
+    constructor(props) {
+      super(props);
+      this.state = { openSections: {}, catalogFilter: '',
+        setupCheck: null, setupChecking: false };
+    }
+    componentDidMount() {
+      // v0.3.46: Check setup section at the top prints the actual
+      // problems; load them when the tab opens (no notification —
+      // collect only; the button below re-runs with presentation).
+      this.loadSetupCheck(false);
+    }
+    loadSetupCheck(force) {
+      const settings = (this.props && this.props.settings) || {};
+      this.setState({ setupChecking: true });
+      const done = (issues) => this.setState({
+        setupCheck: buildSetupCheckData(issues),
+        setupChecking: false,
+      });
+      const fail = () => this.setState({ setupChecking: false });
+      try {
+        if (force) {
+          prepareForModding(api,
+            { path: settings.dedicatedFo4Path }, true)
+            .then((res) => done(res && res.issues))
+            .catch(fail);
+        } else {
+          collectSetupIssues(api,
+            { path: settings.dedicatedFo4Path })
+            .then((res) => done(res && res.issues))
+            .catch(fail);
+        }
+      } catch (err) { fail(); }
+    }
     render() {
       const s = this.props.settings;
       const set = (key) => (value) => this.props.onSetSetting(key, value);
@@ -9581,6 +12316,80 @@ function makeFallout34PageComponent(api) {
         this.props.onSetSetting('optionsTouched', true);
       };
       const runtime = detectFo4Runtime(s.dedicatedFo4Path);
+      // One scan set for summary + subsections (v0.3.41).
+      // v0.3.45: tab is installer setup/management + community
+      // resource. Required/optional mod lists are not displayed
+      // here (detection/gate/health logic unchanged elsewhere).
+      let nvssRows = []; let communityRows = [];
+      try { nvssRows = prerequisiteRows(optionalEntries(api)); }
+      catch (err) { nvssRows = []; }
+      let installedMap = {};
+      try { installedMap = catalogInstalledByModId(api); }
+      catch (err) { installedMap = {}; }
+      let evidencePlugins = [];
+      try { evidencePlugins = catalogEvidencePluginNames(api); }
+      catch (err) { evidencePlugins = []; }
+      try {
+        communityRows = prerequisiteRows(buildCatalogEntries(
+          COMMUNITY_SUPPORTED_FO3_MODS, installedMap,
+          'Community Supported Mods', evidencePlugins));
+      } catch (err) { communityRows = []; }
+      const allCommunityRows = [...nvssRows, ...communityRows];
+      const comCounts = catalogCounts(allCommunityRows);
+      let installedComponents = [];
+      try {
+        installedComponents = detectInstalledOptionalComponents(api, s);
+      } catch (err) { installedComponents = []; }
+      // v0.3.46: installed components render ticked automatically.
+      const effectiveSelected = effectiveOptionalSelection(
+        selected, installedComponents);
+      const setupCheck = this.state.setupCheck;
+      const filter = this.state.catalogFilter;
+      const shownCommunity = filterCatalogRows(allCommunityRows, filter);
+      const isOpen = (id, counts) => {
+        const chosen = this.state.openSections[id];
+        if (chosen !== undefined) return chosen;
+        if (filter && id === 'community') {
+          return true;
+        }
+        return subsectionDefaultOpen(id, counts);
+      };
+      const toggle = (id, counts) => () => this.setState((prev) => ({
+        openSections: { ...prev.openSections,
+          [id]: !(prev.openSections[id] !== undefined
+            ? prev.openSections[id]
+            : subsectionDefaultOpen(id, counts)) },
+      }));
+      const countLabel = (c, shown) => `${c.present}/${c.total} present`
+        + (filter && shown !== undefined
+          ? ` · ${shown} match filter` : '');
+      const filterInput = () => h('input', {
+        className: 'form-control f34-filter', type: 'text',
+        placeholder: 'Filter mods by name…', value: filter,
+        title: HELP_TEXTS.catalogFilter,
+        onChange: (evt) => this.setState(
+          { catalogFilter: evt.target.value }),
+      });
+      const catalogRow = (r) => h('div',
+        { className: 'f34-prereq', key: r.key },
+        h('span', {
+          className: `st ${r.status === 'Present' ? 'present' : 'missing'}`,
+        }, r.status),
+        h('div', { className: 'body' },
+          h('div', null, r.name),
+          h('div', { className: 'meta' },
+            `${r.requiredBy} · Version: ${r.version}`
+            + (r.fileHint ? ` · File: ${r.fileHint}` : '')
+            + (r.note ? ` · ${r.note}` : '')),
+          r.detail ? h('div', { className: 'meta' }, r.detail) : null),
+        r.url && r.status !== 'Present'
+          ? h('button', {
+            className: 'btn btn-default',
+            title: r.status === 'Optional'
+              ? HELP_TEXTS.catalogInstall : HELP_TEXTS.catalogFix,
+            onClick: () => openExternal(r.url),
+          }, r.status === 'Optional' ? 'Install' : 'Fix')
+          : null);
       return h('div', {
         className: 'f34-page f34-scroll', style: PAGE_SCROLL_STYLE,
       }, h('div', { className: 'f34-page-inner' },
@@ -9590,14 +12399,80 @@ function makeFallout34PageComponent(api) {
           'Fallout 3 + New Vegas inside Fallout 4, managed as its own game. '
           + 'Your main Fallout 4 install is never touched. '
           + `Extension v${EXTENSION_VERSION}.`),
-        h(Section, {
-          title: 'Game folders',
+        h(Subsection, {
+          title: 'Check setup', open: isOpen('checksetup'),
+          onToggle: toggle('checksetup'),
+          countLabel: this.state.setupChecking
+            ? 'checking…'
+            : (setupCheck
+              ? (setupCheck.ok ? 'all checks pass'
+                : `${setupCheck.total} problem(s) in `
+                  + `${setupCheck.checkCount} check(s)`)
+              : 'not checked yet'),
+          desc: 'Every setup problem, printed here with the fix '
+            + 'to follow. The setup notification summarises this '
+            + 'section.',
+        },
+          h('p', {
+            className: 'f34-setup-status'
+              + (setupCheck && setupCheck.ok ? ' ok' : ''),
+          }, this.state.setupChecking && !setupCheck
+            ? 'Checking setup…'
+            : (setupCheck ? setupCheck.statusLine
+              : 'Press Check setup to run the checks.')),
+          setupCheck && !setupCheck.ok
+            ? setupCheck.categories.map((cat) => h('div', {
+              className: 'f34-setup-cat', key: cat.id,
+            },
+              h('h4', null, cat.title),
+              cat.items.map((item, i) => h('p', {
+                className: 'f34-setup-line', key: `${cat.id}-${i}`,
+              }, item)),
+              h('p', { className: 'f34-setup-fix' },
+                `Fix: ${cat.instruction}`),
+              cat.action
+                ? h('div', { className: 'f34-actions' },
+                  h('button', {
+                    className: 'btn btn-default',
+                    title: cat.instruction,
+                    onClick: () => {
+                      if (cat.action === 'install-required') {
+                        showRequiredModsDialog(api);
+                      } else if (cat.action === 'convert') {
+                        convertNow(api);
+                      } else if (cat.action === 'conversion-tab') {
+                        showMainPage(api, F34_PROGRESS_PAGE_ID);
+                      }
+                    },
+                  }, cat.fixLabel))
+                : null))
+            : null,
+          h('div', { className: 'f34-actions' },
+            h('button', {
+              className: 'btn btn-default',
+              title: HELP_TEXTS.checkSetup,
+              disabled: !!this.state.setupChecking,
+              onClick: () => this.loadSetupCheck(true),
+            }, this.state.setupChecking
+              ? 'Checking…' : 'Check setup'),
+            this.props.progress
+              && this.props.progress.status === 'running'
+              ? h('button', {
+                className: 'btn btn-danger',
+                title: HELP_TEXTS.cancelConversion,
+                onClick: () => requestCancelConversion(api),
+              }, 'Cancel conversion')
+              : null)),
+        h(Subsection, {
+          title: 'Setup & paths', open: isOpen('setup'),
+          onToggle: toggle('setup'),
           desc: 'The dedicated copy is where Fallout 34 lives; '
             + 'Fallout 3 and New Vegas are converted from your installs.',
         },
           h(PathRow, {
             label: 'Dedicated Fallout 4', value: s.dedicatedFo4Path,
             onChange: set('dedicatedFo4Path'),
+            help: HELP_TEXTS.dedicatedFo4Path,
             hint: 'Folder with Fallout4.exe (1.10.163 / 1.10.984 / 1.11.x).',
           }),
           h('p', { className: 'f34-help' },
@@ -9610,151 +12485,151 @@ function makeFallout34PageComponent(api) {
                 + '(set the dedicated Fallout 4 folder above).'),
           h(PathRow, {
             label: 'Fallout 3', value: s.fo3Path, onChange: set('fo3Path'),
+            help: HELP_TEXTS.fo3Path,
+            hint: 'Folder with Fallout3.exe. Read from, never changed.',
           }),
           h(PathRow, {
             label: 'Fallout New Vegas', value: s.fnvPath,
             onChange: set('fnvPath'),
+            help: HELP_TEXTS.fnvPath,
+            hint: 'Folder with FalloutNV.exe. Read from, never changed.',
           }),
           h(PathRow, {
             label: 'Fallout 34 installer', value: s.installerPath,
             onChange: set('installerPath'),
+            help: HELP_TEXTS.installerPath,
             hint: 'Folder with Fallout34Setup.exe (from the Cobalt Discord).',
           }),
           h(PathRow, {
             label: 'Work folder', value: s.workFolder,
             onChange: set('workFolder'),
             placeholder: 'Leave blank — installer default',
+            help: HELP_TEXTS.workFolder,
             hint: WORK_FOLDER_HINT,
           })),
-        h(Section, {
-          title: 'Prerequisites',
-          desc: 'Required by Fallout 34 (installer) for detected game '
-            + 'version ' + (runtime.label || 'undetected') + '. '
-            + 'Vortex\'s Health Check page only lists Nexus-declared '
-            + 'mod requirements, so Fallout 34 prerequisites are '
-            + 'listed here instead — Fix opens the exact file version '
-            + 'for your detected game version.',
+        h(Subsection, {
+          title: 'Optional components',
+          open: isOpen('components'), onToggle: toggle('components'),
+          countLabel: `${effectiveSelected.length} ticked · `
+            + `${installedComponents.length} installed`,
+          desc: 'Part of the installer itself, not Nexus mods. '
+            + 'These are placed by the initial setup/conversion; '
+            + 'installed components are ticked automatically and '
+            + 'labelled (installed). Tick more and Apply to add '
+            + 'them without reconverting; Apply skips installed '
+            + 'ones. Unticking cannot remove an installed '
+            + 'component — disable its plugin in the load order, '
+            + 'or reconvert without it.',
         },
-          (() => {
-            let rows = [];
-            let masters = [];
-            try { rows = prerequisiteRows(dependencyEntries(api)); }
-            catch (err) { rows = []; }
-            try { masters = missingMasterEntries(api); }
-            catch (err) { masters = []; }
-            const missingCount = rows.filter((r) => r.missing).length;
-            return h('div', null,
-              h('p', { className: 'f34-desc' },
-                missingCount
-                  ? `${missingCount} prerequisite(s) missing or wrong `
-                    + `version, ${rows.length - missingCount} present. `
-                    + 'Present means installed and enabled in the '
-                    + 'Fallout 34 profile. Conversion waits until '
-                    + 'these are present.'
-                  : `All ${rows.length} prerequisites present.`),
-              rows.map((r) => h('div',
-                { className: 'f34-prereq', key: r.key },
-                h('span', {
-                  className: `st ${r.missing ? 'missing' : 'present'}`,
-                }, r.status),
-                h('div', { className: 'body' },
-                  h('div', null, r.name),
-                  h('div', { className: 'meta' },
-                    `Required by ${r.requiredBy} · Version: ${r.version}`
-                    + (r.fileHint ? ` · File: ${r.fileHint}` : '')
-                    + (r.note ? ` · ${r.note}` : '')),
-                  r.detail
-                    ? h('div', { className: 'meta' }, r.detail) : null),
-                r.missing && r.url
-                  ? h('span', null,
-                    h('button', {
-                      className: 'btn btn-default',
-                      onClick: () => openExternal(r.url),
-                    }, 'Fix'),
-                    r.extraUrl
-                      ? h('button', {
-                        className: 'btn btn-default',
-                        title: r.extraLabel,
-                        onClick: () => openExternal(r.extraUrl),
-                      }, 'Fix: Old-Gen Replacers')
-                      : null)
-                  : null)),
-              masters.length
-                ? h('div', null,
-                  h('p', { className: 'f34-desc' },
-                    'Missing masters (conversion of the dependent mod '
-                    + 'is blocked until installed and enabled):'),
-                  masters.map((e) => h('div',
-                    { className: 'f34-prereq', key: e.key },
-                    h('span', { className: 'st missing' }, 'Missing'),
-                    h('div', { className: 'body' },
-                      h('div', null, e.original),
-                      h('div', { className: 'meta' },
-                        `Required by ${e.requiredBy}. ${e.detail || ''}`)),
-                    h('button', {
-                      className: 'btn btn-default',
-                      onClick: () => {
-                        if (e.fixAction === 'mods' || !e.url) {
-                          showMainPage(api, 'Mods');
-                        } else openExternal(e.url);
-                      },
-                    }, 'Fix'))))
-                : null,
-              missingCount
-                ? h('div', { className: 'f34-actions' },
-                  h('button', {
-                    className: 'btn btn-default',
-                    onClick: () => showRequiredModsDialog(api),
-                  }, 'Install missing mods'))
-                : null);
-          })()),
-        h(Section, {
-          title: 'Conversion',
+          h('div', { className: 'f34-checks' },
+            OPTIONAL_COMPONENTS.map((opt) => {
+              const installed = installedComponents.includes(opt.id);
+              return h('label', {
+                key: opt.id,
+                title: (opt.help || opt.label)
+                  + (installed
+                    ? ' Installed — ticked automatically. Apply '
+                      + 'skips it; unticking cannot remove it.'
+                    : ' Tick, then Apply optional components to add it.'),
+              },
+                h('input', {
+                  type: 'checkbox',
+                  checked: effectiveSelected.includes(opt.id),
+                  disabled: installed,
+                  onChange: (evt) => toggleOption(opt.id)(
+                    evt.target.checked),
+                }),
+                ` ${opt.label}`,
+                installed
+                  ? h('span', { className: 'f34-installed' },
+                    ' (installed)')
+                  : null);
+            })),
+          h('div', { className: 'f34-actions' },
+            h('button', {
+              className: 'btn btn-default',
+              title: HELP_TEXTS.applyOptional,
+              onClick: () => applyOptionalComponents(api),
+            }, 'Apply optional components')),
+          h('p', { className: 'f34-help' },
+            'To add a component later: tick it, press Apply, '
+            + 'then deploy. Only newly ticked components are '
+            + 'added; installed ones are skipped.')),
+        h(Subsection, {
+          title: 'Community Supported Mods',
+          open: isOpen('community', comCounts),
+          onToggle: toggle('community', comCounts),
+          countLabel: countLabel(comCounts, shownCommunity.length),
+          desc: 'Resource list: mods the community has used and '
+            + 'proven in Fallout 34, sourced from Nexus and treated '
+            + 'as regular mods. Never blocks conversion or Play. '
+            + 'Fallout 3 entries install like any Fallout 3 mod '
+            + 'and convert on Deploy/Play/Convert now.',
+        },
+          () => [filterInput(),
+          shownCommunity.length
+            ? shownCommunity.map(catalogRow)
+            : h('p', { className: 'f34-desc' }, 'No matches.')]),
+        h(Subsection, {
+          title: 'Conversion & deployment',
+          open: isOpen('conversion'), onToggle: toggle('conversion'),
           desc: 'New or updated Fallout 3 / New Vegas mods convert '
-            + 'automatically before deployment, like load-order sorting.',
+            + 'on Deploy, Play, or Convert now. Turn on automatic '
+            + 'conversion to also convert right after install, '
+            + 'reinstall, or enabling a mod.',
         },
           h(ToggleRow, {
-            label: 'Convert automatically before deploying',
-            value: s.autoConvert, onChange: set('autoConvert'),
+            label: 'Convert mods automatically on install / reinstall / enable',
+            value: !!s.autoConvert, onChange: set('autoConvert'),
+            help: HELP_TEXTS.autoConvert,
+          }),
+          h(ToggleRow, {
+            label: 'Keep original files (Source Files subfolder)',
+            value: s.keepOriginalFiles !== false,
+            onChange: set('keepOriginalFiles'),
+            help: HELP_TEXTS.keepOriginalFiles,
           }),
           h(SelectRow, {
             label: 'Packaging', value: s.packaging,
             onChange: set('packaging'),
+            help: HELP_TEXTS.packaging,
             options: [
-              { value: 'archives', label: 'BA2 archives (recommended)' },
-              { value: 'loose', label: 'Loose files' },
+              { value: 'archives', label: 'BA2 archives (recommended)',
+                help: 'Pack converted files into Fallout 4 BA2 '
+                  + 'archives. Recommended.' },
+              { value: 'loose', label: 'Loose files',
+                help: 'Leave converted files loose/separate. Easier '
+                  + 'to inspect or patch by hand.' },
             ],
           }),
           h(SelectRow, {
             label: 'Distant LOD quality', value: s.lodQuality,
             onChange: set('lodQuality'),
+            help: HELP_TEXTS.lodQuality,
             options: [
-              { value: 'low', label: 'Low' },
-              { value: 'medium', label: 'Medium (default)' },
-              { value: 'high', label: 'High' },
+              { value: 'low', label: 'Low',
+                help: 'Fastest conversion, least distant detail.' },
+              { value: 'medium', label: 'Medium (default)',
+                help: 'Installer default balance of detail and '
+                  + 'conversion time.' },
+              { value: 'high', label: 'High',
+                help: 'Most distant detail, longest conversion, '
+                  + 'more disk space.' },
             ],
           }),
           h(ToggleRow, {
             label: 'Max speed conversion',
             value: s.maxSpeed, onChange: set('maxSpeed'),
+            help: HELP_TEXTS.maxSpeed,
           }),
           h(ToggleRow, {
             label: 'Move files instead of copying',
             value: s.moveFiles, onChange: set('moveFiles'),
-          }),
-          h('details', null,
-            h('summary', null,
-              'Optional components (untouched = installer defaults)'),
-            h('div', { className: 'f34-checks' },
-            OPTIONAL_COMPONENTS.map((opt) => h('label', { key: opt.id },
-              h('input', {
-                type: 'checkbox',
-                checked: selected.includes(opt.id),
-                onChange: (evt) => toggleOption(opt.id)(evt.target.checked),
-              }),
-              ` ${opt.label}`))))),
-        h(Section, {
+            help: HELP_TEXTS.moveFiles,
+          })),
+        h(Subsection, {
           title: 'Downloads & deployment',
+          open: isOpen('downloads'), onToggle: toggle('downloads'),
           desc: 'While Fallout 34 is the active game, downloads for all '
             + 'three games land here. Before downloading a mod, open '
             + 'its Nexus page and download the prerequisites shown '
@@ -9763,71 +12638,95 @@ function makeFallout34PageComponent(api) {
           h(ToggleRow, {
             label: 'Route Fallout 3 / New Vegas / Fallout 4 downloads to Fallout 34',
             value: s.routeDownloads, onChange: set('routeDownloads'),
+            help: HELP_TEXTS.routeDownloads,
           }),
           h(ToggleRow, {
             label: 'Offer import when a download finishes (routing off)',
             value: s.offerImportOnDownload,
             onChange: set('offerImportOnDownload'),
+            help: HELP_TEXTS.offerImportOnDownload,
           }),
           h(ToggleRow, {
             label: 'Sort load order with LOOT after deploying',
             value: s.lootSort, onChange: set('lootSort'),
+            help: HELP_TEXTS.lootSort,
           }),
-          h('p', { className: 'f34-help' },
-            'First sort is fed the installer load order; LOOT handles '
-            + 'it from there. Off preserves manual drag order.'),
           h(ToggleRow, {
             label: 'Separate plugin files at launch (redirect, experimental)',
             value: s.redirectLaunch, onChange: set('redirectLaunch'),
+            help: HELP_TEXTS.redirectLaunch,
           })),
-        h(Section, { title: 'Actions' },
+        h(Subsection, {
+          title: 'Tools & actions', open: isOpen('tools'),
+          onToggle: toggle('tools'),
+          desc: 'Everyday actions: convert, sort, check setup, '
+            + 'install required mods, import downloads, launch, '
+            + 'and reset/remove if something goes wrong. Hover any '
+            + 'button for what it does.',
+        },
           h('div', { className: 'f34-actions' },
             h('button', {
               className: 'btn btn-default',
+              title: HELP_TEXTS.convertNow,
               onClick: () => convertNow(api),
             }, 'Convert now'),
             h('button', {
               className: 'btn btn-default',
+              title: HELP_TEXTS.sortLoot,
               onClick: () => sortLoadOrderWithLoot(api, {
                 manual: true, reason: 'loot-sort',
               }).catch(() => {}),
             }, 'Sort with LOOT'),
             h('button', {
               className: 'btn btn-default',
-              onClick: () => prepareForModding(
-                api, { path: s.dedicatedFo4Path }, true),
+              title: HELP_TEXTS.checkSetup,
+              onClick: () => this.loadSetupCheck(true),
             }, 'Check setup'),
             h('button', {
               className: 'btn btn-default',
+              title: HELP_TEXTS.installRequired,
               onClick: () => showRequiredModsDialog(api),
             }, 'Install required mods'),
             h('button', {
               className: 'btn btn-default',
+              title: HELP_TEXTS.importDownloads,
               onClick: () => importBridgeAction(api),
             }, 'Import downloads'),
             h('button', {
               className: 'btn btn-default',
+              title: HELP_TEXTS.launch,
               onClick: () => launchFallout34(api),
             }, 'Launch Fallout 34'),
             h('button', {
               className: 'btn btn-default',
+              title: HELP_TEXTS.resetConversion,
               onClick: () => showResetDialog(api, 'reset').catch(() => {}),
             }, 'Reset conversion'),
             h('button', {
               className: 'btn btn-default',
+              title: HELP_TEXTS.removeManagement,
               onClick: () => showResetDialog(api, 'full').catch(() => {}),
             }, 'Remove Fallout 34 management')),
           h('div', { className: 'f34-actions' },
             h('button', {
               className: 'f34-link',
+              title: 'Opens the ' + NEXUS_PAGES.fallout3.label
+                + ' page on Nexus. Downloads land in Fallout 34 '
+                + 'while it is the active game (if routing is on).',
               onClick: () => openNexusPage('fallout3'),
             }, NEXUS_PAGES.fallout3.label),
             h('button', {
               className: 'f34-link',
+              title: 'Opens the ' + NEXUS_PAGES.newvegas.label
+                + ' page on Nexus. Downloads land in Fallout 34 '
+                + 'while it is the active game (if routing is on).',
               onClick: () => openNexusPage('newvegas'),
             }, NEXUS_PAGES.newvegas.label),
             h('button', {
               className: 'f34-link',
+              title: 'Opens the ' + NEXUS_PAGES.fallout4.label
+                + ' page on Nexus. Downloads land in Fallout 34 '
+                + 'while it is the active game (if routing is on).',
               onClick: () => openNexusPage('fallout4'),
             }, NEXUS_PAGES.fallout4.label)),
           h('p', { className: 'f34-sub' },
@@ -9838,12 +12737,15 @@ function makeFallout34PageComponent(api) {
   return connect(
     (state) => {
       const stored = { ...SETTING_DEFAULTS, ...((state.settings || {})[GAME_ID] || {}) };
+      const progress = { ...idleProgress(),
+        ...((((state.session || {})[GAME_ID]) || {}).progress || {}) };
       const suggested = suggestPathsForState(state);
       if (!stored.fo3Path) stored.fo3Path = suggested.fo3Path;
       if (!stored.fnvPath) stored.fnvPath = suggested.fnvPath;
       if (!stored.installerPath) stored.installerPath = suggested.installerPath;
       return {
         settings: stored,
+        progress,
         // rerender Prerequisites when mods land/change
         f34Mods: (((state.persistent || {}).mods || {})[GAME_ID]) || {},
       };
@@ -9914,7 +12816,10 @@ function buildConversionStatusData(input) {
       blocked.push({ ...row, state: 'blocked' });
     } else if (pendingIds.has(d.id)) {
       awaiting.push({ ...row, state: rec ? 'stale' : 'awaiting' });
-    } else if (rec) converted.push({ ...row, state: 'converted' });
+    } else if (isCompleteConversionRecord(d, rec)
+      || conversionStateForDescriptor(d, rec).outputOnly) {
+      converted.push({ ...row, state: 'converted' });
+    }
     else awaiting.push({ ...row, state: 'awaiting' });
   });
   const base = o.baseRecord || records.base || null;
@@ -9933,8 +12838,10 @@ function buildConversionStatusData(input) {
   } else if (awaiting.some((r) => r.state === 'awaiting'
     || r.state === 'stale')) {
     nextAction = o.autoConvert === false
-      ? 'Automatic conversion is OFF: Convert now to convert awaiting '
-        + 'mods. Play will not convert them first.'
+      ? 'Automatic conversion is OFF: mods stay Awaiting until '
+        + 'you Deploy, Play, or Convert now. Play converts and '
+        + 'deploys first and will not launch until conversion '
+        + 'completes.'
       : 'Mods awaiting conversion convert on next deploy, or '
         + 'Convert now. Play converts and deploys first and will '
         + 'not launch until conversion completes.';
@@ -10129,10 +13036,6 @@ function makeConversionProgressComponent(api) {
           ['Mod', 'Origin', 'Enabled', 'Plugins'],
           st.sourceMods.map((r) => [r.label, originLabel(r.origin),
             r.enabled ? 'Yes' : 'No', r.plugins || '—']));
-        table('prereq', 'Prerequisites', ['Present', 'Missing'], [[
-          `${st.prerequisites.present}/${st.prerequisites.total}`,
-          st.prerequisites.missing.join(', ') || 'None',
-        ]]);
         table('loot', 'LOOT', ['Last sort', 'Result', 'Plugins'], [[
           st.lastLootSort ? fmtDate(st.lastLootSort.at) : 'Never (this build)',
           st.lastLootSort
@@ -10162,8 +13065,19 @@ function makeConversionProgressComponent(api) {
         children.push(h('div', { key: 'actions', className: 'f34-actions' },
           h('button', {
             className: 'btn btn-default',
+            title: HELP_TEXTS.convertNow,
             onClick: () => convertNow(api),
-          }, 'Convert now')));
+          }, 'Convert now'),
+          h('button', {
+            className: 'btn btn-default',
+            title: HELP_TEXTS.applyOptional,
+            onClick: () => applyOptionalComponents(api),
+          }, 'Apply optional components'),
+          h('button', {
+            className: 'btn btn-default',
+            title: HELP_TEXTS.viewSetup,
+            onClick: () => showMainPage(api, F34_PAGE_ID),
+          }, 'View setup')));
         children.push(...statusSections());
         return h('div', { className: 'f34-progress f34-scroll',
           style: PAGE_SCROLL_STYLE },
@@ -10218,9 +13132,18 @@ function makeConversionProgressComponent(api) {
           : 'Waiting for installer output…'));
       }
       const actions = [];
+      if (running) {
+        actions.push(h('button', {
+          key: 'cancel', className: 'btn btn-danger',
+          title: HELP_TEXTS.cancelConversion,
+          onClick: () => requestCancelConversion(api),
+        }, 'Cancel conversion'));
+      }
       if (!running) {
         actions.push(h('button', {
           key: 'retry', className: 'btn btn-primary',
+          title: progress.status === 'done'
+            ? HELP_TEXTS.convertNow : HELP_TEXTS.retryConversion,
           onClick: () => convertNow(api),
         }, progress.status === 'done' ? 'Convert now' : 'Retry conversion'));
       }
@@ -10228,15 +13151,30 @@ function makeConversionProgressComponent(api) {
         || (progress.logCandidates && progress.logCandidates.length)) {
         actions.push(h('button', {
           key: 'log', className: 'btn btn-default',
+          title: HELP_TEXTS.openLog,
           onClick: () => openLogFile(api, progress),
         }, 'Open log'));
         actions.push(h('button', {
           key: 'log-location', className: 'btn btn-default',
+          title: HELP_TEXTS.openLogLocation,
           onClick: () => openLogLocation(api, progress),
         }, 'Open log location'));
       }
+      if (!running) {
+        actions.push(h('button', {
+          key: 'apply-optional', className: 'btn btn-default',
+          title: HELP_TEXTS.applyOptional,
+          onClick: () => applyOptionalComponents(api),
+        }, 'Apply optional components'));
+        actions.push(h('button', {
+          key: 'view-prereq', className: 'btn btn-default',
+          title: HELP_TEXTS.viewSetup,
+          onClick: () => showMainPage(api, F34_PAGE_ID),
+        }, 'View setup'));
+      }
       actions.push(h('button', {
         key: 'back', className: 'btn btn-default',
+        title: HELP_TEXTS.back,
         onClick: () => showMainPage(
           api, progress.priorPage || F34_PAGE_ID),
       }, 'Back'));
@@ -10771,6 +13709,7 @@ function main(context) {
     // resolves (deployment proceeds); genuine failure throws a
     // controlled ProcessCanceled (deployment halts, no unhandled-error
     // dialog). See makeWillDeployHandler.
+    migrateAutoConvertDefault(api);
     api.onAsync('will-deploy', makeWillDeployHandler(api));
     // Vortex emits 'unfulfilled-rules' per mod and a handler returning
     // true claims it, suppressing Vortex's generic "Some mod
@@ -10795,6 +13734,7 @@ function main(context) {
     if (api.events && typeof api.events.on === 'function') {
       // Stamp tags as mods land so rules turn green without a restart.
       api.events.on('did-install-mod', (gameId, archiveId) => {
+        if (gameId === GAME_ID) markModListChangedForAutoConvert();
         invalidateHealthSnapshots();
         stampRequiredModTags(api);
         // Immediate: origin stamp + pending/source/F4SE typing must
@@ -10875,6 +13815,10 @@ function main(context) {
       clearRuntimeCache(); // re-detect game version per activation
       applyModSourceLabels(gameId === GAME_ID);
       if (gameId === GAME_ID) {
+        try { reconcileExternalChanges(api, getSettings(api)); }
+        catch (err) {
+          log('warn', 'fallout34: external-change reconcile failed', err);
+        }
         scheduleModOperationRefresh(api, 'gamemode-activated', 'full');
         // Late base mod: migrate away an empty one; if a converted
         // base mod exists keep it enabled + tags stamped. Never
@@ -10911,6 +13855,10 @@ function main(context) {
       }
       invalidateHealthSnapshots();
       if (resetInProgress) return Promise.resolve();
+      try { reconcileExternalChanges(api, getSettings(api)); }
+      catch (err) {
+        log('warn', 'fallout34: external-change reconcile failed', err);
+      }
       const decision = didDeployWriteDecision({
         deployedProfileId: profileId,
         deployedGameId: profile.gameId,
@@ -10962,6 +13910,15 @@ function main(context) {
     // on did-finish-download, before Vortex's auto-install emit.
     if (typeof api.onStateChange === 'function') {
       try {
+        api.onStateChange(['persistent', 'profiles'], (prev, cur) => {
+          try {
+            if (profileEnableChanges(prev, cur).length) {
+              markModListChangedForAutoConvert();
+            }
+          } catch (err) {
+            log('warn', 'fallout34: enable observer failed', err);
+          }
+        });
         api.onStateChange(['persistent', 'downloads', 'files'],
           (prev, cur) => {
             try { observeDownloads(api, prev, cur); }
@@ -11024,6 +13981,8 @@ module.exports = {
     addressLibraryBinsFromListing,
     suggestPaths,
     WORK_FOLDER_HINT,
+    HELP_TEXTS,
+    OPTIONAL_COMPONENTS,
     SOURCE_GAME_IDS,
     NEXUS_PAGES,
     F34_PAGE_ID,
@@ -11048,6 +14007,21 @@ module.exports = {
     detectModOrigin,
     classifyOriginEvidence,
     pendingConversions,
+    isConvertedPluginName, originalPluginNameForConverted,
+    parseConvertedPluginWrites, validateConvertedOutput,
+    pluginStatsInDir, archiveNamesInDir, inspectConvertedOutputDir,
+    converterLogShowsNoPlugin, invalidateCarrierConversions,
+    stripConvertedPluginsFromDir, listOutputPluginNames,
+    conversionStateForDescriptor, isCompleteConversionRecord,
+    excludedSourcePluginNames, isSourceOriginalPlugin,
+    cleanupPartialConversions, recoverConvertedRecords,
+    purgeConversionWork,
+    deploymentManifestDataCleanup, replaceDirWithCopy,
+    reconcileExternalChanges, deploymentManifestTargets,
+    SOURCE_FILES_DIR, PREREQUISITE_README, prerequisiteReadmeText,
+    ensurePrerequisiteReadmes, listRelativeFiles,
+    syncSourceFilesForMod, syncSourceFiles, cleanupConvertedStagingOriginals,
+    recoverEmptyStaging, purgeConversionWork,
     dependencyRules,
     legacyDependencyRules,
     legacyDependencyRulesV2,
@@ -11066,7 +14040,12 @@ module.exports = {
     removeEmptyBaseMod,
     baseModExists,
     baseModIsEmptyPlaceholder,
-    buildDependencyEntries,
+    buildDependencyEntries, buildOptionalEntries, optionalEntries,
+    OPTIONAL_BUT_RECOMMENDED_MODS, COMMUNITY_SUPPORTED_MODS,
+    COMMUNITY_SUPPORTED_FO3_MODS,
+    buildCatalogEntries, catalogEvidenceMatch,
+    catalogEvidencePluginNames, catalogInstalledByModId, nvssGuidance,
+    catalogCounts, subsectionDefaultOpen, filterCatalogRows,
     dependencyEntries,
     missingDependencyEntries,
     notifyMissingDependencies,
@@ -11164,7 +14143,9 @@ module.exports = {
     prepareLaunchInput,
     isFallout34Active,
     REQUIRED_FO4_MODS,
-    OPTIONAL_COMPONENTS,
+    OPTIONAL_COMPONENTS, planOptionalApply,
+    effectiveOptionalSelection, buildSetupCheckData,
+    SETUP_CHECK_GUIDANCE,
     BASE_MOD_ID,
     makeFallout34PageComponent,
     FO4_DEPENDENCIES,
@@ -11174,6 +14155,9 @@ module.exports = {
     runConversionPipeline,
     makeWillDeployHandler,
     maybeRetryConversionAfterDeploy,
+    conversionDeployDecision, profileEnableChanges,
+    markModListChangedForAutoConvert, clearAutoConvertSuppression,
+    migrateAutoConvertDefault, deployModsAndWait,
     presentConversionWaiting,
     sessionReducer,
     idleProgress,
@@ -11189,14 +14173,15 @@ module.exports = {
     resetConversionLogBuffer,
     flushConversionLog,
     progressLineBuffer,
-    spawnAndWait,
+    spawnAndWait, mergeEnvCaseInsensitive, killProcessTree,
+    requestCancelConversion,
     makeConversionProgressComponent,
     makeStartHook,
     convertNow,
     playBlockReason,
     isFallout34Launch,
     checkPlayPending,
-    userCanceledError,
+    userCanceledError, blockedLaunchInput,
     F34_PROGRESS_PAGE_ID,
     parseProgressLine,
     deploymentCanceledError,
