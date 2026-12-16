@@ -67,21 +67,35 @@ baked into the base conversion by the installer itself, which is why
 their folders keep the original files and carry a
 `README - Installer Prerequisite.txt` explaining that.
 
+The **Fallout 34 Prerequisites** collection installs the required
+mods first (phase 0), then stops: Vortex shows its native
+collection-complete popup asking about the optional (recommended,
+phase 1) mods, exactly like any other collection. **Install
+optional mods** installs them; **No Thanks** skips them.
+Recommended mods are extras Fallout 34 works without; they carry
+Vortex's native Recommended tag, start as Not installed, and only
+show Ignore if you choose No Thanks.
+
 Check setup, at the top of the Fallout 34 tab, prints every problem
 it finds with the fix to follow: missing paths, missing or
 wrong-version required mods, unconverted mods, missing requirements.
 
 ### Base conversion
 
-Convert now runs the installer silently into a managed "Fallout 34"
-base mod in Vortex staging, so the converted games deploy, disable
+Base conversion starts only when you press Convert now (or Play):
+deploying — including deployment during collection installation —
+never starts it, so it cannot
+begin before setup and your mod list are finished. Convert now
+runs the installer silently into a managed "Fallout 34" base mod in Vortex staging, so the converted games deploy, disable
 and uninstall like any other mod. The Conversion tab shows live
 progress and the installer's log as it runs. Optional components
 (gambling and Caravan, settlements, legendaries, workbenches, the
 NVSS patch, and others) are part of the installer, not Nexus mods:
 tick them in the Fallout 34 tab and Apply re-applies installer options
-without a full reconvert. Installed components are ticked and
-labelled automatically; Apply skips them.
+without a full reconvert. Installed components are part of the
+base conversion and apply to every Fallout 34 profile, rather
+than being chosen separately for each profile. They are ticked
+automatically; Apply skips them.
 
 ### Automatic mod conversion
 
@@ -110,7 +124,12 @@ the extension runs the installer's mod converter for each waiting mod:
 
 With **Keep original files** on (default), converted mods also keep
 their originals in a `Source Files` subfolder, excluded from
-deployment and the load order.
+deployment and the load order. The required Fallout 3 / New Vegas
+prerequisite mods nest their originals the same way
+unconditionally — nothing of theirs deploys loose; the extension
+places the files in the source game's Data folder only while the
+installer/converter runs and removes them afterwards, and the
+prerequisite check reads the nested staging folder.
 
 A Cancel conversion button stops a run cleanly: partial output is
 removed, originals and logs are kept, and the mods can be converted
@@ -130,7 +149,13 @@ with LOOT (Fallout 4 masterlist, converted masters locked at the
 top). Each Fallout 34 profile keeps its own mod list and plugin list,
 kept separate from Fallout 4 profiles by Vortex's native profile-file
 sync — switching profiles never leaks one game's plugins into the
-other.
+other. New profiles start with every mod disabled; the extension
+shows a "Prerequisites disabled" notification whose Enable action
+enables the already-installed prerequisites and base mod
+(prerequisites first) — no popup on startup or profile switch. It
+never force-enables the base mod while a required mod is disabled
+or missing, so Vortex's download flow cannot fire on startup for
+mods that are already installed.
 
 ### External Changes, handled
 
@@ -176,3 +201,27 @@ Fallout 34 and its installer/converter are the work of **Cobalt
 Mods**; this extension only connects Vortex to their tool. Fallout is
 a trademark of Bethesda Softworks. Vortex is by Nexus Mods.
 Load-order sorting uses LOOT and its Fallout 4 masterlist.
+
+### Uninstall Fallout 34
+
+Tools & actions holds one button: **Uninstall Fallout 34**. It
+removes every Fallout 34 trace except the installer folder and this extension:
+deployment is purged, all Fallout 34 mod entries (base mod and
+Prerequisites collection included), staging, downloads, profiles,
+holding/work/LOOT caches, extension settings/records and game
+discovery are deleted, Vortex stops managing Fallout 34 (it
+returns to Unmanaged with every root location — dedicated copy,
+Fallout 3, New Vegas, installer, work folder — forgotten),
+Fallout 34 files are swept out of the
+dedicated folder leaving a clean Fallout 4 copy intact there,
+extension-placed files are
+swept from the Fallout 3 / New Vegas Data folders, and Fallout 34
+lines are stripped from the shared plugin lists. Downloads also
+listed for another game keep their archive. The main Fallout 4
+install is guarded against overlap and never touched. A
+verification pass re-reads Vortex state and disk and reports any
+leftovers instead of assuming success. One log file per uninstall
+attempt is written to the user's Downloads folder
+(`Fallout34-uninstall-YYYYMMDD-HHMMSS.log`), appended as each
+step completes so it survives a crash mid-uninstall; it records
+the plan, completed actions, failures and verification leftovers.
