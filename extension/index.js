@@ -26,7 +26,7 @@ const { actions, fs, log, selectors, util } = require('vortex-api');
 const GAME_ID = 'fallout34';
 // Visible on the Fallout 34 tab + logged on activation so a stale
 // overtop install is provable from a screenshot/log (v0.3.19).
-const EXTENSION_VERSION = '0.6.25';
+const EXTENSION_VERSION = '0.6.37';
 // Set only when a full uninstall verifies clean (v0.6.10, live
 // leftovers): event handlers must not resurrect collection,
 // notifications or profile files afterwards. Cleared when a
@@ -182,6 +182,9 @@ function healthStateFingerprint(api, extra) {
       settings.fnvPath || '', settings.installerPath || '',
       profile ? profile.id : '',
       persistent.lastConvertedInstallerVersion || '',
+      (settings.optionsSelected || []).join(','),
+      settings.optionsTouched ? 1 : 0,
+      (settings.appliedOptionalComponents || []).join(','),
       // v0.4.10: deployment-pending is part of the snapshot identity:
       // a pre-deploy scan must never be reused after Apply/Deploy
       // settles (live switch FO4->Fallout 34 read 12 required mods
@@ -245,6 +248,124 @@ const OPTIONAL_COMPONENTS = [
   { id: 'Plugin.settlements', label: 'Settlements', help: 'Lets you build settlements in the Capital Wasteland and Mojave, not just the Commonwealth.', evidence: ['F34_Settlements.esp'] },
   { id: 'Plugin.workbenches', label: 'Workbenches', help: 'Adds weapon/armour workbench crafting support in the converted worlds.', evidence: ['F34_Workbenches.esp', 'F34_Workbenches_NV.esp'] },
 ];
+
+// v0.6.26 optional-component prerequisites (installer.ini Requires /
+// WarnIfMissing + community plugin f34plugin.json "needs", verified
+// against installer 0.9.213 payload). When a component is ticked (or
+// already applied), these are listed as required in Health Check /
+// Check setup. Prerequisites already in REQUIRED_FO4_MODS (F4SE,
+// Address Library, FallUI, LevelUpMenuEx, Workshop Framework) are
+// not duplicated. F34Online prerequisite pins supplied/verified
+// 2026-12-16: Fallsouls mod 29119 file 379262, F4SE Menu
+// Framework mod 105090 file 410383 (direct download links).
+const OPTIONAL_COMPONENT_PREREQUISITES = {
+  'Plugin.power_armor': [
+    { key: 'opt-outcast-paintjob', name: 'Outcast Paintjob',
+      domain: 'fallout4', modId: 6962, evidence: ['T45Outcast.esp'],
+      note: 'Required by the Power armor optional component '
+        + '(installer warning: T45Outcast.esp missing).' },
+  ],
+  'Plugin.nvss_patch': [
+    { key: 'opt-nvss', name: 'New Vegas Skill System (NVSS)',
+      domain: 'fallout4', modId: 89337,
+      evidence: ['Classic Skill System.esp'],
+      note: 'Version 2.25 only. Required by the NVSS patch '
+        + 'optional component.' },
+    { key: 'opt-garden-of-eden',
+      name: 'Garden of Eden Papyrus Script Extender',
+      domain: 'fallout4', modId: 74160,
+      evidence: ['GardenOfEdenPapyrusExtender.dll'],
+      note: 'Required by NVSS.' },
+    { key: 'opt-robco-patcher', name: 'RobCo Patcher',
+      domain: 'fallout4', modId: 69798,
+      evidence: ['RobCo_Patcher.dll'], note: 'Required by NVSS.' },
+    { key: 'opt-runtime-database',
+      name: 'Runtime Database for RobCo Patcher',
+      domain: 'fallout4', modId: 108394,
+      evidence: ['f4rd-runtime.bin'],
+      note: 'Required by RobCo Patcher / NVSS.' },
+    { key: 'opt-perk-conditions',
+      name: 'Perk Conditions Framework',
+      domain: 'fallout4', modId: 109515,
+      evidence: ['PerkConditionsFramework.dll'],
+      note: 'Required by NVSS.' },
+  ],
+  'Plugin.karma_patch': [
+    { key: 'opt-karma', name: 'KARMA', domain: 'fallout4',
+      modId: 80425, fileId: 416526, evidence: ['KARMA.esm'],
+      note: 'Required by the Karma patch optional component.' },
+  ],
+  ReactorEnbInis: [
+    { key: 'opt-reactor-enb', name: 'REACTOR ENB (ENB installed)',
+      domain: 'fallout4', modId: 57321, fileId: 402523,
+      evidence: ['d3d11.dll', 'enbseries.ini'],
+      note: 'The Reactor ENB tweaks component only does anything '
+        + 'with ENB / Reactor ENB installed.' },
+  ],
+  F34Online: [
+    { key: 'opt-f4se-menu-framework', name: 'F4SE Menu Framework',
+      domain: 'fallout4', modId: 105090, fileId: 410383,
+      evidence: ['F4SEMenuFramework.dll'],
+      note: 'Required by Fallout 34 Online.' },
+    { key: 'opt-fallsouls',
+      name: 'Fallsouls - Unpaused Game Menus',
+      domain: 'fallout4', modId: 29119, fileId: 379262,
+      evidence: ['FallSouls.dll'],
+      note: 'Required by Fallout 34 Online.' },
+  ],
+  'Plugin.casino_games': [
+    { key: 'opt-dead-money', name: 'Dead Money (New Vegas DLC)',
+      domain: 'newvegas', modId: 0, evidence: ['DeadMoney.esm'],
+      sourceGame: 'fnv',
+      note: 'Gambling and Caravan needs the Dead Money DLC in '
+        + 'your New Vegas folder.' },
+  ],
+};
+function optionalPrerequisiteEntries(selectedIds, presence) {
+  const selected = new Set(selectedIds || []);
+  const seen = new Set();
+  const entries = [];
+  Object.keys(OPTIONAL_COMPONENT_PREREQUISITES).forEach((compId) => {
+    if (!selected.has(compId)) return;
+    const comp = OPTIONAL_COMPONENTS.find((o) => o.id === compId);
+    OPTIONAL_COMPONENT_PREREQUISITES[compId].forEach((req) => {
+      if (seen.has(req.key)) return;
+      seen.add(req.key);
+      const state = (presence && presence[req.key]) || 'missing';
+      entries.push({
+        key: req.key, name: req.name, kind: 'optional',
+        requiredBy: `${comp ? comp.label : compId} `
+          + '(ticked optional component)',
+        version: req.key === 'opt-nvss' ? '2.25 only' : 'latest',
+        url: req.modId
+          ? `https://www.nexusmods.com/${req.domain}/mods/${req.modId}`
+            + `?tab=files${req.fileId ? `&file_id=${req.fileId}&nmm=1` : ''}`
+          : '',
+        note: req.note || '', fileHint: '',
+        runtimeKey: '', runtimeLabel: '', detectedVersion: '',
+        wrongVariant: '', installerBlocking: false,
+        missing: state !== 'present', state,
+        statusLabel: { missing: 'Missing', disabled: 'Disabled',
+          'deploy-needed': 'Deploy needed', present: 'Present',
+        }[state] || state,
+        installedInProfile: state !== 'missing',
+        enabledInProfile: state === 'present'
+          || state === 'deploy-needed',
+        modIds: [], detail: state === 'present'
+          ? 'Installed and enabled in the Fallout 34 profile.'
+          : state === 'disabled'
+            ? 'Installed in the Fallout 34 profile but disabled '
+              + '— enable it in Mods, then deploy.'
+            : 'Not installed in the Fallout 34 profile. '
+              + 'It is required because its optional component '
+              + 'is ticked; untick the component if you do not '
+              + 'want it.',
+      });
+    });
+  });
+  return entries;
+}
+
 // Required FO4 mods as Vortex-native dependency rules (design decision:
 // Vortex should recognise these as mod dependencies, not our plugin
 // listing "installer dependencies").
@@ -436,6 +557,10 @@ function prerequisiteReadmeText(required) {
     '',
   ].join('\r\n');
 }
+function prerequisiteMarkerName(required) {
+  const key = (required && required.key) || 'source';
+  return `Fallout34-Prerequisite-${key}.txt`;
+}
 function ensurePrerequisiteReadmes(described, fsx) {
   const f = fsx || nodeFs;
   const written = [];
@@ -453,6 +578,18 @@ function ensurePrerequisiteReadmes(described, fsx) {
         f.writeFileSync(target, text);
         written.push(desc.id);
       }
+      // v0.6.26 redundant-warning fix: Vortex reportRedundant
+      // flags enabled mods with no deployed files; prerequisite
+      // originals are ignoreDeploy-excluded, so all five read
+      // redundant. A unique marker per prerequisite deploys to
+      // the holding folder, giving each mod a real activation
+      // entry without deploying originals anywhere.
+      const marker = path.join(desc.dir,
+        prerequisiteMarkerName(required));
+      let markerCurrent = '';
+      try { markerCurrent = f.readFileSync(marker, 'utf8'); }
+      catch (err) {}
+      if (markerCurrent !== text) f.writeFileSync(marker, text);
     } catch (err) { /* labelling must never block deployment */ }
   });
   return written;
@@ -1730,9 +1867,8 @@ async function ensureOneCollection(api, profile, desc, settings, fo4Version) {
         const cur = byTag.get(r.reference.tag);
         let wanted = r;
         if (cur) {
-          const extra = { ...(cur.extra || {}), ...(r.extra || {}) };
-          delete extra.groupLabel;
-          wanted = { ...cur, ...r, extra };
+          wanted = mergeRulePreservingVortexFields(cur, r);
+          delete wanted.extra.groupLabel;
           if (cur.ignored === true) wanted.ignored = true;
           else if (cur.ignored === false
             && wanted.type === 'recommends'
@@ -2261,6 +2397,7 @@ async function applyOptionalComponents(api) {
     return { ok: false, noneSelected: true, plan };
   }
   if (plan.action === 'all-installed') {
+    syncOptionalDependencyRules(api);
     api.sendNotification({
       id: 'fallout34-options-applied', type: 'success',
       title: 'Optional components already installed',
@@ -2286,6 +2423,7 @@ async function applyOptionalComponents(api) {
     const applied = [...new Set([
       ...(settings.appliedOptionalComponents || []), ...plan.toApply])];
     setSetting(api, 'appliedOptionalComponents', applied);
+    syncOptionalDependencyRules(api);
     api.sendNotification({
       id: 'fallout34-options-applied', type: 'success',
       title: 'Optional components applied',
@@ -2371,7 +2509,7 @@ function nexusModUrl(gameDomain, modId) {
 // Central game-version detection (v0.3.5, design decision: "Add in game version
 // detection and select the correct files given in the links for the
 // correct version"). One classifier drives EVERY surface — Health
-// Check entries, required-mods dialog, summary notification, install
+// Check entries, summary notification, native install
 // browse instructions, dependency rules and the precondition gate —
 // so only the file variant matching the detected Fallout4.exe
 // runtime is ever presented. Runtimes: 1.10.163 OG / 1.10.984 NG
@@ -2879,9 +3017,10 @@ const HELP_TEXTS = {
   sortLoot: 'Sorts the load order with LOOT now, so plugins load in '
     + 'a safe order. Your manual drag order is replaced by the '
     + 'sorted order.',
-  installRequired: 'Shows the mods Fallout 34 requires and lets you '
-    + 'download/install the missing ones at the right version for '
-    + 'your game.',
+  installRequired: 'Installs the missing required mods through '
+    + 'Vortex, one by one at the right version for your game, '
+    + 'exactly like a collection install. Mods already installed '
+    + 'are enabled and deployed instead of downloaded again.',
   importDownloads: 'Brings Fallout 3 / New Vegas / Fallout 4 mods you '
     + 'already downloaded for those games into Fallout 34.',
   launch: 'Starts Fallout 34 through F4SE. Anything awaiting '
@@ -2900,6 +3039,8 @@ const HELP_TEXTS = {
     + 'deleted. Asks for confirmation first; this cannot be '
     + 'undone. A log of the uninstall is saved to your '
     + 'Downloads folder.',
+  refreshConversion: 'Refreshes the conversion and setup state '
+    + 'shown on this tab.',
   viewSetup: 'Opens the Fallout 34 tab: setup checks, folders, '
     + 'optional components and settings.',
   openLog: 'Opens the full conversion log file — the detailed '
@@ -3230,8 +3371,11 @@ function noteConversionLine(api, line, unit, source) {
     && !/missing dependencies/i.test(text);
   if (isWarning && !progressLineBuffer.warnings.includes(text)) {
     progressLineBuffer.warnings.push(text);
-    if (progressLineBuffer.warnings.length > 20) {
-      progressLineBuffer.warnings.shift();
+    // v0.6.26: keep every distinct warning for the expandable
+    // all-warnings section (bounded only against runaway output).
+    if (progressLineBuffer.warnings.length > 500) {
+      progressLineBuffer.warnings.splice(
+        0, progressLineBuffer.warnings.length - 500);
     }
   }
   if (parsed) {
@@ -3414,6 +3558,9 @@ function finishConversionUi(api, outcome) {
       message: shortNotificationText(outcome.summary
           || 'Converted mods are ready to deploy.'),
     });
+    // v0.6.28: components baked in by this conversion carry
+    // their prerequisite rules on the base mod.
+    syncOptionalDependencyRules(api);
     const target = conversionFocusDecision(
       'success', currentMainPage(api), current.priorPage);
     if (target) showMainPage(api, target);
@@ -4100,16 +4247,202 @@ function pendingConversions(mods, records, installerVersion) {
 //   ids are strings; collections transform throws without it, and
 //   nexus_integration makeFileUID returns undefined without one, so a
 //   fileId-less repo reference can stall Install Dependencies).
-//   Pinning fileIds is brittle across mod updates, so v3 omits repo.
-// - downloadHint {mode:'browse', url} is the collections/manual route:
-//   mod_management/util/dependencies.ts opens browse-for-download on
-//   the mod page and captures the download the user picks — exactly
-//   right for F4SE/Buffout runtime variants.
+// - v0.6.31: verified fileId -> pinned repo, NO downloadHint
+//   (collection shape). A browse hint unshifts an external-page
+//   lookup ahead of the Nexus repo lookup (dependencies.ts
+//   gatherDependenciesGraph), producing the Attention external-
+//   page prompt instead of Download manually/Skip (live 22:05
+//   EST). Browse hint only where fileId is genuinely unknown.
+// - v0.6.33: reference.logicalFileName is the per-mod discriminator
+//   Vortex's gather dedupe needs. tagDuplicates/lookupFulfills
+//   (dependencies.ts) decides one gathered dependency makes
+//   another redundant by gameId/fileMD5/fileSize/logicalFileName/
+//   fileExpression/versionMatch only -- it ignores description,
+//   tag and repo modId, and repo fileId only counts when
+//   versionMatch is non-fuzzy. Our rules all carried
+//   versionMatch '*' and no logicalFileName, so EVERY rule's
+//   lookup fulfilled EVERY other rule: native Install
+//   Dependencies gathered all base rules, kept one winner
+//   (an already-installed required mod) and silently did
+//   nothing; Install required mods gathered KARMA + F4SE Menu
+//   Framework + Fallsouls and prompted only the winner,
+//   F4SE Menu Framework 1/1 (live 22:17 EST). Collection rules
+//   survive because exact versionMatch + repo fileId
+//   discriminate. A distinct logicalFileName per mod makes
+//   collateral fulfilment false while tag stamping still
+//   fulfils installed copies (tag match returns before the
+//   logicalFileName check in testModReference).
 // - Fulfilment: testModReference matches reference.tag against a mod's
 //   attributes.referenceTag/referenceTags. We stamp that tag on any
 //   installed mod whose Nexus modId matches (stampRequiredModTags),
 //   so manually-installed copies also turn the rule green.
+// v0.6.26 preset known conflict resolution: Fallout 34 base and
+// FallUI - Inventory both ship Data\\MCM\\Settings\\FallUI.ini;
+// unresolved, Play is blocked on a fresh run. Vortex conflict
+// rules are mod rules type after/before (reducers/mods.ts
+// addModRule replaces same-reference after/before). Preset
+// base-after-FallUI only when the user has no existing
+// after/before rule referencing FallUI -- never override a
+// user's own resolution.
+function fallUiConflictRule(falluiModId) {
+  return {
+    type: 'after',
+    reference: { id: falluiModId, versionMatch: '*' },
+    extra: { name: 'FallUI - Inventory',
+      reason: 'Fallout 34 loads after FallUI - Inventory so '
+        + 'its MCM FallUI.ini settings win.' },
+  };
+}
+function ensureFallUiConflictRule(api) {
+  try {
+    if (!api || !api.store || !actions
+      || typeof actions.addModRule !== 'function') return false;
+    const mods = (((api.getState().persistent || {}).mods || {})
+      [GAME_ID]) || {};
+    const base = mods[BASE_MOD_ID];
+    if (!base) return false;
+    // ConflictEditor dispatches reference {id, versionMatch:'*'}
+    // with the installed mod's actual id; identify FallUI by
+    // Nexus identity 48758, never display name.
+    const falluiEntry = Object.entries(mods).find(([, mod]) => mod
+      && Number((mod.attributes || {}).modId) === 48758);
+    if (!falluiEntry) return false;
+    const falluiId = falluiEntry[0];
+    const pairRule = (rules, otherId) => (rules || []).some((r) => r
+      && (r.type === 'after' || r.type === 'before'
+        || r.type === 'conflicts')
+      && r.reference && r.reference.id === otherId);
+    if (pairRule(base.rules, falluiId)
+      || pairRule((falluiEntry[1] || {}).rules, BASE_MOD_ID)) {
+      return false;
+    }
+    const wanted = fallUiConflictRule(falluiId);
+    const existing = [];
+    if (existing.length) return false;
+    api.store.dispatch(actions.addModRule(
+      GAME_ID, BASE_MOD_ID, wanted));
+    log('info', 'fallout34: preset FallUI conflict rule '
+      + '(Fallout 34 after FallUI - Inventory)');
+    return true;
+  } catch (err) {
+    log('warn', 'fallout34: FallUI conflict rule failed', err);
+    return false;
+  }
+}
+// v0.6.30: conflict rule alone cannot stop External Changes.
+// Base mod deploys as type f34-base, FallUI as default type; Vortex
+// deploys per type with separate manifests, so both own
+// Data\MCM\Settings\FallUI.ini and whichever hardlink is not in
+// place reads as refchange on every deploy (live 21:43 EST:
+// staged 12/16/2026, deployed 5/10/2022, Use newer default).
+// Prevention: fileOverrides on the losing mod. Vortex
+// fileOverrideEntries turns each absolute dest path into a skip
+// entry for that mod's own staging file (modActivation), so the
+// loser copy never deploys and only one manifest entry exists.
+// Correct action shape setFileOverride(gameId, modId, files[])
+// replaces the array (actions/mods.ts); merge existing, dispatch
+// only on change (needToDeploy churn lesson v0.6.29). A user rule
+// making FallUI win flips the override onto the base mod.
+function ensureFallUiFileOverride(api) {
+  try {
+    if (!api || !api.store || !actions
+      || typeof actions.setFileOverride !== 'function') return false;
+    const settings = getSettings(api);
+    if (!settings.dedicatedFo4Path) return false;
+    const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID]) || {};
+    const base = mods[BASE_MOD_ID];
+    if (!base) return false;
+    const falluiEntry = Object.entries(mods).find(([, mod]) => mod
+      && Number((mod.attributes || {}).modId) === 48758);
+    if (!falluiEntry) return false;
+    const falluiId = falluiEntry[0];
+    const dest = path.join(settings.dedicatedFo4Path, 'Data',
+      'MCM', 'Settings', 'FallUI.ini');
+    const norm = (v) => String(v || '').replace(/\\/g, '/').toLowerCase();
+    const ruleSays = (rules, otherId, type) => (rules || []).some((r) => r
+      && r.type === type && r.reference && r.reference.id === otherId);
+    // User resolution FallUI wins: base before FallUI, or FallUI
+    // after base. Our preset is base after FallUI (base wins).
+    const falluiWins = ruleSays(base.rules, falluiId, 'before')
+      || ruleSays((falluiEntry[1] || {}).rules, BASE_MOD_ID, 'after');
+    const loserId = falluiWins ? BASE_MOD_ID : falluiId;
+    const winnerId = falluiWins ? falluiId : BASE_MOD_ID;
+    let dispatched = false;
+    const applyTo = (modId, want) => {
+      const mod = mods[modId] || {};
+      const existing = Array.isArray(mod.fileOverrides)
+        ? mod.fileOverrides : [];
+      const has = existing.some((f) => norm(f) === norm(dest));
+      if (want === has) return;
+      const next = want
+        ? [...existing, dest]
+        : existing.filter((f) => norm(f) !== norm(dest));
+      api.store.dispatch(actions.setFileOverride(GAME_ID, modId, next));
+      dispatched = true;
+    };
+    applyTo(loserId, true);
+    applyTo(winnerId, false);
+    if (dispatched) {
+      log('info', 'fallout34: FallUI.ini single-owner file override', {
+        loser: loserId, dest });
+    }
+    return dispatched;
+  } catch (err) {
+    log('warn', 'fallout34: FallUI file override failed', err);
+    return false;
+  }
+}
+function requiredModRepoId(mod, fo4Version) {
+  const key = runtimeKey(fo4Version);
+  const modId = (mod.urlByRuntime && mod.urlByRuntime[key])
+    || mod.modIds[0];
+  const fileId = (mod.fileIdByRuntime
+    && (mod.fileIdByRuntime[key] || mod.fileIdByRuntime.ae))
+    || mod.fileId || 0;
+  return { modId, fileId };
+}
 function dependencyRules(fo4Version) {
+  return REQUIRED_FO4_MODS.map((m) => {
+    const url = requiredModUrl(m, fo4Version);
+    const { modId, fileId } = requiredModRepoId(m, fo4Version);
+    const reference = {
+      description: requiredModName(m, fo4Version),
+      logicalFileName: requiredModName(m, fo4Version),
+      tag: requiredModTag(m),
+      versionMatch: '*',
+    };
+    // v0.6.31: pinned repo reference, NO downloadHint, mirroring
+    // collection rules. A browse hint unshifts an external-page
+    // lookup ahead of the Nexus repo lookup in Vortex
+    // gatherDependenciesGraph, so Install Dependencies showed
+    // "Attention: Vortex is about to open an external web page"
+    // instead of the collection Download manually/Skip prompt
+    // (live 22:05 EST). Every required mod has a verified
+    // fileId per runtime, so repo is always complete here.
+    if (modId && fileId) {
+      reference.repo = {
+        repository: 'nexus', gameId: 'fallout4',
+        modId: String(modId), fileId: String(fileId),
+      };
+    }
+    const rule = {
+      type: 'requires',
+      reference,
+      extra: { name: requiredModName(m, fo4Version), url },
+    };
+    if (!reference.repo) {
+      rule.downloadHint = {
+        mode: 'browse', url,
+        instructions: `Download ${requiredModName(m, fo4Version)} `
+          + 'for Fallout 34.',
+      };
+    }
+    return rule;
+  });
+}
+// Pre-v0.6.31 browse-hint shape, kept only so reset/migration
+// removal lists can still name those rules.
+function legacyBrowseDependencyRules(fo4Version) {
   return REQUIRED_FO4_MODS.map((m) => {
     const url = requiredModUrl(m, fo4Version);
     return {
@@ -4132,6 +4465,284 @@ function dependencyRules(fo4Version) {
       extra: { name: requiredModName(m, fo4Version), url },
     };
   });
+}
+// Diff-sync required rules on the base mod by tag (v0.6.31),
+// same contract as optional sync: unchanged = zero dispatches,
+// Vortex-augmented fields + user ignored preserved, user rules
+// untouched, old browse rules migrated to pinned repo shape.
+function syncRequiredDependencyRules(api, fo4Version) {
+  const result = { added: 0, removed: 0, kept: 0 };
+  try {
+    if (!api || !api.store || !actions
+      || typeof actions.addModRule !== 'function'
+      || typeof actions.removeModRule !== 'function') return result;
+    const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID]) || {};
+    const base = mods[BASE_MOD_ID];
+    if (!base) return result;
+    const wanted = dependencyRules(fo4Version);
+    const wantedByTag = new Map(
+      wanted.map((r) => [r.reference.tag, r]));
+    const existing = (Array.isArray(base.rules) ? base.rules : [])
+      .filter((r) => r && r.type === 'requires' && r.reference
+        && typeof r.reference.tag === 'string'
+        && r.reference.tag.startsWith('fallout34-required-'));
+    const existingByTag = new Map(
+      existing.map((r) => [r.reference.tag, r]));
+    existing.forEach((rule) => {
+      if (!wantedByTag.has(rule.reference.tag)) {
+        api.store.dispatch(actions.removeModRule(
+          GAME_ID, BASE_MOD_ID, rule));
+        result.removed += 1;
+      }
+    });
+    wanted.forEach((rule) => {
+      const cur = existingByTag.get(rule.reference.tag);
+      if (!cur) {
+        api.store.dispatch(actions.addModRule(
+          GAME_ID, BASE_MOD_ID, rule));
+        result.added += 1;
+        return;
+      }
+      const merged = mergeRulePreservingVortexFields(cur, rule);
+      if (cur.ignored !== undefined) merged.ignored = cur.ignored;
+      else delete merged.ignored;
+      if (JSON.stringify(cur) === JSON.stringify(merged)) {
+        result.kept += 1;
+        return;
+      }
+      api.store.dispatch(actions.removeModRule(
+        GAME_ID, BASE_MOD_ID, cur));
+      api.store.dispatch(actions.addModRule(
+        GAME_ID, BASE_MOD_ID, merged));
+      result.added += 1;
+      result.removed += 1;
+    });
+    if (result.added || result.removed) {
+      log('info', 'fallout34: required dependency rules synced',
+        { ...result });
+    }
+  } catch (err) {
+    log('warn', 'fallout34: required dependency rules sync failed', err);
+  }
+  return result;
+}
+// v0.6.28: optional components are baked into the base mod's
+// files, so their prerequisites are dependency rules ON the base
+// mod. v0.6.31 shape: tag reference (fulfilment via stamped
+// referenceTags) + pinned repo where fileId verified, browse
+// hint only where fileId unknown. Rules exist only
+// while the component is ticked or applied; sync is diff-based,
+// manages only its own fallout34-optional-* tagged requires
+// rules, and never touches user rules or after/before/conflicts
+// rules (FallUI preset). Dead Money (modId 0, DLC in the New
+// Vegas folder) cannot be a Nexus rule and stays a Health
+// Check / Check setup entry only.
+function optionalPrerequisiteTag(req) {
+  return `fallout34-optional-${req.key}`;
+}
+function optionalPrerequisiteUrl(req) {
+  return req.modId
+    ? `https://www.nexusmods.com/${req.domain}/mods/${req.modId}`
+      + `?tab=files${req.fileId ? `&file_id=${req.fileId}&nmm=1` : ''}`
+    : '';
+}
+function optionalDependencyRules(selectedIds) {
+  const selected = new Set(selectedIds || []);
+  const seen = new Set();
+  const rules = [];
+  Object.keys(OPTIONAL_COMPONENT_PREREQUISITES).forEach((compId) => {
+    if (!selected.has(compId)) return;
+    const comp = OPTIONAL_COMPONENTS.find((o) => o.id === compId);
+    OPTIONAL_COMPONENT_PREREQUISITES[compId].forEach((req) => {
+      if (!req.modId || seen.has(req.key)) return;
+      seen.add(req.key);
+      const url = optionalPrerequisiteUrl(req);
+      const reference = {
+        description: req.name,
+        logicalFileName: req.name,
+        tag: optionalPrerequisiteTag(req),
+        versionMatch: '*',
+      };
+      // v0.6.31: verified fileId -> pinned repo reference, NO
+      // downloadHint (collection shape; browse hint caused the
+      // external-page Attention prompt live 22:05 EST, even
+      // though the direct links supplied were correct).
+      // Unknown fileId -> browse hint remains, explicitly: a
+      // repo reference without fileId can stall Install
+      // Dependencies, and no fileId is ever invented.
+      if (req.fileId) {
+        reference.repo = {
+          repository: 'nexus', gameId: req.domain,
+          modId: String(req.modId), fileId: String(req.fileId),
+        };
+      }
+      const rule = {
+        type: 'requires',
+        reference,
+        extra: { name: req.name, url,
+          f34OptionalComponent: compId },
+      };
+      if (!reference.repo) {
+        rule.downloadHint = {
+          mode: 'browse',
+          url,
+          instructions: `Download ${req.name} for Fallout 34. `
+            + `Required by the ${comp ? comp.label : compId} `
+            + 'optional component, which is installed as part of '
+            + 'the Fallout 34 base mod.'
+            + (req.key === 'opt-nvss' ? ' Pick version 2.25 only.' : '')
+            + (req.note ? ` Note: ${req.note}` : ''),
+        };
+      }
+      rules.push(rule);
+    });
+  });
+  return rules;
+}
+// Stamp referenceTags on installed optional-prerequisite mods so
+// Vortex rule matching marks the base-mod rules fulfilled.
+// Identity: Nexus modId + compatible domain (absent domain is
+// the routed-install case, same as presence detection).
+function stampOptionalPrerequisiteTags(api) {
+  let stamped = 0;
+  try {
+    if (!actions || typeof actions.setModAttribute !== 'function') return 0;
+    const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID]) || {};
+    const reqs = Object.values(OPTIONAL_COMPONENT_PREREQUISITES).flat()
+      .filter((req) => req.modId);
+    Object.values(mods).forEach((mod) => {
+      if (!mod || mod.id === BASE_MOD_ID) return;
+      const attrs = mod.attributes || {};
+      const match = reqs.find((req) => Number(attrs.modId) === req.modId
+        && (!attrs.domainName || attrs.domainName === req.domain
+          || attrs.downloadGame === req.domain));
+      if (!match) return;
+      const tag = optionalPrerequisiteTag(match);
+      const tags = [].concat(attrs.referenceTags || []);
+      if (attrs.referenceTag === tag || tags.includes(tag)) return;
+      api.store.dispatch(actions.setModAttribute(
+        GAME_ID, mod.id, 'referenceTags', [...tags, tag]));
+      stamped += 1;
+    });
+  } catch (err) {
+    log('warn', 'fallout34: stampOptionalPrerequisiteTags failed', err);
+  }
+  return stamped;
+}
+// Evidence-present but no matching mod entry (e.g. ENB installed
+// by hand into the dedicated copy): a tag rule could never be
+// fulfilled and would read permanently missing in Mods
+// dependencies while Health Check reads Present. Skip the rule
+// for that prerequisite until/unless it is installed as a mod.
+function optionalEvidenceOnlyKeys(api, settings) {
+  const keys = new Set();
+  try {
+    const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID]) || {};
+    const listLower = (dir) => {
+      try {
+        return new Set(nodeFs.readdirSync(dir)
+          .map((f) => String(f).toLowerCase()));
+      } catch (err) { return new Set(); }
+    };
+    const fo4 = settings.dedicatedFo4Path || '';
+    const data = fo4 ? listLower(path.join(fo4, 'Data')) : new Set();
+    const f4se = fo4
+      ? listLower(path.join(fo4, 'Data', 'F4SE', 'Plugins')) : new Set();
+    const root = fo4 ? listLower(fo4) : new Set();
+    Object.values(OPTIONAL_COMPONENT_PREREQUISITES).flat()
+      .forEach((req) => {
+        if (!req.modId || req.sourceGame) return;
+        const hasMod = Object.values(mods).some((mod) => mod
+          && Number((mod.attributes || {}).modId) === req.modId
+          && (!(mod.attributes || {}).domainName
+            || (mod.attributes || {}).domainName === req.domain
+            || (mod.attributes || {}).downloadGame === req.domain));
+        if (hasMod) return;
+        const evidence = (req.evidence || []).some((ev) => {
+          const lower = ev.toLowerCase();
+          return data.has(lower) || f4se.has(lower) || root.has(lower);
+        });
+        if (evidence) keys.add(req.key);
+      });
+  } catch (err) { /* evidence check best-effort */ }
+  return keys;
+}
+// Diff-sync optional-prerequisite rules on the base mod.
+// opts.selectedIds overrides the ticked set (tick handler passes
+// the new selection before settings state settles); applied
+// components always count, matching dependencyEntries.
+function syncOptionalDependencyRules(api, opts) {
+  const o = opts || {};
+  const result = { added: 0, removed: 0, kept: 0 };
+  try {
+    if (!api || !api.store || !actions
+      || typeof actions.addModRule !== 'function'
+      || typeof actions.removeModRule !== 'function') return result;
+    if (typeof resetInProgress !== 'undefined' && resetInProgress) {
+      return result;
+    }
+    const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID]) || {};
+    const base = mods[BASE_MOD_ID];
+    if (!base) return result;
+    const settings = getSettings(api);
+    const selected = [...new Set([
+      ...(o.selectedIds || settings.optionsSelected || []),
+      ...(settings.appliedOptionalComponents || []),
+    ])];
+    const evidenceOnly = o.evidenceOnlyKeys
+      || optionalEvidenceOnlyKeys(api, settings);
+    const wanted = optionalDependencyRules(selected)
+      .filter((rule) => !evidenceOnly.has(
+        rule.reference.tag.replace('fallout34-optional-', '')));
+    const wantedByTag = new Map(
+      wanted.map((rule) => [rule.reference.tag, rule]));
+    const existing = (Array.isArray(base.rules) ? base.rules : [])
+      .filter((rule) => rule && rule.type === 'requires'
+        && rule.reference
+        && typeof rule.reference.tag === 'string'
+        && rule.reference.tag.startsWith('fallout34-optional-'));
+    const existingByTag = new Map(
+      existing.map((rule) => [rule.reference.tag, rule]));
+    existing.forEach((rule) => {
+      if (!wantedByTag.has(rule.reference.tag)) {
+        api.store.dispatch(actions.removeModRule(
+          GAME_ID, BASE_MOD_ID, rule));
+        result.removed += 1;
+      }
+    });
+    wanted.forEach((rule) => {
+      const cur = existingByTag.get(rule.reference.tag);
+      if (!cur) {
+        api.store.dispatch(actions.addModRule(
+          GAME_ID, BASE_MOD_ID, rule));
+        result.added += 1;
+        return;
+      }
+      // Preserve Vortex-written fields and a user's ignored flag;
+      // replace only on real change (no churn).
+      const merged = mergeRulePreservingVortexFields(cur, rule);
+      if (cur.ignored !== undefined) merged.ignored = cur.ignored;
+      else delete merged.ignored;
+      if (JSON.stringify(cur) === JSON.stringify(merged)) {
+        result.kept += 1;
+        return;
+      }
+      api.store.dispatch(actions.removeModRule(
+        GAME_ID, BASE_MOD_ID, cur));
+      api.store.dispatch(actions.addModRule(
+        GAME_ID, BASE_MOD_ID, merged));
+      result.added += 1;
+      result.removed += 1;
+    });
+    stampOptionalPrerequisiteTags(api);
+    if (result.added || result.removed) {
+      log('info', 'fallout34: optional dependency rules synced',
+        { ...result, selected });
+    }
+  } catch (err) {
+    log('warn', 'fallout34: optional dependency rules sync failed', err);
+  }
+  return result;
 }
 function legacyDependencyRules() {
   return LEGACY_REQUIRED_V2.map((m) => ({
@@ -4683,6 +5294,10 @@ function buildDependencyEntries(inputIn) {
                 + 'Do not switch games to install it.',
     });
   });
+  // v0.6.26: ticked/applied optional-component prerequisites are
+  // required entries too (Health Check + Check setup surface).
+  entries.push(...optionalPrerequisiteEntries(
+    input.optionalSelected || [], input.optionalPresence || {}));
   return entries;
 }
 function dependencyEntries(api, opts) {
@@ -4752,8 +5367,53 @@ function dependencyEntriesUncached(api) {
       });
     } catch (err) { /* evidence only; absence is not an error */ }
   }
+  const profile = activeFallout34Profile(api);
+  const modState = (profile && profile.modState) || {};
+  const dataEntries = settings.dedicatedFo4Path
+    ? listDir(path.join(settings.dedicatedFo4Path, 'Data')) : [];
+  const dataLower = new Set(dataEntries.map(
+    (f) => String(f).toLowerCase()));
+  const f4seLower = new Set(f4sePluginEntries.map(
+    (f) => String(f).toLowerCase()));
+  const rootLower = new Set((settings.dedicatedFo4Path
+    ? listDir(settings.dedicatedFo4Path) : []).map(
+    (f) => String(f).toLowerCase()));
+  const fnvDataLower = new Set((settings.fnvPath
+    ? listDir(path.join(settings.fnvPath, 'Data')) : []).map(
+    (f) => String(f).toLowerCase()));
+  const optionalPresence = {};
+  Object.values(OPTIONAL_COMPONENT_PREREQUISITES).flat()
+    .forEach((req) => {
+      let installed = false; let enabled = false;
+      Object.values(mods).forEach((mod) => {
+        if (!mod) return;
+        const attrs = mod.attributes || {};
+        if (req.modId && Number(attrs.modId) === req.modId
+          && (!attrs.domainName || attrs.domainName === req.domain
+            || attrs.downloadGame === req.domain)) {
+          installed = true;
+          if (modState[mod.id] && modState[mod.id].enabled) {
+            enabled = true;
+          }
+        }
+      });
+      const evidencePresent = (req.evidence || []).some((ev) => {
+        const lower = ev.toLowerCase();
+        return req.sourceGame === 'fnv'
+          ? fnvDataLower.has(lower)
+          : dataLower.has(lower) || f4seLower.has(lower)
+            || rootLower.has(lower);
+      });
+      optionalPresence[req.key] = enabled || evidencePresent
+        ? 'present' : installed ? 'disabled' : 'missing';
+    });
+  const optionalSelected = [...new Set([
+    ...(settings.optionsSelected || []),
+    ...(settings.appliedOptionalComponents || []),
+  ])];
   return buildDependencyEntries({
     settings, runtime, fo4Version: runtime.version, gateMissingKeys,
+    optionalSelected, optionalPresence,
     f4sePluginEntries, wsfwIdentifierDll,
     gateApplicable: !!settings.dedicatedFo4Path,
     profileMissingKeys: missingRequiredMods(mods).map((m) => m.key),
@@ -4796,26 +5456,301 @@ function missingDependencyEntries(api) {
 // the signature clears once everything is present so a later removal
 // notifies again.
 let lastMissingSignature = '';
-function notifyMissingDependencies(api, entries, force) {
-  // v0.4.10: deploy-needed is not missing — switching games/profiles
-  // leaves deployment pending until Apply/Deploy; notifying those
-  // as missing prerequisites was the false alarm. Check setup shows
-  // one deployment-pending line instead.
-  const missing = (entries || []).filter(
-    (e) => e.missing && e.state !== 'deploy-needed');
-  // Sorted: reconcile (v0.6.3) and the refresh flow build the same
-  // disabled set in different orders; dedupe must not re-toast.
-  const signature = missing
-    .map((e) => `${e.key}:${e.runtimeKey || ''}:${e.state || (e.wrongVariant ? 'wrong' : 'missing')}`)
-    .sort().join('|');
-  if (missing.length === 0) {
-    lastMissingSignature = '';
+// v0.6.30: dedupe only while visible/unacted. Previously the
+// signature was set on send and never cleared on act/dismiss/
+// cancel/failure, so one click silenced that missing set for the
+// whole session (live 21:46 EST: cancelled three installs,
+// notification never returned though masters still missing).
+const missingDepsNotice = { signature: '', acted: false };
+const missingMastersNotice = { signature: '', acted: false };
+function noticeProfileId(api) {
+  try {
+    const profile = activeFallout34Profile(api);
+    return profile ? profile.id : '';
+  } catch (err) { return ''; }
+}
+function rearmMissingNotifications() {
+  missingDepsNotice.acted = false;
+  missingMastersNotice.acted = false;
+  lastMissingSignature = '';
+  lastMissingMasterSignature = '';
+  try { notifiedSignatures.clear(); } catch (err) { /* early */ }
+}
+function isUserCancelError(err) {
+  const text = `${(err && err.name) || ''} ${(err && err.message) || err || ''}`;
+  return /UserCanceled|ProcessCanceled|cancel/i.test(text);
+}
+// v0.6.32 (live report 22:10 EST): Vortex's native "Some mod
+// dependencies are not fulfilled" notification is the sole
+// surface for prerequisites carried as base-mod requires
+// rules. Our duplicate still-missing / missing-prerequisites
+// notification stacked above it. Native does not cover:
+// source FO3/NV mods (no base rule), Dead Money DLC (no
+// rule), wrong-variant installs (rule reads fulfilled by
+// the wrong file). Those keep our notification.
+function nativeRuleCoveredDependency(entry) {
+  if (!entry || !entry.missing) return false;
+  if (entry.key === 'opt-dead-money') return false;
+  if (entry.state === 'wrong-variant' || entry.wrongVariant) {
     return false;
   }
-  if (!force && signature === lastMissingSignature) return false;
+  return (entry.kind === 'fo4' || entry.kind === 'optional')
+    && (entry.state === 'missing' || entry.state === 'disabled');
+}
+
+// v0.6.35 regression fix (live 22:28 EST): v0.6.34 claimed
+// base-mod unfulfilled rules and sent our own bottom
+// notification, but both notifications stacked again. Vortex
+// checkRulesFulfilled only consults result[0] of the
+// unfulfilled-rules emitAndAwait, so another handler's false
+// (registered before ours) wins and our claim return is
+// ignored in Vortex 2.10.1; legitimate suppression is not
+// available to this extension. Restore v0.6.32: Vortex native
+// notification is the sole surface, handler never claims and
+// never sends ours for rule-covered prerequisites. After a
+// cancel/skip-all pass (cancel changes no mods, so Vortex
+// does not recheck on its own), trigger Vortex's own
+// update-conflicts-and-rules recheck so the native
+// notification returns. Native More -> Unresolved -> Install
+// confirmation remains Vortex's path; Check setup Install
+// required mods stays the direct-to-prompts action.
+let nativeRecheckInFlight = false;
+function triggerNativeUnfulfilledRecheck(api) {
+  if (nativeRecheckInFlight) return false;
+  try {
+    if (!baseModExists(api)) return false;
+  } catch (err) { /* harness state: proceed */ }
+  try {
+    if (typeof collectionSession === 'function'
+      && collectionSession(api)) return false;
+  } catch (err) { /* proceed */ }
+  nativeRecheckInFlight = true;
+  const done = () => { nativeRecheckInFlight = false; };
+  try {
+    if (api && typeof api.emitAndAwait === 'function') {
+      Promise.resolve(api.emitAndAwait(
+        'update-conflicts-and-rules', false))
+        .then(done, done);
+      return true;
+    }
+    if (api && api.events
+      && typeof api.events.emit === 'function') {
+      api.events.emit('update-conflicts-and-rules', false);
+      setTimeout(done, 3000);
+      return true;
+    }
+  } catch (err) { done(); return false; }
+  done();
+  return false;
+}
+function handleUnfulfilledRules(api, profileId, modId, rules) {
+  void profileId; void rules;
+  if (modId === BASE_MOD_ID) {
+    stampRequiredModTags(api);
+    stampOptionalPrerequisiteTags(api);
+  }
+  // Never claim: return false so Vortex native notification
+  // is the only one (v0.6.32 sole surface, restored).
+  return false;
+}
+// v0.6.36 (22:33-22:34 EST clarification): neither popup in
+// the native path is ours. Vortex native notification -> native
+// Unresolved mod-list popup (keep both: "get rid of yours
+// and keep vortexs native one") -> clicking Install Dependencies
+// there calls native installDependencies silent=false, which
+// shows a SECOND confirmation (InstallManager.showMemoDialog,
+// Vortex 2.10.1): title "Install Dependencies", bbcode
+// "{{modName}} requires the following dependencies:", checkbox
+// "Do this for all dependencies", buttons Don't install/Install.
+// Only that second popup goes: notification -> mod
+// list -> Install Dependencies -> straight download prompts.
+// No legitimate API/event suppresses the memo (batch-context
+// remember is internal to Vortex modules; claim suppression
+// regressed in v0.6.34). Scoped auto-confirm instead: subscribe
+// to the store, match the memo dialog EXACTLY (type, title,
+// bbcode marker, parameters.modName === base mod, remember
+// checkbox, action labels), then resolve it as Install exactly
+// as Vortex closeDialog does (DISMISS_MODAL_DIALOG dispatch +
+// global.__dialogCallbacks[id]('Install', {remember:false}),
+// callbacks are global-shared across extensions per
+// actions/notifications.ts). Subscription fires synchronously
+// on the SHOW_MODAL_DIALOG dispatch, before render, so the
+// dialog should never paint. Any mismatch/uncertainty: leave
+// the dialog alone (fail safe). Other mods/dialogs untouched.
+// Native notification is never dismissed or replaced.
+// v0.6.37 live mismatch: matcher never fired.
+// Vortex InstallManager.showMemoDialog builds bbcode via
+// t('{{modName}} requires...', {replace:{modName:name}}), so
+// dispatched bbcode is ALREADY substituted: 'Fallout 34
+// requires the following dependencies:<br/>[h4]Require
+// Download & Install[/h4]...' — placeholder never present.
+// v0.6.36 required placeholder, fail-safe left dialog.
+// Accept substituted exact form (and placeholder form for
+// older/other Vortex builds), everything else exact.
+function dependencyMemoMismatchReasons(dialog) {
+  const reasons = [];
+  if (!dialog || typeof dialog !== 'object') return ['not-object'];
+  if (dialog.type !== 'question') reasons.push('type');
+  if (dialog.title !== 'Install Dependencies') reasons.push('title');
+  const actions = dialog.actions || [];
+  if (actions.length !== 2 || actions[0] !== "Don't install"
+    || actions[1] !== 'Install') reasons.push('actions');
+  const content = dialog.content || {};
+  const params = content.parameters || {};
+  if (params.modName !== BASE_MOD_ID) reasons.push('modName');
+  const bbcode = String(content.bbcode || '');
+  if (!bbcode.startsWith(
+    `${BASE_MOD_ID} requires the following dependencies:`)
+    && !bbcode.includes(
+      '{{modName}} requires the following dependencies:')) {
+    reasons.push('bbcode');
+  }
+  const checkboxes = content.checkboxes || [];
+  if (checkboxes.length !== 1 || checkboxes[0].id !== 'remember'
+    || checkboxes[0].text !== 'Do this for all dependencies') {
+    reasons.push('checkbox');
+  }
+  if (typeof dialog.id !== 'string' || !dialog.id.length) {
+    reasons.push('id');
+  }
+  return reasons;
+}
+function isFallout34DependencyMemoDialog(dialog) {
+  return dependencyMemoMismatchReasons(dialog).length === 0;
+}
+const loggedMemoNearMatchIds = new Set();
+const memoCallbackRetryIds = new Set();
+const autoConfirmedMemoDialogIds = new Set();
+let dependencyMemoWatcherInstalled = false;
+function autoConfirmDependencyMemoDialogs(api) {
+  let dialogs = [];
+  try {
+    const state = api.getState() || {};
+    dialogs = (((state.session || {}).notifications || {})
+      .dialogs) || [];
+  } catch (err) { return 0; }
+  let confirmed = 0;
+  (dialogs || []).forEach((dialog) => {
+    if (!isFallout34DependencyMemoDialog(dialog)) {
+      // Near-match diagnostic, once per dialog id, no spam:
+      // title or bbcode marker present but exact match failed.
+      try {
+        const bb = String(((dialog || {}).content || {}).bbcode || '');
+        const near = dialog && dialog.id
+          && (dialog.title === 'Install Dependencies'
+            || bb.includes('requires the following dependencies:'));
+        if (near && !loggedMemoNearMatchIds.has(dialog.id)) {
+          loggedMemoNearMatchIds.add(dialog.id);
+          log('warn', 'fallout34: dependency memo dialog '
+            + 'near-match not auto-confirmed',
+            { dialogId: dialog.id,
+              reasons: dependencyMemoMismatchReasons(dialog),
+              modName: (((dialog.content || {}).parameters)
+                || {}).modName });
+        }
+      } catch (err) { /* diagnostic only */ }
+      return;
+    }
+    if (autoConfirmedMemoDialogIds.has(dialog.id)) return;
+    // Only while Fallout 34 is the active game; uncertain
+    // active-game read leaves the dialog for the user.
+    try {
+      if (!isFallout34Active(api)) return;
+    } catch (err) { return; }
+    const callbacks = (typeof global !== 'undefined')
+      ? global.__dialogCallbacks : null;
+    const cb = callbacks && callbacks[dialog.id];
+    if (typeof cb !== 'function') {
+      // Vortex showDialog dispatches SHOW_MODAL_DIALOG BEFORE
+      // registering DialogCallbacks[id] (actions/notifications
+      // .ts), so synchronous store subscriber sees dialog with
+      // no callback yet and no later dispatch retries it.
+      // Defer one tick and re-scan; callback exists by then.
+      if (!memoCallbackRetryIds.has(dialog.id)) {
+        memoCallbackRetryIds.add(dialog.id);
+        setTimeout(() => {
+          memoCallbackRetryIds.delete(dialog.id);
+          try { autoConfirmDependencyMemoDialogs(api); }
+          catch (err) { /* fail safe: dialog left to user */ }
+        }, 0);
+      }
+      return;
+    }
+    autoConfirmedMemoDialogIds.add(dialog.id);
+    try {
+      api.store.dispatch({
+        type: 'DISMISS_MODAL_DIALOG', payload: dialog.id,
+      });
+    } catch (err) { /* callback below still resolves */ }
+    try {
+      cb('Install', { remember: false });
+      confirmed += 1;
+      log('info', 'fallout34: auto-confirmed dependency '
+        + 'install memo dialog (second confirmation removed)',
+        { dialogId: dialog.id });
+    } catch (err) {
+      log('warn', 'fallout34: dependency memo auto-confirm '
+        + 'failed; dialog left to user', err);
+    } finally {
+      try { delete callbacks[dialog.id]; } catch (err) { /* */ }
+    }
+  });
+  return confirmed;
+}
+function installDependencyMemoWatcher(api) {
+  if (dependencyMemoWatcherInstalled) return false;
+  if (!api || !api.store
+    || typeof api.store.subscribe !== 'function') return false;
+  dependencyMemoWatcherInstalled = true;
+  api.store.subscribe(() => {
+    try { autoConfirmDependencyMemoDialogs(api); }
+    catch (err) { /* never break Vortex store subscribers */ }
+  });
+  return true;
+}
+function notifyInstallStillMissing(api, names, reason, retry, title) {
+  if (!names || !names.length) return false;
+  try {
+    api.sendNotification({
+      id: 'fallout34-install-still-missing', type: 'warning',
+      title: title || 'Fallout 34: still missing',
+      message: `${shortNameList(names)} — ${reason}`,
+      actions: [{
+        title: 'Retry install',
+        action: (dismiss) => { dismiss(); retry(); },
+      }, {
+        title: 'View setup',
+        action: (dismiss) => { dismiss(); openFallout34Page(api); },
+      }],
+    });
+    return true;
+  } catch (err) { return false; }
+}
+function notifyMissingDependencies(api, entries, force) {
+  // Rule-covered prerequisites: Vortex native unfulfilled
+  // notification only (v0.6.32). Ours names only what native
+  // cannot see (source mods, Dead Money, wrong variant, or
+  // entries with no rule kind, e.g. disabled-prerequisite
+  // reconciliation while the base mod itself is off).
+  const nativeSent = false; // native notification sole surface
+  const missing = (entries || []).filter(
+    (e) => e.missing && e.state !== 'deploy-needed'
+      && !nativeRuleCoveredDependency(e));
+  const signature = `${noticeProfileId(api)}:`
+    + missing.map((e) => `${e.key}:${e.runtimeKey || ''}:`
+      + `${e.state || (e.wrongVariant ? 'wrong' : 'missing')}`)
+      .sort().join('|');
+  if (missing.length === 0) {
+    lastMissingSignature = '';
+    missingDepsNotice.signature = '';
+    missingDepsNotice.acted = false;
+    return nativeSent;
+  }
+  if (!force && signature === missingDepsNotice.signature
+    && !missingDepsNotice.acted) return nativeSent;
+  missingDepsNotice.signature = signature;
+  missingDepsNotice.acted = false;
   lastMissingSignature = signature;
-  // v0.6.2: installed-but-disabled (new profile) is not missing —
-  // never send the user to download mods they already have.
   const disabledOnly = missing.every((e) => e.state === 'disabled');
   api.sendNotification({
     id: 'fallout34-missing-prerequisites', type: 'warning',
@@ -4825,12 +5760,22 @@ function notifyMissingDependencies(api, entries, force) {
       title: disabledOnly ? 'Enable prerequisites' : 'Install required mods',
       action: (dismiss) => {
         dismiss();
-        if (disabledOnly) enablePrerequisitesInProfile(api);
-        else showRequiredModsDialog(api);
+        missingDepsNotice.acted = true;
+        if (disabledOnly) {
+          enablePrerequisitesInProfile(api);
+          deployModsAndWait(api);
+        } else {
+          installRequiredMods(api).catch((err) => log(
+            'warn', 'fallout34: install required mods failed', err));
+        }
       },
     }, {
       title: 'View setup',
-      action: (dismiss) => { dismiss(); openFallout34Page(api); },
+      action: (dismiss) => {
+        dismiss();
+        missingDepsNotice.acted = true;
+        openFallout34Page(api);
+      },
     }],
   });
   return true;
@@ -6681,116 +7626,455 @@ function openFallout34Page(api) {
   }
 }
 
-// The dependency surface (v0.3.3). Vortex's native missing-requirements
-// Health Check only sees Nexus-author-declared requirements keyed by
-// mod_uid (health_check/checks/modRequirementsCheck.ts) — a locally
-// created base mod has none, so our Health Check fix and summary
-// notification open this dialog instead: one Install button driving
-// Vortex's own install-dependencies browse flow, plus a button per
-// missing mod opening its exact Nexus page.
+// The dependency surface (v0.6.29). Live report 2026-12-16:
+// the old custom required-mods dialog was a wall of orange per-mod
+// buttons over a wall of text. Install required mods now acts the
+// same way collections install: one explicit click hands the
+// Fallout 34 base mod's live requires rules (base required mods +
+// ticked optional-component prerequisites, v0.6.28) to Vortex's
+// native install-from-dependencies flow, which prompts/downloads/
+// installs/enables missing mods one by one through its own UI,
+// browse downloadHint to the exact pinned file, free-account
+// browser flow included. No custom dialog, no per-mod buttons.
+// States route plainly: missing -> native install; wrong variant
+// -> native browse-for-download of the exact pinned file (a tag
+// rule with versionMatch '*' reads fulfilled by the wrong file, so
+// rules alone would never refetch it); installed but disabled ->
+// enable, then deploy; installed+enabled but deploy-needed ->
+// deploy only, nothing downloads. Mixed missing + deploy-needed
+// installs first, deployment after. Source FO3/NV prerequisites
+// and Dead Money DLC cannot be fulfilled by base-mod rules, so
+// they get one concise guidance notification that never blocks
+// the native flow. Explicit user click only: never a startup
+// popup, and never during an active collection install, where
+// Vortex's own required phase owns these downloads (collection
+// popup hand-off / pre-review hold untouched).
 function baseModExists(api) {
   const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID]) || {};
   return !!mods[BASE_MOD_ID];
 }
 
-// Install flow for missing FO4 dependencies. Once the base mod exists
-// (post-conversion) Vortex's install-dependencies reads its rules.
-// Before that (late base mod, v0.3.4) there is no carrier mod, so use
-// the same primitive downloadHint browse mode uses under the hood
-// (mod_management/util/dependencies.ts): sequential
-// emitAndAwait('browse-for-download', url, instruction, true), which
-// captures the download the user picks; download routing lands it in
-// the Fallout 34 profile. Fallback: open the files tab externally.
-async function installMissingDependencies(api, missing) {
-  // Disabled / deploy-needed rows need enable+deploy, not another
-  // download; only missing and wrong-variant rows are fetched.
-  const fo4Missing = missing.filter((e) => e.kind === 'fo4'
-    && (!e.state || e.state === 'missing'
-      || e.state === 'wrong-variant'));
-  // v0.6.2: installed-but-disabled prerequisites are enabled, never
-  // re-downloaded. Emitting install-dependencies while they sit
-  // disabled made Vortex browse for F4SE etc. even though every mod
-  // was already installed (second-profile live report).
-  const disabled = missing.filter((e) => e.state === 'disabled');
-  let enabled = [];
-  if (disabled.length) enabled = enablePrerequisitesInProfile(api);
-  if (baseModExists(api)) {
-    if (!fo4Missing.length) {
-      return { mode: 'enabled', count: enabled.length };
-    }
-    const profile = activeFallout34Profile(api);
-    api.events.emit('install-dependencies',
-      profile && profile.id, GAME_ID, [BASE_MOD_ID]);
-    return { mode: 'install-dependencies', count: fo4Missing.length,
-      enabled: enabled.length };
-  }
-  let browsed = 0;
-  for (const entry of fo4Missing) {
-    const instruction = `Download ${entry.name} — required by Fallout 34 `
-      + `(installer). Detected game version: ${entry.runtimeLabel || 'undetected'}. `
-      + `Required version: ${entry.version}.`
-      + (entry.fileHint ? ` Pick: ${entry.fileHint}.` : '')
-      + (entry.note ? ` Note: ${entry.note}.` : '');
-    try {
-      if (typeof api.emitAndAwait !== 'function') throw new Error('no emitAndAwait');
-      // eslint-disable-next-line no-await-in-loop
-      await api.emitAndAwait('browse-for-download', entry.url, instruction, true);
-      browsed += 1;
-    } catch (err) {
-      log('warn', 'fallout34: browse-for-download failed; opening externally',
-        { mod: entry.name, err: err && err.message });
-      openExternal(entry.url);
-    }
-  }
-  return { mode: 'browse-for-download', count: browsed };
+// Pure routing plan over dependencyEntries output.
+function requiredModsActionPlan(entries) {
+  const missing = (entries || []).filter((e) => e && e.missing);
+  const install = [];
+  const guidance = [];
+  const disabled = [];
+  const deployNeeded = [];
+  missing.forEach((e) => {
+    if (e.state === 'disabled') { disabled.push(e); return; }
+    if (e.state === 'deploy-needed') { deployNeeded.push(e); return; }
+    // Source mods and Dead Money (no Nexus file) have no base-mod
+    // rule Vortex could fulfil; guidance only.
+    if (e.kind === 'source' || !e.url) { guidance.push(e); return; }
+    install.push(e);
+  });
+  return { missing, install, guidance, disabled, deployNeeded };
 }
 
-function showRequiredModsDialog(api) {
-  const entries = dependencyEntries(api);
-  const missing = entries.filter((e) => e.missing);
-  const lines = [];
-  if (missing.length === 0) {
-    lines.push('All required mods are present.');
-  } else {
-    lines.push(`Detected game version: ${missing[0].runtimeLabel || 'undetected'}. `
-      + 'Missing prerequisites (each name opens its Nexus files '
-      + 'tab at the exact file version for your detected game version; '
-      + 'Install missing mods downloads them through Vortex):');
-    missing.forEach((e) => {
-      lines.push(`• ${e.name} — ${e.statusLabel || 'Missing'} `
-        + `— required by ${e.requiredBy}`);
-      if (e.detail) lines.push(`    ${e.detail}`);
-      lines.push(`    Required version: ${e.version}`
-        + (e.note ? ` (${e.note})` : ''));
-      if (e.fileHint) lines.push(`    File: ${e.fileHint}`);
-      lines.push(`    ${e.url}`);
-      if (e.extraUrl) {
-        lines.push(`    ${e.extraLabel}: ${e.extraUrl}`);
+function notifyRequiredModsGuidance(api, guidance) {
+  if (!guidance || !guidance.length) return false;
+  const parts = guidance.map((e) => (e.key === 'opt-dead-money'
+    ? 'Dead Money DLC must be installed in your New Vegas folder'
+    : `${e.name} — install it from within Fallout 34 `
+      + '(Collections tab prerequisites, or download it while '
+      + 'Fallout 34 is the active game), enable it, then deploy'));
+  try {
+    api.sendNotification({
+      id: 'fallout34-required-guidance', type: 'warning',
+      title: 'Fallout 34: still needed',
+      message: parts.join('; ') + '.',
+      actions: [{
+        title: 'View setup',
+        action: (dismiss) => { dismiss(); openFallout34Page(api); },
+      }],
+    });
+  } catch (err) {
+    log('warn', 'fallout34: guidance notification failed', err);
+    return false;
+  }
+  return true;
+}
+
+// Tag a base-mod requires rule carries for this entry, matching
+// dependencyRules / optionalDependencyRules.
+function dependencyEntryRuleTag(entry) {
+  if (!entry) return '';
+  if (entry.kind === 'optional') {
+    return `fallout34-optional-${entry.key}`;
+  }
+  const mod = REQUIRED_FO4_MODS.find((m) => m.key === entry.key);
+  return mod ? requiredModTag(mod) : '';
+}
+
+// One exact-file download through Vortex's native browse prompt
+// (the primitive downloadHint browse mode uses under the hood):
+// used before the base mod exists (no carrier for rules), for
+// wrong-variant files rules cannot refetch, and as fallback if a
+// rule is missing. Sequential, one prompt at a time, like a
+// collection install; download routing lands it in Fallout 34.
+async function browseForDependencyResult(api, entry) {
+  const instruction = entry.instruction
+    || (`Download ${entry.name} — required by `
+    + `${entry.requiredBy || 'Fallout 34'}.`
+    + (entry.runtimeLabel
+      ? ` Detected game version: ${entry.runtimeLabel}.` : '')
+    + (entry.version ? ` Required version: ${entry.version}.` : '')
+    + (entry.fileHint ? ` Pick exactly: ${entry.fileHint}.` : '')
+    + (entry.note ? ` Note: ${entry.note}.` : ''));
+  try {
+    if (typeof api.emitAndAwait !== 'function') {
+      throw new Error('no emitAndAwait');
+    }
+    // Native Vortex browse prompt, one by one like a collection
+    // install (Download manually / Skip for free accounts).
+    // Never openExternal as primary action (live report 21:48 EST).
+    await api.emitAndAwait(
+      'browse-for-download', entry.url, instruction, true);
+    return { ok: true, cancelled: false, error: '' };
+  } catch (err) {
+    const cancelled = isUserCancelError(err);
+    log('warn', 'fallout34: browse-for-download '
+      + (cancelled ? 'cancelled by user' : 'failed'),
+      { mod: entry.name, err: err && err.message });
+    return { ok: false, cancelled,
+      error: cancelled ? 'cancelled'
+        : String((err && err.message) || err || 'download failed') };
+  }
+}
+async function browseForDependency(api, entry) {
+  return (await browseForDependencyResult(api, entry)).ok;
+}
+
+// Enable installed-but-disabled optional prerequisites (the
+// required/source ones are enablePrerequisitesInProfile's job).
+function enableDisabledOptionalPrerequisites(api, disabledEntries) {
+  const enabled = [];
+  const profile = activeFallout34Profile(api);
+  if (!profile) return enabled;
+  const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID]) || {};
+  const modState = profile.modState || {};
+  const reqs = Object.values(OPTIONAL_COMPONENT_PREREQUISITES).flat();
+  (disabledEntries || []).filter((e) => e.kind === 'optional')
+    .forEach((entry) => {
+      const req = reqs.find((r) => r.key === entry.key);
+      if (!req || !req.modId) return;
+      Object.values(mods).forEach((mod) => {
+        if (!mod || mod.id === BASE_MOD_ID) return;
+        const attrs = mod.attributes || {};
+        if (Number(attrs.modId) !== req.modId) return;
+        if (attrs.domainName && attrs.domainName !== req.domain
+          && attrs.downloadGame !== req.domain) return;
+        if (modState[mod.id] && modState[mod.id].enabled) return;
+        dispatchSetModEnabled(api, profile.id, mod.id);
+        enabled.push(mod.id);
+      });
+    });
+  return enabled;
+}
+
+async function installRequiredMods(api, entriesOverride, hooks) {
+  const h = hooks || {};
+  const entries = entriesOverride || dependencyEntries(api);
+  const plan = requiredModsActionPlan(entries);
+  // A collection install owns required downloads while it runs;
+  // starting a second native pass here would duplicate prompts
+  // and break the required -> popup -> optional sequence.
+  if (typeof collectionSession === 'function'
+    && collectionSession(api)) {
+    try {
+      api.sendNotification({
+        id: 'fallout34-required-collection-active', type: 'info',
+        title: 'Fallout 34: collection install in progress',
+        message: 'Finish the Prerequisites collection install '
+          + 'first — it installs the required mods. Then press '
+          + 'Install required mods again if anything is still '
+          + 'missing.',
+      });
+    } catch (err) { /* notification is best-effort */ }
+    return { mode: 'collection-active', count: plan.install.length };
+  }
+  if (!plan.missing.length) {
+    try {
+      api.sendNotification({
+        id: 'fallout34-required-present', type: 'success',
+        title: 'Fallout 34: required mods present',
+        message: 'All required mods are present.',
+      });
+    } catch (err) { /* notification is best-effort */ }
+    return { mode: 'present', count: 0 };
+  }
+  // Guidance never blocks the native flow below.
+  notifyRequiredModsGuidance(api, plan.guidance);
+  // Disabled first, base mod excluded while installs are pending:
+  // enabling the base mod makes Vortex silently install missing
+  // prerequisites itself, which would duplicate the native pass
+  // this click is about to start.
+  let enabled = [];
+  if (plan.disabled.length) {
+    enabled = enablePrerequisitesInProfile(api, null,
+      { excludeBase: plan.install.length > 0 });
+    enabled = enabled.concat(
+      enableDisabledOptionalPrerequisites(api, plan.disabled));
+  }
+  const wrongVariant = plan.install.filter(
+    (e) => e.state === 'wrong-variant' || e.wrongVariant);
+  const toInstall = plan.install.filter(
+    (e) => !wrongVariant.includes(e));
+  let nativeCount = 0;
+  let cancelled = false;
+  const failures = [];
+  const browseQueue = [...wrongVariant];
+  if (toInstall.length && baseModExists(api)) {
+    // Rules must be current before Vortex reads them: ticked
+    // optional prerequisites sync on, installed mods carry tags.
+    syncRequiredDependencyRules(api,
+      getFo4Version(getSettings(api).dedicatedFo4Path));
+    syncOptionalDependencyRules(api);
+    stampRequiredModTags(api);
+    stampOptionalPrerequisiteTags(api);
+    const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID]) || {};
+    const liveRules = ((mods[BASE_MOD_ID] || {}).rules || [])
+      .filter((rule) => rule && rule.type === 'requires'
+        && rule.reference && rule.reference.tag);
+    const wantedTags = new Set(toInstall.map(dependencyEntryRuleTag));
+    // Live rule objects themselves: Vortex filters the rules it
+    // is handed against the mod's live rules by equality (the
+    // collection optional hand-off relies on the same contract).
+    const rules = liveRules.filter(
+      (rule) => wantedTags.has(rule.reference.tag));
+    const coveredTags = new Set(rules.map((r) => r.reference.tag));
+    toInstall.forEach((e) => {
+      if (!coveredTags.has(dependencyEntryRuleTag(e))) {
+        browseQueue.push(e);
       }
     });
-  }
-  const dialogActions = [];
-  if (missing.some((e) => e.kind === 'fo4')) {
-    dialogActions.push({
-      label: 'Install missing mods',
-      action: () => { installMissingDependencies(api, missing); },
-    });
-  }
-  missing.forEach((e) => {
-    dialogActions.push({
-      label: e.name,
-      action: () => { openExternal(e.url); },
-    });
-    if (e.extraUrl) {
-      dialogActions.push({
-        label: `${e.name}: Old-Gen Replacers`,
-        action: () => { openExternal(e.extraUrl); },
-      });
+    if (rules.length) {
+      const profile = activeFallout34Profile(api);
+      try {
+        if (typeof api.emitAndAwait !== 'function') {
+          throw new Error('no emitAndAwait');
+        }
+        // Same native call the Collections UI uses, recommended
+        // = false: these are requires rules. Vortex prompts,
+        // downloads, installs and enables one by one.
+        await api.emitAndAwait('install-from-dependencies',
+          BASE_MOD_ID, rules, false, profile && profile.id);
+        nativeCount = rules.length;
+      } catch (err) {
+        if (isUserCancelError(err)) {
+          // Cancel is not failure: no browse re-prompt of the
+          // same mods; still-missing notification re-arms below.
+          cancelled = true;
+          log('info', 'fallout34: native dependency install '
+            + 'cancelled by user');
+        } else {
+          log('warn', 'fallout34: native dependency install failed; '
+            + 'falling back to browse prompts', err);
+          failures.push({ key: 'native',
+            reason: String((err && err.message) || err) });
+          toInstall.forEach((e) => {
+            if (coveredTags.has(dependencyEntryRuleTag(e))) {
+              browseQueue.push(e);
+            }
+          });
+        }
+      }
     }
+  } else {
+    browseQueue.push(...toInstall);
+  }
+  let browsed = 0;
+  for (const entry of browseQueue) {
+    if (cancelled) break;
+    // eslint-disable-next-line no-await-in-loop
+    const res = await browseForDependencyResult(api, entry);
+    if (res.ok) browsed += 1;
+    else if (res.cancelled) { cancelled = true; break; }
+    else failures.push({ key: entry.key, name: entry.name,
+      reason: res.error });
+    if (entry.extraUrl && !cancelled) {
+      // eslint-disable-next-line no-await-in-loop
+      const extra = await browseForDependencyResult(api, {
+        ...entry, name: `${entry.name}: ${entry.extraLabel || 'extra file'}`,
+        url: entry.extraUrl, fileHint: '', note: '',
+      });
+      if (extra.cancelled) cancelled = true;
+      else if (!extra.ok) failures.push({ key: entry.key,
+        name: entry.name, reason: extra.error });
+    }
+  }
+  // Base mod back on after installs (its enable no longer races
+  // a second silent install pass), then deployment last: mixed
+  // missing + deploy-needed installs first, deploy after.
+  if (plan.install.length && baseModExists(api)) {
+    const profile = activeFallout34Profile(api);
+    const baseState = profile && (profile.modState || {})[BASE_MOD_ID];
+    if (profile && !(baseState && baseState.enabled)) {
+      dispatchSetModEnabled(api, profile.id, BASE_MOD_ID);
+    }
+  }
+  let deployed = false;
+  if (plan.deployNeeded.length || enabled.length) {
+    await deployModsAndWait(api);
+    deployed = true;
+  }
+  // v0.6.30: rescan attempted installs. Emit resolving is not
+  // success if user cancelled inside Vortex flow; still-missing
+  // re-arms notification with reason + Retry, never silenced.
+  let stillMissing = [];
+  if (plan.install.length) {
+    try {
+      invalidateHealthSnapshots();
+      const after = h.rescanEntries
+        ? h.rescanEntries(api) : dependencyEntries(api);
+      const attempted = new Set(plan.install.map((e) => e.key));
+      stillMissing = (after || []).filter((e) => e.missing
+        && e.state !== 'deploy-needed' && attempted.has(e.key));
+    } catch (err) {
+      stillMissing = failures.filter((f) => f.name)
+        .map((f) => ({ key: f.key, name: f.name }));
+    }
+    // v0.6.32: no duplicate still-missing notification for
+    // rule-covered prerequisites; Vortex native unfulfilled
+    // notification (More -> Unresolved -> Install
+    // Dependencies) is the sole surface after cancel/failure.
+    // Check setup still lists everything persistently.
+    const uncovered = stillMissing.filter(
+      (e) => !nativeRuleCoveredDependency(e));
+    if (stillMissing.some(nativeRuleCoveredDependency)
+      && !h.suppressStillMissingNotice) {
+      triggerNativeUnfulfilledRecheck(api);
+    }
+    if (uncovered.length && !h.suppressStillMissingNotice) {
+      rearmMissingNotifications();
+      const reason = cancelled
+        ? 'install was cancelled; they are still missing.'
+        : failures.length
+          ? `install did not finish (${failures[0].reason}).`
+          : 'install finished but they are still missing '
+            + '(cancelled, or not enabled/deployed).';
+      notifyInstallStillMissing(api,
+        uncovered.map((e) => e.name), reason,
+        () => { installRequiredMods(api); });
+    } else if (!stillMissing.length) {
+      missingDepsNotice.signature = '';
+      missingDepsNotice.acted = false;
+      lastMissingSignature = '';
+    }
+  }
+  const mode = nativeCount ? 'install-from-dependencies'
+    : browsed ? 'browse-for-download'
+      : deployed ? 'deploy'
+        : enabled.length ? 'enabled' : 'guidance';
+  log('info', 'fallout34: install required mods', {
+    mode, native: nativeCount, browsed,
+    enabled: enabled.length, deployed,
+    guidance: plan.guidance.map((e) => e.name),
   });
-  dialogActions.push({ label: 'Close' });
-  api.showDialog('info', 'Fallout 34 — required mods',
-    { text: lines.join('\n') }, dialogActions);
+  return {
+    mode, count: nativeCount + browsed, native: nativeCount,
+    browsed, enabled: enabled.length, deployed,
+    guidance: plan.guidance.map((e) => e.name),
+    stillMissing: stillMissing.map((e) => e.name),
+    failures, cancelled,
+  };
+}
+// Back-compat name for the harness / older callers.
+const installMissingDependencies = installRequiredMods;
+
+// v0.6.30 missing-master install: same native Vortex flow as
+// collection installs / Install required mods. Known provider:
+// exact pinned file browse prompt. Unknown provider: browse
+// prompt on dependent page / search with clear instruction to
+// pick the prerequisite providing the master. Never
+// openExternal as primary action (live report 21:48 EST). Cancel stops
+// queue and re-arms notification; failure surfaces reason+Retry.
+async function installMissingMasters(api, entriesOverride, hooks) {
+  const h = hooks || {};
+  let entries = entriesOverride;
+  if (!entries) {
+    try { entries = missingMasterEntries(api); }
+    catch (err) { entries = []; }
+  }
+  entries = entries || [];
+  if (!entries.length) {
+    missingMastersNotice.signature = '';
+    missingMastersNotice.acted = false;
+    lastMissingMasterSignature = '';
+    return { mode: 'present', count: 0, stillMissing: [],
+      failures: [], cancelled: false };
+  }
+  let browsed = 0;
+  let cancelled = false;
+  const failures = [];
+  const seen = new Set();
+  for (const entry of entries) {
+    if (cancelled) break;
+    if (entry.providerState === 'disabled') {
+      failures.push({ key: entry.key, name: entry.original,
+        reason: `${entry.providerLabel || 'provider mod'} is `
+          + 'installed but disabled — enable it in Mods' });
+      continue;
+    }
+    const url = entry.url || '';
+    const dedupeKey = `${url}|${entry.original}`;
+    if (!url || seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    const instruction = entry.fixKind === 'known'
+      ? `Download ${entry.fixLabel.replace(/^Get /, '')} — `
+        + `provides missing master ${entry.original} required by `
+        + `${entry.requiredBy}. Pick exactly the file shown; `
+        + 'it installs into Fallout 34 like a collection mod.'
+      : `Missing master ${entry.original} required by `
+        + `${entry.requiredBy}. Download the prerequisite mod `
+        + 'that provides it (check it contains '
+        + `${entry.original} before downloading); it installs `
+        + 'into Fallout 34 like a collection mod.';
+    // eslint-disable-next-line no-await-in-loop
+    const res = await browseForDependencyResult(api, {
+      name: entry.original, requiredBy: entry.requiredBy,
+      url, instruction,
+    });
+    if (res.ok) browsed += 1;
+    else if (res.cancelled) cancelled = true;
+    else failures.push({ key: entry.key, name: entry.original,
+      reason: res.error });
+  }
+  let stillMissing = [];
+  try {
+    invalidateHealthSnapshots();
+    const after = h.rescanEntries
+      ? h.rescanEntries(api) : missingMasterEntries(api);
+    stillMissing = after || [];
+  } catch (err) {
+    stillMissing = entries;
+  }
+  if (stillMissing.length && !h.suppressStillMissingNotice) {
+    rearmMissingNotifications();
+    const reason = cancelled
+      ? 'install was cancelled; masters are still missing.'
+      : failures.length
+        ? `install did not finish (${failures[0].reason}).`
+        : 'install finished but masters are still missing '
+          + '(cancelled, or not enabled/deployed).';
+    // Missing masters are not dependency rules, so Vortex
+    // native unfulfilled notification does not cover them;
+    // this notification stays, titled distinctly so it does
+    // not read as a duplicate when both surfaces show.
+    notifyInstallStillMissing(api,
+      stillMissing.map((e) => e.original), reason,
+      () => { installMissingMasters(api); },
+      'Fallout 34: missing masters still missing');
+  } else if (!stillMissing.length) {
+    missingMastersNotice.signature = '';
+    missingMastersNotice.acted = false;
+    lastMissingMasterSignature = '';
+  }
+  return { mode: browsed ? 'browse-for-download' : 'guidance',
+    count: browsed, browsed,
+    stillMissing: stillMissing.map((e) => e.original),
+    failures, cancelled };
 }
 
 // ---------------------------------------------------------------------------
@@ -7010,7 +8294,8 @@ const ISSUE_CATEGORIES = {
     healthDescription: 'All of Cobalt\'s required Fallout 4 mods (F4SE, '
       + 'Address Library, Backpacks, Buffout/Addictol, XDI, FallUI - '
       + 'Inventory, High FPS Physics Fix, LevelUpMenuEx, MCM, SSR Fixes, '
-      + 'Workshop Framework) are installed; fix opens per-mod Nexus links.',
+      + 'Workshop Framework) are installed; fix installs the missing '
+      + 'ones through Vortex, like a collection install.',
     fixLabel: 'Install required mods',
   },
   conversions: {
@@ -7165,7 +8450,8 @@ async function collectSetupIssuesUncached(api, discovery) {
   try {
     const masterEntries = missingMasterEntries(api);
     ensureMissingMasterHealthChecks(api, masterEntries);
-    masterEntries.forEach((e) => issues.masters.push(e.message));
+    masterEntries.forEach((e) => issues.masters.push(
+      `${e.message} — ${e.fixLabel}. ${e.guidance}`));
   } catch (err) {
     log('warn', 'fallout34: missing-master setup check failed', err);
   }
@@ -7227,11 +8513,12 @@ const SETUP_CHECK_GUIDANCE = {
     action: null,
   },
   dependencies: {
-    instruction: 'If the problem says deployment pending, press '
-      + 'Deploy Mods / Apply — nothing needs downloading. Otherwise '
-      + 'press Install required mods and download each missing mod '
-      + 'at the version shown, enable them in the Fallout 34 '
-      + 'profile, deploy, then press Check setup again.',
+    instruction: 'Press Install required mods: Vortex installs '
+      + 'the missing mods one by one, like a collection install, '
+      + 'at the right version for your game. Mods already '
+      + 'installed are enabled and deployed instead — if the '
+      + 'problem only says deployment pending, nothing downloads. '
+      + 'Then press Check setup again.',
     action: 'install-required',
   },
   conversions: {
@@ -7240,10 +8527,11 @@ const SETUP_CHECK_GUIDANCE = {
     action: 'convert',
   },
   masters: {
-    instruction: 'Install and enable each missing master first '
-      + '(the dependent mod\'s Nexus page lists its prerequisites), '
-      + 'then deploy. The Conversion tab lists every missing master.',
-    action: 'conversion-tab',
+    instruction: 'Press Install missing masters: Vortex prompts '
+      + 'for each master mod one by one, like a collection '
+      + 'install. Then enable them and deploy. The Conversion '
+      + 'tab lists every missing master.',
+    action: 'install-masters',
   },
   installerUpdate: {
     instruction: 'Press Convert now to reconvert with the current '
@@ -7293,7 +8581,7 @@ const notifiedSignatures = new Set();
 // first-manage produced four stacked notifications). Setup issues,
 // conversion-waiting and Vortex's unfulfilled-rules all funnel here,
 // deduped by signature; details live in Health Check, and the action
-// opens the required-mods dialog when dependencies are the problem.
+// starts the native dependency install when dependencies are the problem.
 function sendSetupSummary(api, signature, message, withInstallAction, force) {
   if (!force && notifiedSignatures.has(signature)) return false;
   notifiedSignatures.add(signature);
@@ -7305,13 +8593,19 @@ function sendSetupSummary(api, signature, message, withInstallAction, force) {
   notification.actions = [withInstallAction
     ? {
       title: 'Install required mods',
-      action: (dismiss) => { dismiss(); showRequiredModsDialog(api); },
+      action: (dismiss) => {
+        dismiss();
+        notifiedSignatures.delete(signature);
+        installRequiredMods(api);
+      },
     }
     : {
-      // v0.3.46: detail lives in the Check setup section at the
-      // top of the Fallout 34 tab; the notification opens it.
       title: 'Open Fallout 34 tab',
-      action: (dismiss) => { dismiss(); openFallout34Page(api); },
+      action: (dismiss) => {
+        dismiss();
+        notifiedSignatures.delete(signature);
+        openFallout34Page(api);
+      },
     }];
   api.sendNotification(notification);
   return true;
@@ -7337,8 +8631,23 @@ function presentSetupIssues(api, issues, force) {
     // problems. Otherwise the generic summary.
     const depEntries = dependencyEntries(api);
     if (depEntries.some((e) => e.missing)) {
-      notifyMissingDependencies(api, depEntries, force);
-      return;
+      if (force) rearmMissingNotifications();
+      const sent = notifyMissingDependencies(api, depEntries, force);
+      // Masters are not shadowed by prerequisites (v0.6.30).
+      try {
+        const masters = missingMasterEntries(api);
+        if (masters.length) {
+          presentMissingMasters(api, 'setup', {
+            entries: masters, notificationOnly: true, force });
+        }
+      } catch (err) { /* Check setup still lists them */ }
+      // Rule-covered prerequisites are Vortex native
+      // notification's job (v0.6.32); only return early when
+      // nothing else needs our summary.
+      const otherSpecs = specs.filter(
+        (spec) => spec.category !== 'dependencies'
+          && spec.category !== 'masters');
+      if (sent || !otherSpecs.length) return;
     }
     notifyMissingDependencies(api, depEntries, false); // clears signature
     if ((issues.installerUpdate || []).length > 0) {
@@ -7366,11 +8675,12 @@ function presentSetupIssues(api, issues, force) {
         title: spec.fixLabel,
         action: (dismiss) => {
           dismiss();
+          notifiedSignatures.delete(spec.signature);
           if (spec.category === 'masters') {
-            showMainPage(api, F34_PROGRESS_PAGE_ID);
+            installMissingMasters(api);
           } else if (spec.category === 'conversions' || spec.category === 'installerUpdate') {
             convertNow(api);
-          } else if (spec.category === 'dependencies') showRequiredModsDialog(api);
+          } else if (spec.category === 'dependencies') installRequiredMods(api);
           else openFallout34Page(api);
         },
       }],
@@ -7383,7 +8693,7 @@ async function prepareForModding(api, discovery, force) {
   // base mod is NOT created at manage/activate/setup. It appears when
   // base conversion is about to run, containing real output, with
   // rules attached then. Pre-conversion dependency presentation is
-  // Health Check (per-mod entries) + dialog + one notification.
+  // Health Check (per-mod entries) + native install + one notification.
   // Migration removes an empty base mod left by v0.3.3 or earlier.
   try {
     await removeEmptyBaseMod(api);
@@ -7411,7 +8721,8 @@ function makeHealthChecks(api) {
   // requirement): IHealthCheckResult carries a single result, so
   // per-mod entries mean one registered check per dependency.
   // Category/severity match Vortex's native modRequirementsCheck
-  // ('requirements' / warning). Fix opens the exact files tab.
+  // ('requirements' / warning). Fix runs the native dependency
+  // install (v0.6.29), guidance only for source mods / DLC.
   const depCheck = (key, name, requiredBy, versionText, urlFor) => ({
     id: `fallout34-dependency-${key}`,
     name: `Fallout 34: ${name}`,
@@ -7454,26 +8765,36 @@ function makeHealthChecks(api) {
                 + `Detected game version: ${entry.runtimeLabel}. `
                 + `Required version: ${entry.version}.`,
         details: `${entry.detail}`
-          + `\nDetected game version: ${entry.runtimeLabel}.`
+          + (entry.runtimeLabel
+            ? `\nDetected game version: ${entry.runtimeLabel}.` : '')
           + (entry.fileHint ? `\nFile to get: ${entry.fileHint}.` : '')
           + (entry.note ? `\nNote: ${entry.note}.` : '')
-          + `\nGet it here: ${entry.url}`
           + (entry.state === 'deploy-needed'
-            || entry.state === 'disabled'
-            ? '' : '\nUse Fix to open that files tab directly.'),
-        fixAvailable: entry.state !== 'deploy-needed'
-          && entry.state !== 'disabled',
+            ? '\nUse Fix to deploy.'
+            : entry.state === 'disabled'
+              ? '\nUse Fix to enable it and deploy.'
+              : entry.kind === 'source' || !entry.url
+                ? '\nUse Fix for how to install it.'
+                : '\nUse Fix to install it through Vortex.'),
+        fixAvailable: true,
         executionTime: Date.now() - started, timestamp: ts,
       };
     },
     fix: async () => {
       const entry = dependencyEntries(api).find((e) => e.key === key);
-      openExternal(entry ? entry.url : urlFor());
+      if (entry && (entry.kind === 'source' || !entry.url)
+        && entry.state !== 'disabled'
+        && entry.state !== 'deploy-needed') {
+        notifyRequiredModsGuidance(api, [entry]);
+        return;
+      }
+      await installRequiredMods(api);
     },
   });
   REQUIRED_FO4_MODS.forEach((m) => {
     checks.push(depCheck(m.key, m.name, 'Fallout 34 (installer)',
-      'Fix opens the exact file for your detected game version.',
+      'Fix installs it through Vortex at the exact file for '
+      + 'your detected game version, like a collection install.',
       () => requiredModFileUrl(m,
         getFo4Version(getSettings(api).dedicatedFo4Path))));
   });
@@ -7486,6 +8807,15 @@ function makeHealthChecks(api) {
       () => sourceModFileUrl(m)));
   });
 
+  Object.values(OPTIONAL_COMPONENT_PREREQUISITES).flat()
+    .forEach((req) => {
+      checks.push(depCheck(req.key, req.name,
+        'a ticked Fallout 34 optional component',
+        req.note || 'Required when its optional component is ticked.',
+        () => req.modId
+          ? `https://www.nexusmods.com/${req.domain}/mods/${req.modId}?tab=files`
+          : ''));
+    });
   // Category checks for the non-dependency problems (folders,
   // version, known-bad, conversions). Dependencies no longer lumped.
   Object.keys(ISSUE_CATEGORIES)
@@ -8052,7 +9382,7 @@ function dispatchSetModEnabled(api, profileId, modId) {
   });
   return true;
 }
-function enablePrerequisitesInProfile(api, profileIn) {
+function enablePrerequisitesInProfile(api, profileIn, opts) {
   const profile = profileIn || activeFallout34Profile(api);
   if (!profile) return [];
   const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID])
@@ -8063,17 +9393,20 @@ function enablePrerequisitesInProfile(api, profileIn) {
       try { return nodeFs.existsSync(f); } catch (err) { return false; }
     },
   });
-  plan.disabledIds.forEach((id) => {
+  const toEnable = (opts && opts.excludeBase)
+    ? plan.disabledIds.filter((id) => id !== BASE_MOD_ID)
+    : plan.disabledIds;
+  toEnable.forEach((id) => {
     dispatchSetModEnabled(api, profile.id, id);
   });
-  if (plan.disabledIds.length) {
+  if (toEnable.length) {
     invalidateHealthSnapshots();
     log('info', 'fallout34: enabled prerequisites in profile', {
-      profileId: profile.id, count: plan.disabledIds.length,
+      profileId: profile.id, count: toEnable.length,
     });
     scheduleModOperationRefresh(api, 'prerequisites-enabled', 'full');
   }
-  return plan.disabledIds;
+  return toEnable;
 }
 // Startup/profile-change reconciliation for disabled prerequisites.
 // Notification only (v0.6.3): no dialog on startup or profile switch.
@@ -8262,29 +9595,30 @@ async function ensureBaseMod(api) {
   const rulesVersion = persistent.dependencyRulesVersion
     || (persistent.dependencyRulesAttached ? 1 : 0);
   if (rulesVersion < 4
-    && actions && typeof actions.addModRule === 'function') {
-    if (typeof actions.removeModRule === 'function') {
-      // Remove legacy shapes and every v3 variant shape (v0.3.5 rules
-      // carry detected-version instructions); removing a rule that
-      // was never attached is a no-op in Vortex's reducer.
-      [...legacyDependencyRules(), ...legacyDependencyRulesV2(),
-        ...dependencyRules('1.10.163'), ...dependencyRules('1.10.984'),
-        ...dependencyRules('1.11.240'), ...dependencyRules(null)]
-        .forEach((rule) => {
-          try {
-            api.store.dispatch(actions.removeModRule(GAME_ID, BASE_MOD_ID, rule));
-          } catch (err) { /* old rule may not exist */ }
-        });
-    }
-    const settings = getSettings(api);
-    dependencyRules(getFo4Version(settings.dedicatedFo4Path))
+    && actions && typeof actions.removeModRule === 'function') {
+    // Remove legacy shapes; removing a rule that was never
+    // attached is a no-op in Vortex's reducer.
+    [...legacyDependencyRules(), ...legacyDependencyRulesV2()]
       .forEach((rule) => {
-        api.store.dispatch(actions.addModRule(GAME_ID, BASE_MOD_ID, rule));
+        try {
+          api.store.dispatch(actions.removeModRule(GAME_ID, BASE_MOD_ID, rule));
+        } catch (err) { /* old rule may not exist */ }
       });
-    setPersistent(api, 'dependencyRulesAttached', true);
-    setPersistent(api, 'dependencyRulesVersion', 4);
-    log('info', 'fallout34: attached dependency rules v4 to base mod');
   }
+  // v0.6.31: diff-sync required rules on every ensure (pinned
+  // repo shape; migrates v0.6.30 browse rules, zero dispatch
+  // when unchanged).
+  syncRequiredDependencyRules(api,
+    getFo4Version(getSettings(api).dedicatedFo4Path));
+  if (rulesVersion < 5) {
+    setPersistent(api, 'dependencyRulesAttached', true);
+    setPersistent(api, 'dependencyRulesVersion', 5);
+    log('info', 'fallout34: attached dependency rules v5 to base mod');
+  }
+  // v0.6.28: optional-component prerequisites as base-mod rules,
+  // diff-synced on every ensure (tick before base exists is a
+  // no-op; rules materialise when the base appears).
+  syncOptionalDependencyRules(api);
   return dir;
 }
 
@@ -8370,10 +9704,28 @@ async function requestCancelConversion(api) {
   killProcessTree(activeConversionChild);
   return true;
 }
+// v0.6.26 hidden installer console: the root launcher is a GUI
+// exe; windowsHide on it does not stop its console payload
+// (payload\\app\\f34conv.exe) allocating a NEW visible console.
+// Hosting the launch in a hidden cmd.exe console gives the
+// payload an existing (hidden) console to attach to, so no
+// window appears; stdout/stderr still pipe to us and the --log
+// tail remains the live source shown in Vortex. Quoting: every
+// token double-quoted, embedded quotes doubled for cmd.
+function hiddenConsoleCommand(exe, args) {
+  const quote = (v) => `"${String(v).replace(/"/g, '""')}"`;
+  const line = [exe, ...(args || [])].map(quote).join(' ');
+  return { command: 'cmd.exe', args: ['/d', '/s', '/c', line],
+    windowsHide: true };
+}
 function spawnAndWait(exe, args, opts) {
   return new Promise((resolve, reject) => {
-    const child = childProcess.spawn(String(exe),
-      (args || []).map((arg) => String(arg)), {
+    const spawnSpec = opts && opts.hiddenConsole
+      ? hiddenConsoleCommand(exe, args)
+      : { command: String(exe),
+        args: (args || []).map((arg) => String(arg)) };
+    const child = childProcess.spawn(spawnSpec.command,
+      spawnSpec.args, {
       cwd: opts.cwd, windowsHide: true,
       env: mergeEnvCaseInsensitive(process.env, opts.env || {}),
     });
@@ -8427,7 +9779,19 @@ async function runInstallerSilent(api, opts) {
   await fs.ensureDirWritableAsync(appdataDir);
   if (outDir) await fs.ensureDirWritableAsync(outDir);
 
-  const exe = path.join(settings.installerPath, 'Fallout34Setup.exe');
+  // v0.6.26 hidden CLI, mechanism verified against installer
+  // 0.9.213: root Fallout34Setup.exe is a GUI dispatcher that
+  // CreateProcessW's payload\\app\\f34conv.exe (console) with
+  // flags 0, so Windows allocates a new visible console and our
+  // windowsHide/pipes never reach the grandchild. Spawn the
+  // payload directly (as mod conversion already does) so
+  // windowsHide applies to the console process itself. Fallback
+  // to root launcher + hidden cmd host if layout changes.
+  const payloadExe = path.join(settings.installerPath,
+    'payload', 'app', 'f34conv.exe');
+  const usePayload = nodeFs.existsSync(payloadExe);
+  const exe = usePayload ? payloadExe
+    : path.join(settings.installerPath, 'Fallout34Setup.exe');
   const logDir = path.join(os.tmpdir(), 'fallout34-vortex');
   await fs.ensureDirWritableAsync(logDir);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -8454,9 +9818,9 @@ async function runInstallerSilent(api, opts) {
   // with windowsHide — the root launcher dispatches the payload
   // into a new console, so those lines never reach our pipe. The
   // --log file tail is therefore the live source; stdout/stderr
-  // merge is belt-and-braces. Console is NOT hidden: capture via
-  // pipe is disproven live, and hiding could break the installer;
-  // revisit only if a future run proves log tail covers everything.
+  // merge is belt-and-braces. v0.6.26: console hidden via a
+  // hidden cmd.exe host (hiddenConsoleCommand); the plugin shows
+  // the same information from the log tail + pipe.
   const emitLine = (line, source) => {
     if (opts && typeof opts.onProgress === 'function') {
       opts.onProgress(line, source);
@@ -8467,6 +9831,7 @@ async function runInstallerSilent(api, opts) {
   try {
     const { code, tail } = await spawnAndWait(exe, args, {
       cwd: settings.installerPath, trackCancel: true,
+      hiddenConsole: !usePayload,
       env: buildConvertModEnv(settings, ''),
       onLine: (line) => emitLine(line, 'stdout'),
     }).finally(() => logTailer.stop());
@@ -9055,12 +10420,13 @@ function makeMissingMasterHealthCheck(api, entry) {
       };
     },
     fix: async () => {
+      // v0.6.30 native install flow, never external download.
       const current = missingMasterEntries(api)
         .find((e) => e.key === entry.key) || entry;
       if (current.fixAction === 'mods' || !current.url) {
         showMainPage(api, 'Mods');
       } else {
-        openExternal(current.url);
+        await installMissingMasters(api, [current]);
       }
     },
   };
@@ -9105,8 +10471,15 @@ function refreshPrerequisiteState(api, reason, entriesOverride) {
   try {
     const entries = entriesOverride || dependencyEntries(api);
     const missing = entries.filter((e) => e.missing);
+    // Activation/profile/startup/manual refresh re-arms both
+    // surfaces while problems remain (v0.6.30).
+    rearmMissingNotifications();
     notifyMissingDependencies(api, entries, false);
     const masters = refreshMissingMasterHealthChecks(api);
+    if (masters.length) {
+      presentMissingMasters(api, reason || 'refresh', {
+        entries: masters, notificationOnly: true });
+    }
     const profile = activeFallout34Profile(api);
     log('info', 'fallout34: prerequisite state refreshed', {
       version: EXTENSION_VERSION,
@@ -9141,7 +10514,9 @@ const modOperationRefresh = makeCoalescedScheduler(
     try { backfillModOrigins(api); } catch (err) { /* logged inside */ }
     try { assignSourceModTypes(api); } catch (err) { /* logged inside */ }
     if (mode === 'masters') {
-      try { refreshMissingMasterHealthChecks(api); } catch (err) { /* */ }
+      // v0.6.30 did-install must re-present, not only register
+      // invisible Health Checks.
+      refreshPrerequisiteState(api, reason);
     } else {
       refreshPrerequisiteState(api, reason);
     }
@@ -9314,6 +10689,26 @@ function deploymentManifestTargets(api, settings) {
     return true;
   });
 }
+// v0.6.27: MCM settings files are player-owned. The game/MCM
+// rewrites Data\\MCM\\Settings\\*.ini (e.g. FallUI.ini) when the
+// player changes settings; that updated file is the truth and
+// must persist across deploy/Play/profile switch. Reconcile
+// therefore imports the deployed settings file into staging
+// (Vortex "Use newer file" outcome) instead of reverting it,
+// for any mod, and dest wins regardless of mtime so a fresh
+// conversion/update shipping a newer default cannot overwrite
+// player settings. Fresh installs still deploy the shipped
+// default (no dest file yet). Tradeoff: a mod update's new
+// default keys do not replace existing player settings; MCM
+// supplies defaults for missing keys.
+function isMcmSettingsIniPath(relPath) {
+  const parts = String(relPath || '').split(/[\\/]+/)
+    .filter(Boolean).map((part) => part.toLowerCase());
+  return parts.length >= 3
+    && parts[parts.length - 3] === 'mcm'
+    && parts[parts.length - 2] === 'settings'
+    && parts[parts.length - 1].endsWith('.ini');
+}
 function reconcileExternalChanges(api, settings, hooks) {
   const h = hooks || {};
   const f = h.fs || nodeFs;
@@ -9322,6 +10717,7 @@ function reconcileExternalChanges(api, settings, hooks) {
   const result = {
     manifests: 0, entries: 0, dropped: 0, restored: 0,
     imported: 0, retimed: 0, removedEntries: 0, skipped: 0,
+    reverted: 0, duplicateDropped: 0, changes: [],
   };
   if (!staging) return result;
   const norm = (value) => String(value || '')
@@ -9329,6 +10725,80 @@ function reconcileExternalChanges(api, settings, hooks) {
   const statOrNull = (file) => {
     try { return f.statSync(file); } catch (err) { return null; }
   };
+
+  // v0.6.30 cross-manifest duplicate ownership: base type
+  // f34-base and default type both deploy Data\MCM\Settings\
+  // FallUI.ini, each manifest owning the same dest. Processing
+  // both ping-ponged the hardlink; the first-processed entry was
+  // left refchange and Vortex dialogued on every manual Deploy
+  // (live 21:43 EST, Load order tab). Pre-pass: group entries by
+  // dest across ALL manifests, pick one winner (MCM settings:
+  // base mod; else dest-linked source, then base, then sorted
+  // manifest name for determinism), drop loser entries from
+  // their manifests without importing/relinking them. Runs at
+  // activation/startup/did-deploy too, so the next deploy's
+  // in-memory manifest load is already single-owner; will-deploy
+  // alone cannot suppress that deploy's dialog.
+  const duplicateLosers = new Set();
+  const duplicateWinnerLosers = new Map();
+  {
+    const groups = new Map();
+    targets.forEach((targetDir) => {
+      let names = [];
+      try { names = f.readdirSync(targetDir); } catch (err) { return; }
+      names.filter((name) => /^vortex\.deployment(?:\..+)?\.json$/i
+        .test(name)).sort().forEach((manifestName) => {
+        let manifest = null;
+        try {
+          manifest = JSON.parse(f.readFileSync(
+            path.join(targetDir, manifestName), 'utf8'));
+        } catch (err) { return; }
+        if (!manifest || !Array.isArray(manifest.files)
+          || (manifest.gameId && manifest.gameId !== GAME_ID)
+          || (manifest.stagingPath
+            && norm(manifest.stagingPath) !== norm(staging))
+          || manifest.deploymentMethod === 'move') return;
+        manifest.files.forEach((entry) => {
+          const relPath = entry && String(entry.relPath || '');
+          const source = entry && String(entry.source || '');
+          const parts = relPath.split(/[\\/]+/).filter(Boolean);
+          const targetParts = String((entry && entry.target) || '')
+            .split(/[\\/]+/).filter(Boolean);
+          if (!relPath || !source || parts.includes('..')
+            || targetParts.includes('..')
+            || source.startsWith('__') || entry.merge) return;
+          const dst = path.join(targetDir, ...targetParts, ...parts);
+          const key = norm(dst);
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push({
+            entry, manifestName, relPath, source, dst,
+            src: path.join(staging, source, ...parts),
+          });
+        });
+      });
+    });
+    const linkedTo = (a, b) => {
+      const sa = statOrNull(a); const sb = statOrNull(b);
+      return !!(sa && sb && sa.ino !== 0
+        && sa.dev === sb.dev && sa.ino === sb.ino);
+    };
+    groups.forEach((group) => {
+      if (group.length < 2) return;
+      // Same source listed twice is Vortex's own dedupe domain.
+      if (new Set(group.map((g) => g.source)).size < 2) return;
+      const isMcm = isMcmSettingsIniPath(group[0].relPath);
+      const winner = (isMcm
+        && group.find((g) => g.source === BASE_MOD_ID))
+        || group.find((g) => linkedTo(g.dst, g.src))
+        || group.find((g) => g.source === BASE_MOD_ID)
+        || group[0];
+      const losers = group.filter((g) => g !== winner);
+      const entryKey = (g) => `${g.manifestName}|${g.source}|`
+        + `${norm(g.relPath)}|${norm(g.entry.target || '')}`;
+      losers.forEach((g) => duplicateLosers.add(entryKey(g)));
+      duplicateWinnerLosers.set(entryKey(winner), losers);
+    });
+  }
   targets.forEach((targetDir) => {
     let names = [];
     try { names = f.readdirSync(targetDir); } catch (err) { return; }
@@ -9367,14 +10837,61 @@ function reconcileExternalChanges(api, settings, hooks) {
           return;
         }
         const src = path.join(staging, source, ...parts);
-        const dst = path.join(targetDir, ...parts);
+        // v0.6.26: Vortex deployedFilePath joins target+relPath;
+        // ignoring entry.target reconciled the wrong dest path
+        // and left the real refchange for the dialog.
+        const targetParts = String(entry.target || '')
+          .split(/[\\/]+/).filter(Boolean);
+        if (targetParts.includes('..')) { kept.push(entry); return; }
+        const dst = path.join(targetDir, ...targetParts, ...parts);
         const srcStat = statOrNull(src);
         const dstStat = statOrNull(dst);
+        const noteChange = (action) => {
+          if (result.changes.length < 50) {
+            result.changes.push({ relPath, source,
+              target: entry.target || '', action });
+          }
+        };
+        const dupKey = `${manifestName}|${source}|`
+          + `${norm(relPath)}|${norm(entry.target || '')}`;
+        if (duplicateLosers.has(dupKey)) {
+          // Loser of duplicate dest ownership: drop only the
+          // manifest entry; dest belongs to the winner.
+          noteChange('duplicate-dropped');
+          result.duplicateDropped += 1;
+          result.removedEntries += 1;
+          changed = true;
+          return;
+        }
         const dropDestAndEntry = (counter) => {
+          noteChange(counter);
           try { f.rmSync(dst, { force: true }); } catch (err) {}
           result[counter] += 1;
           result.removedEntries += 1;
           changed = true;
+        };
+        // Import deployed file into staging (Use newer outcome),
+        // relink dest to it, keep manifest entry: no dialog,
+        // content preserved through purge/redeploy/profile switch.
+        const importDestToStaging = () => {
+          const temp = `${src}.fallout34-import-${process.pid}`;
+          f.mkdirSync(path.dirname(src), { recursive: true });
+          f.copyFileSync(dst, temp);
+          f.renameSync(temp, src);
+          const dstNow = statOrNull(dst);
+          const when = entry.time
+            ? new Date(entry.time)
+            : (dstNow ? dstNow.mtime : new Date());
+          try { f.rmSync(dst, { force: true }); } catch (err) {}
+          try { f.linkSync(src, dst); }
+          catch (linkErr) { f.copyFileSync(src, dst); }
+          try { f.utimesSync(src, when, when); } catch (err) {}
+          try { f.utimesSync(dst, when, when); } catch (err) {}
+          entry.time = Math.round(when.getTime());
+          result.imported += 1;
+          noteChange('imported');
+          changed = true;
+          kept.push(entry);
         };
         // v0.3.55: kept originals never deploy. If Vortex linked
         // them before file overrides landed, drop dest + entry.
@@ -9397,7 +10914,23 @@ function reconcileExternalChanges(api, settings, hooks) {
           changed = true;
           return;
         }
-        if (!srcStat) { dropDestAndEntry('dropped'); return; }
+        if (!srcStat) {
+          // v0.6.27: player settings survive even if staging copy
+          // was removed (conversion swap): recreate staging from
+          // the deployed settings file instead of deleting it.
+          if (isMcmSettingsIniPath(relPath) && dstStat
+            && !dstStat.isDirectory()) {
+            try { importDestToStaging(); return; }
+            catch (err) {
+              log('warn', 'fallout34: settings import failed; '
+                + 'leaving entry for Vortex', { relPath, source, err });
+              kept.push(entry);
+              return;
+            }
+          }
+          dropDestAndEntry('dropped');
+          return;
+        }
         if (!dstStat) {
           // 'Links were deleted' (v0.3.54, live .53): the deployed
           // hardlink is gone but staging holds the converted file.
@@ -9441,6 +10974,69 @@ function reconcileExternalChanges(api, settings, hooks) {
           kept.push(entry);
           return;
         }
+        // Duplicate winner, dest still linked to an unchanged
+        // loser copy (e.g. FallUI shipped default, mtime = loser
+        // entry time): relink to winner staging WITHOUT importing
+        // loser content over winner settings. Dest newer than
+        // loser entry time means the player wrote through the
+        // loser link; that falls through to MCM import below.
+        const dupLosers = duplicateWinnerLosers.get(dupKey) || [];
+        const unchangedLoser = dupLosers.find((g) => {
+          const ls = statOrNull(g.src);
+          return ls && dstStat.ino !== 0 && ls.dev === dstStat.dev
+            && ls.ino === dstStat.ino
+            && dstStat.mtimeMs <= (g.entry.time || ls.mtimeMs) + 2;
+        });
+        if (unchangedLoser) {
+          try {
+            f.rmSync(dst, { force: true });
+            try { f.linkSync(src, dst); }
+            catch (linkErr) { f.copyFileSync(src, dst); }
+            const when = entry.time
+              ? new Date(entry.time) : srcStat.mtime;
+            try { f.utimesSync(src, when, when); } catch (err) {}
+            try { f.utimesSync(dst, when, when); } catch (err) {}
+            entry.time = Math.round(when.getTime());
+            result.restored += 1;
+            noteChange('duplicate-winner-relinked');
+            changed = true;
+            kept.push(entry);
+          } catch (err) { kept.push(entry); }
+          return;
+        }
+        if (isMcmSettingsIniPath(relPath)) {
+          // v0.6.27: deployed player settings are truth, even
+          // when staging default is newer (fresh conversion).
+          // Identical content needs no action beyond retime.
+          let identical = false;
+          try {
+            identical = srcStat.size === dstStat.size
+              && f.readFileSync(src).equals(f.readFileSync(dst));
+          } catch (err) { identical = false; }
+          if (identical) {
+            try {
+              f.rmSync(dst, { force: true });
+              try { f.linkSync(src, dst); }
+              catch (linkErr) { f.copyFileSync(src, dst); }
+              const when = entry.time
+                ? new Date(entry.time) : srcStat.mtime;
+              try { f.utimesSync(src, when, when); } catch (err) {}
+              try { f.utimesSync(dst, when, when); } catch (err) {}
+              entry.time = Math.round(when.getTime());
+              result.restored += 1;
+              changed = true;
+              kept.push(entry);
+            } catch (err) { kept.push(entry); }
+            return;
+          }
+          try { importDestToStaging(); }
+          catch (err) {
+            log('warn', 'fallout34: settings import failed; '
+              + 'leaving entry for Vortex', { relPath, source, err });
+            kept.push(entry);
+          }
+          return;
+        }
         if (srcStat.mtimeMs >= dstStat.mtimeMs) {
           // v0.5.9 (live loose-only bypass): staging swap replaced
           // the staging file (new inode, same relPath); dropping
@@ -9469,34 +11065,35 @@ function reconcileExternalChanges(api, settings, hooks) {
           }
           return;
         }
-        // Deployed file is newer and no longer linked: Use newer —
-        // import it into staging, then redeploy from there.
-        try {
-          const temp = `${src}.fallout34-import-${process.pid}`;
-          f.copyFileSync(dst, temp);
-          f.renameSync(temp, src);
-          try {
-            f.utimesSync(src, dstStat.atime, dstStat.mtime);
-          } catch (err) { /* redeploy still correct */ }
-          // v0.5.9: relink dest to imported staging file (manifest
-          // time restored) instead of deleting dest + entry, so
-          // Vortex's check never sees a deleted link.
+        // v0.6.26: Fallout 34 base-mod files revert to staging
+        // (standing rule Revert -> Confirm, never Save/Use newer).
+        // The game/installer rewriting a deployed base file must
+        // not silently become the new staging content.
+        if (source === BASE_MOD_ID) {
           try {
             f.rmSync(dst, { force: true });
             try { f.linkSync(src, dst); }
             catch (linkErr) { f.copyFileSync(src, dst); }
             const when = entry.time
-              ? new Date(entry.time) : dstStat.mtime;
+              ? new Date(entry.time) : srcStat.mtime;
             try { f.utimesSync(src, when, when); } catch (err) {}
             try { f.utimesSync(dst, when, when); } catch (err) {}
             entry.time = Math.round(when.getTime());
-            result.imported += 1;
+            result.reverted += 1;
+            noteChange('reverted');
             changed = true;
             kept.push(entry);
           } catch (err) {
-            dropDestAndEntry('imported');
+            log('warn', 'fallout34: external-change revert failed; '
+              + 'leaving entry for Vortex', { relPath, source, err });
+            kept.push(entry);
           }
-        } catch (err) {
+          return;
+        }
+        // Deployed file is newer and no longer linked: Use newer —
+        // import it into staging, then redeploy from there.
+        try { importDestToStaging(); }
+        catch (err) {
           log('warn', 'fallout34: external-change import failed; '
             + 'leaving entry for Vortex', { relPath, source, err });
           kept.push(entry);
@@ -9521,7 +11118,7 @@ function reconcileExternalChanges(api, settings, hooks) {
     });
   });
   const acted = result.dropped + result.restored + result.imported
-    + result.retimed;
+    + result.retimed + result.reverted + result.duplicateDropped;
   if (acted) {
     log('info', 'fallout34: external changes auto-confirmed '
       + '(no dialog)', result);
@@ -10027,21 +11624,28 @@ function cleanupPartialConversions(api, described, records, settings,
 // reconcile still drops any legacy deployed 'Source Files'
 // manifest entry as a belt-and-braces guard.
 function setSourceFilesOverrides(api, desc, relFiles, override) {
-  if (!actions || typeof actions.setFileOverride !== 'function') return 0;
-  const existing = new Set(((desc.mod && desc.mod.fileOverrides) || [])
-    .map((n) => String(n).replace(/\\/g, '/').toLowerCase()));
-  let dispatched = 0;
+  if (!actions || typeof actions.setFileOverride !== 'function'
+    || !api || !api.store) return 0;
   void override;
-  (relFiles || []).forEach((rel) => {
-    const filePath = `${SOURCE_FILES_DIR}/${rel}`;
-    if (!existing.has(filePath.toLowerCase())) return;
-    try {
-      api.store.dispatch(actions.setFileOverride(
-        GAME_ID, desc.id, filePath, false));
-      dispatched += 1;
-    } catch (err) { /* reconcile guard still applies */ }
+  // v0.6.30 correct action shape setFileOverride(gameId, modId,
+  // files[]) replaces the array; the old (path, false) calls
+  // no-oped, leaving bogus relative overrides in place. Clear
+  // only our legacy relative entries, preserve absolute ones
+  // (e.g. FallUI.ini single-owner override).
+  const existing = Array.isArray(desc.mod && desc.mod.fileOverrides)
+    ? desc.mod.fileOverrides : [];
+  const legacy = new Set((relFiles || []).map((rel) =>
+    `${SOURCE_FILES_DIR}/${rel}`.toLowerCase()));
+  const next = existing.filter((f) => {
+    const n = String(f).replace(/\\/g, '/').toLowerCase();
+    return !legacy.has(n) && !n.startsWith(
+      `${SOURCE_FILES_DIR.toLowerCase()}/`);
   });
-  return dispatched;
+  if (next.length === existing.length) return 0;
+  try {
+    api.store.dispatch(actions.setFileOverride(GAME_ID, desc.id, next));
+    return 1;
+  } catch (err) { return 0; }
 }
 // v0.3.59: old-format converted staging can still hold original
 // archives/plugins beside converted output (duplicate of the
@@ -10170,12 +11774,15 @@ function setPrerequisiteFileOverrides(api, desc, relFiles) {
   let dispatched = setSourceFilesOverrides(api, desc, relFiles, true);
   if (actions && typeof actions.setFileOverride === 'function'
     && api && api.store) {
-    const existing = new Set(((desc.mod && desc.mod.fileOverrides) || [])
-      .map((n) => String(n).replace(/\\/g, '/').toLowerCase()));
-    if (existing.has(PREREQUISITE_README.toLowerCase())) {
+    const existing = Array.isArray(desc.mod && desc.mod.fileOverrides)
+      ? desc.mod.fileOverrides : [];
+    const next = existing.filter((f) => String(f)
+      .replace(/\\/g, '/').toLowerCase()
+      !== PREREQUISITE_README.toLowerCase());
+    if (next.length !== existing.length) {
       try {
         api.store.dispatch(actions.setFileOverride(
-          GAME_ID, desc.id, PREREQUISITE_README, false));
+          GAME_ID, desc.id, next));
         dispatched += 1;
       } catch (err) { /* reconcile guard still applies */ }
     }
@@ -10206,7 +11813,8 @@ function moveContentsIntoSourceFiles(srcDir, destDir, f, topLevel) {
   entries.forEach((entry) => {
     const name = typeof entry === 'string' ? entry : entry.name;
     if (topLevel && (name === SOURCE_FILES_DIR
-      || name === PREREQUISITE_README)) return;
+      || name === PREREQUISITE_README
+      || /^Fallout34-Prerequisite-.+\.txt$/i.test(name))) return;
     const src = path.join(srcDir, name);
     const dest = path.join(destDir, name);
     const isDir = entry && typeof entry.isDirectory === 'function'
@@ -10972,7 +12580,9 @@ function presentMissingMasters(api, reason, opts) {
     || 'Missing masters — see the Conversion tab and Fallout 34 tab.';
   const detail = missingMasterDetail(o.skipped, o.blocked);
   ensureMissingMasterHealthChecks(api, entries);
-  if (o.uiBegun) {
+  if (o.notificationOnly) {
+    // fall through to notification only
+  } else if (o.uiBegun) {
     finishConversionUi(api, {
       status: 'waiting', summary, error: detail,
       notify: reason !== 'will-deploy',
@@ -10994,18 +12604,37 @@ function presentMissingMasters(api, reason, opts) {
       summary, finishedAt: Date.now(),
     });
   }
-  const signature = entries.map((e) => e.key).join('|');
-  if (reason === 'will-deploy'
-    && signature === lastMissingMasterSignature) return;
+  if (!entries.length) {
+    missingMastersNotice.signature = '';
+    missingMastersNotice.acted = false;
+    lastMissingMasterSignature = '';
+    return;
+  }
+  const signature = `${noticeProfileId(api)}:`
+    + entries.map((e) => e.key).sort().join('|');
+  // Dedupe only while visible/unacted; act/cancel/refresh re-arms.
+  if (!o.force && signature === missingMastersNotice.signature
+    && !missingMastersNotice.acted) return;
+  missingMastersNotice.signature = signature;
+  missingMastersNotice.acted = false;
   lastMissingMasterSignature = signature;
   api.sendNotification({
     id: 'fallout34-missing-masters', type: 'warning',
     title: 'Missing masters',
     message: shortNameList(entries.map((e) => e.original)),
     actions: [{
+      title: 'Install missing masters',
+      action: (dismiss) => {
+        dismiss();
+        missingMastersNotice.acted = true;
+        installMissingMasters(api, entries).catch((err) => log(
+          'warn', 'fallout34: install missing masters failed', err));
+      },
+    }, {
       title: 'Show progress',
       action: (dismiss) => {
         dismiss();
+        missingMastersNotice.acted = true;
         showMainPage(api, F34_PROGRESS_PAGE_ID);
       },
     }],
@@ -13458,6 +15087,169 @@ function checkPlayPending(api) {
     missingMasters,
   };
 }
+// Deploy-state persistence (v0.6.29, live report 2026-12-16:
+// "have to deploy again everytime i open vortex, and sometimes
+// when switching profiles"). Mechanism, distinguished:
+//  - Hardlinks + vortex.deployment.json manifest persist across
+//    Vortex close/open and extension paste-over updates; nothing
+//    purges them on close. Intact manifest + files present reads
+//    Present here (file-existence detection), no prompt.
+//  - Vortex's persistent deployment.needToDeploy flag is set by
+//    mod/rule/type/attribute changes and only cleared by a
+//    deployment; Vortex does not auto-apply a leftover flag on
+//    startup. Our activation/profile/startup syncs could set it
+//    every time by churning rules Vortex had augmented
+//    (reference.idHint / extra.fileName dropped by the merge ->
+//    remove+add all rules on every registration), and a real
+//    change (extension update refreshing the collection version)
+//    sets it legitimately. Either way the user was left clicking
+//    Deploy/Apply on every open for a deployment that had not
+//    materially changed.
+//  - Profile switch purges the outgoing deployment and Vortex
+//    re-deploys the incoming profile itself; if that leaves
+//    needToDeploy set (auto-apply off, or our sync churn after
+//    the switch), the same leftover-flag trap applied.
+// Fix, without fighting manifest truth: (1) rule syncs preserve
+// Vortex-augmented fields, so unchanged state dispatches
+// nothing; (2) on startup / game activation / profile change,
+// if Vortex itself says deployment is pending (needToDeploy)
+// or required files are genuinely absent (deploy-needed
+// entries), apply it automatically once -- the same deploy the
+// user would click, setup-only while base conversion is
+// pending, never during a collection session or a running
+// conversion, deduped so a stuck flag cannot loop. Nothing is
+// faked: files are really deployed by Vortex, or the pending
+// state stays visible in Check setup.
+function mergeRulePreservingVortexFields(cur, wanted) {
+  const merged = { ...cur, ...wanted };
+  merged.reference = {
+    ...((cur && cur.reference) || {}),
+    ...((wanted && wanted.reference) || {}),
+  };
+  if (wanted && wanted.downloadHint) {
+    merged.downloadHint = {
+      ...((cur && cur.downloadHint) || {}),
+      ...wanted.downloadHint,
+    };
+  } else {
+    // v0.6.31 migration: wanted pinned-repo rule must drop the
+    // old browse hint, or Vortex keeps opening the external
+    // page. Same for a stale repo reference.
+    delete merged.downloadHint;
+  }
+  if (!(wanted && wanted.reference && wanted.reference.repo)) {
+    delete merged.reference.repo;
+  }
+  merged.extra = {
+    ...((cur && cur.extra) || {}),
+    ...((wanted && wanted.extra) || {}),
+  };
+  return merged;
+}
+function autoDeployDecision(input) {
+  const i = input || {};
+  if (!i.active) return { deploy: false, reason: 'not-active' };
+  if (i.collectionActive) {
+    return { deploy: false, reason: 'collection-active' };
+  }
+  if (i.conversionRunning) {
+    return { deploy: false, reason: 'conversion-running' };
+  }
+  if (i.resetOrUninstalled) {
+    return { deploy: false, reason: 'reset-or-uninstalled' };
+  }
+  const deployNeededKeys = i.deployNeededKeys || [];
+  if (!i.needToDeploy && !deployNeededKeys.length) {
+    return { deploy: false, reason: 'already-deployed' };
+  }
+  const key = `${i.profileId || ''}|${i.needToDeploy ? 1 : 0}|`
+    + deployNeededKeys.slice().sort().join(',');
+  if (key === i.lastKey) return { deploy: false, reason: 'deduped', key };
+  return {
+    deploy: true,
+    reason: i.needToDeploy ? 'need-to-deploy' : 'files-absent',
+    key,
+  };
+}
+let lastAutoDeployKey = '';
+let autoDeployTimer = null;
+function maybeAutoDeployPendingDeployment(api, reason, hooks) {
+  const h = hooks || {};
+  try {
+    const state = api.getState();
+    const profile = activeFallout34Profile(api);
+    const needToDeploy = h.needToDeploy !== undefined
+      ? !!h.needToDeploy
+      : !!((((state.persistent || {}).deployment || {})
+        .needToDeploy || {})[GAME_ID]);
+    // Only scan entries when Vortex's own flag is clear: the
+    // flag already proves pending work, and the scan exists to
+    // catch purged files Vortex did not flag.
+    const entries = h.entries
+      || (needToDeploy ? [] : dependencyEntries(api));
+    const deployNeededKeys = entries
+      .filter((e) => e.missing && e.state === 'deploy-needed')
+      .map((e) => e.key);
+    const decision = autoDeployDecision({
+      active: h.active !== undefined ? !!h.active
+        : isFallout34Active(api),
+      collectionActive: h.collectionActive !== undefined
+        ? !!h.collectionActive
+        : !!(typeof collectionSession === 'function'
+          && collectionSession(api)),
+      conversionRunning: h.conversionRunning !== undefined
+        ? !!h.conversionRunning
+        : getProgress(api).status === 'running',
+      resetOrUninstalled: resetInProgress
+        || (uninstallCompleted && !fallout34Managed(api)),
+      needToDeploy,
+      deployNeededKeys,
+      profileId: profile ? profile.id : '',
+      lastKey: lastAutoDeployKey,
+    });
+    if (!decision.deploy) return decision;
+    lastAutoDeployKey = decision.key;
+    log('info', 'fallout34: auto-applying pending deployment '
+      + '(no manual Deploy needed)', {
+      reason: reason || '', decision: decision.reason,
+      deployNeeded: deployNeededKeys,
+      profileId: profile ? profile.id : '',
+    });
+    const deploy = h.deploy || deployModsAndWait;
+    Promise.resolve(deploy(api)).then((err) => {
+      if (err) {
+        log('warn', 'fallout34: auto-deploy failed; pending '
+          + 'state stays visible in Check setup', err);
+      }
+    }).catch((err) => {
+      log('warn', 'fallout34: auto-deploy failed', err);
+    });
+    return decision;
+  } catch (err) {
+    log('warn', 'fallout34: auto-deploy check failed', err);
+    return { deploy: false, reason: 'error' };
+  }
+}
+// Delayed + coalesced: let Vortex's own startup/profile-switch
+// deployment settle first, then recheck the flag. If Vortex
+// already applied it, the decision reads already-deployed and
+// nothing is emitted.
+function scheduleAutoDeployPendingDeployment(api, reason) {
+  if (autoDeployTimer) clearTimeout(autoDeployTimer);
+  autoDeployTimer = setTimeout(() => {
+    autoDeployTimer = null;
+    maybeAutoDeployPendingDeployment(api, reason);
+  }, 2500);
+  if (autoDeployTimer && typeof autoDeployTimer.unref === 'function') {
+    autoDeployTimer.unref();
+  }
+  return true;
+}
+function resetAutoDeployDedupeForTest() {
+  lastAutoDeployKey = '';
+  if (autoDeployTimer) clearTimeout(autoDeployTimer);
+  autoDeployTimer = null;
+}
 function deployModsAndWait(api, opts) {
   const explicit = !!(opts && opts.explicitConversion);
   if (explicit) explicitConversionDeployDepth += 1;
@@ -14005,7 +15797,8 @@ function stripExtensionStamps(api) {
     if (!mod || !actions || typeof actions.setModAttribute !== 'function') return;
     const attrs = mod.attributes || {};
     const tags = [].concat(attrs.referenceTags || [])
-      .filter((tag) => !String(tag).startsWith('fallout34-required-'));
+      .filter((tag) => !String(tag).startsWith('fallout34-required-')
+        && !String(tag).startsWith('fallout34-optional-'));
     try {
       api.store.dispatch(actions.setModAttribute(
         GAME_ID, mod.id, 'referenceTags', tags));
@@ -14018,9 +15811,16 @@ function stripExtensionStamps(api) {
   if (actions && typeof actions.removeModRule === 'function') {
     const fo4Version = getFo4Version(getSettings(api).dedicatedFo4Path);
     [...legacyDependencyRules(), ...legacyDependencyRulesV2(),
+      ...legacyBrowseDependencyRules('1.10.163'),
+      ...legacyBrowseDependencyRules('1.10.984'),
+      ...legacyBrowseDependencyRules('1.11.240'),
+      ...legacyBrowseDependencyRules(null),
       ...dependencyRules('1.10.163'), ...dependencyRules('1.10.984'),
       ...dependencyRules('1.11.240'), ...dependencyRules(null),
-      ...dependencyRules(fo4Version)].forEach((rule) => {
+      ...dependencyRules(fo4Version),
+      ...optionalDependencyRules(
+        Object.keys(OPTIONAL_COMPONENT_PREREQUISITES)),
+    ].forEach((rule) => {
       try {
         api.store.dispatch(actions.removeModRule(GAME_ID, BASE_MOD_ID, rule));
       } catch (err) { /* rule may not exist */ }
@@ -14177,6 +15977,7 @@ async function executeResetPlan(api, plan, hooks) {
     lastWaitingSignature = '';
     lastMissingSignature = '';
     notifiedSignatures.clear();
+    rearmMissingNotifications();
     return { done, failures };
   } finally {
     resetInProgress = false;
@@ -16910,7 +18711,8 @@ function makeFallout34PageComponent(api) {
       };
       if (api.events && typeof api.events.on === 'function') {
         ['did-deploy', 'gamemode-activated', 'profile-did-change',
-          'did-purge'].forEach((eventName) => {
+          'did-purge', 'did-install-mod',
+          'did-install-dependencies'].forEach((eventName) => {
           try {
             api.events.on(eventName, rerun);
             this.setupCheckListeners.push([eventName, rerun]);
@@ -16949,7 +18751,10 @@ function makeFallout34PageComponent(api) {
       };
       const fail = () => {
         if (generation === this.setupCheckGeneration) {
-          this.setState({ setupChecking: false });
+          // Keep last-good data, show retry line (v0.6.30).
+          this.setState({ setupChecking: false,
+            setupCheckError: 'Check failed — press Check setup '
+              + 'to retry. Problems listed above may be stale.' });
         }
       };
       try {
@@ -16976,6 +18781,8 @@ function makeFallout34PageComponent(api) {
           : selected.filter((x) => x !== id);
         this.props.onSetSetting('optionsSelected', next);
         this.props.onSetSetting('optionsTouched', true);
+        // v0.6.28: base-mod prerequisite rules follow the tick.
+        syncOptionalDependencyRules(api, { selectedIds: next });
       };
       const runtime = detectFo4Runtime(s.dedicatedFo4Path);
       // One scan set for summary + subsections (v0.3.41).
@@ -17125,15 +18932,23 @@ function makeFallout34PageComponent(api) {
                           });
                         } catch (err) { this.loadSetupCheck(false); }
                       } else if (cat.action === 'install-required') {
-                        showRequiredModsDialog(api);
+                        installRequiredMods(api)
+                          .finally(() => this.loadSetupCheck(false));
                       } else if (cat.action === 'convert') {
                         convertNow(api);
+                      } else if (cat.action === 'install-masters') {
+                        installMissingMasters(api)
+                          .finally(() => this.loadSetupCheck(false));
                       } else if (cat.action === 'conversion-tab') {
                         showMainPage(api, F34_PROGRESS_PAGE_ID);
                       }
                     },
                   }, cat.fixLabelOverride || cat.fixLabel))
                 : null))
+            : null,
+          this.state.setupCheckError
+            ? h('p', { className: 'f34-setup-line' },
+              this.state.setupCheckError)
             : null,
           h('div', { className: 'f34-actions' },
             h('button', {
@@ -17550,6 +19365,20 @@ function buildConversionStatus(api) {
     return null;
   }
 }
+// v0.6.26 warnings display: one (latest) warning at a time,
+// replaced by the next; all warnings available expanded.
+// v0.6.26 Refresh button: drop cached status/health scans so the
+// tab re-reads conversion/setup state from disk + Vortex state.
+function refreshConversionStatus() {
+  conversionStatusCache = { at: 0, key: '', value: null };
+  invalidateHealthSnapshots();
+  return true;
+}
+function warningDisplay(warnings) {
+  const all = (warnings || []).filter(Boolean);
+  return { latest: all.length ? all[all.length - 1] : '',
+    all, count: all.length };
+}
 function makeConversionProgressComponent(api) {
   const h = React.createElement;
   const css = `
@@ -17727,7 +19556,13 @@ function makeConversionProgressComponent(api) {
             className: 'btn btn-default',
             title: HELP_TEXTS.viewSetup,
             onClick: () => showMainPage(api, F34_PAGE_ID),
-          }, 'View setup')));
+          }, 'View setup'),
+          h('button', {
+            className: 'btn btn-default',
+            title: HELP_TEXTS.refreshConversion,
+            onClick: () => { refreshConversionStatus();
+              this.setState({ now: Date.now() }); },
+          }, 'Refresh')));
         children.push(...statusSections());
         return h('div', { className: 'f34-progress f34-scroll',
           style: PAGE_SCROLL_STYLE },
@@ -17763,9 +19598,17 @@ function makeConversionProgressComponent(api) {
             q.label,
             h('span', { className: 'st' }, q.status)))));
       }
-      if (progress.warnings && progress.warnings.length) {
+      const warn = warningDisplay(progress.warnings);
+      if (warn.count) {
         children.push(h('div', { key: 'warn', className: 'f34-warnings' },
-          progress.warnings.join('\n')));
+          warn.latest));
+        if (warn.count > 1) {
+          children.push(h('details', { key: 'warn-all',
+            className: 'f34-warnings' },
+            h('summary', null,
+              `All warnings (${warn.count})`),
+            h('div', null, warn.all.join('\n'))));
+        }
       }
       if ((progress.status === 'error' || progress.status === 'waiting')
         && progress.error) {
@@ -17822,6 +19665,12 @@ function makeConversionProgressComponent(api) {
           onClick: () => showMainPage(api, F34_PAGE_ID),
         }, 'View setup'));
       }
+      actions.push(h('button', {
+        key: 'refresh', className: 'btn btn-default',
+        title: HELP_TEXTS.refreshConversion,
+        onClick: () => { refreshConversionStatus();
+          this.setState({ now: Date.now() }); },
+      }, 'Refresh'));
       actions.push(h('button', {
         key: 'back', className: 'btn btn-default',
         title: HELP_TEXTS.back,
@@ -17998,8 +19847,8 @@ function main(context) {
       // that page — testing: health check passed
       // with every prerequisite missing. So these registrations are
       // for results/log evidence only; the user-facing surface is
-      // the Fallout 34 tab Prerequisites section + notification ->
-      // required-mods dialog. Log count so the next log proves it.
+      // the Fallout 34 tab Check setup + notification -> native
+      // dependency install. Log count so the next log proves it.
       log('info', 'fallout34: registered health checks '
         + '(results only; Vortex page does not list custom checks)',
         { count: checks.length });
@@ -18327,7 +20176,15 @@ function main(context) {
       // own health checks run at load and must not queue behind our
       // scans. Snapshot caches dedupe with any health check first.
       setTimeout(() => {
+        // v0.6.30: single-owner FallUI.ini + manifest dedupe
+        // before any auto/manual deploy can dialogue.
+        ensureFallUiFileOverride(api);
+        try { reconcileExternalChanges(api, getSettings(api)); }
+        catch (err) { /* will-deploy reconcile remains */ }
         scheduleModOperationRefresh(api, 'startup', 'full');
+        // v0.6.29: leftover needToDeploy (extension update,
+        // rule refresh) applies itself; no Deploy click on open.
+        scheduleAutoDeployPendingDeployment(api, 'startup');
       }, 2000);
     }
     // Conversion intercepts deployment: Vortex awaits will-deploy
@@ -18338,29 +20195,33 @@ function main(context) {
     // dialog). See makeWillDeployHandler.
     migrateAutoConvertDefault(api);
     api.onAsync('will-deploy', makeWillDeployHandler(api));
-    // Vortex emits 'unfulfilled-rules' per mod and a handler returning
-    // true claims it, suppressing Vortex's generic "Some mod
-    // dependencies are not fulfilled" notification for that mod
-    // (mod-dependency-manager checkRulesFulfilled; collections use
-    // the same hook). Claim only our base mod: stamp tags first (a
-    // manually installed required mod may already satisfy a rule),
-    // then funnel into the one setup summary with an Install action.
+    // Vortex emits 'unfulfilled-rules' per mod and a handler
+    // returning true claims it, suppressing Vortex's generic
+    // "Some mod dependencies are not fulfilled" notification
+    // for that mod (mod-dependency-manager
+    // checkRulesFulfilled). v0.6.32  (live report 22:10 EST: "we dont
+    // need the top version of the notif, only the bottom").
+    // v0.6.35: claim regressed (result[0] only); never claim,
+    // native notification sole surface, recheck after cancel.
     if (typeof api.onAsync === 'function') {
-      api.onAsync('unfulfilled-rules', (profileId, modId, rules) => {
-        if (modId !== BASE_MOD_ID) return Promise.resolve(false);
-        stampRequiredModTags(api);
-        const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID]) || {};
-        const missing = missingRequiredMods(mods);
-        if (missing.length > 0) {
-          notifyMissingDependencies(api, dependencyEntries(api), false);
-        }
-        void profileId; void rules;
-        return Promise.resolve(true);
-      });
+      api.onAsync('unfulfilled-rules', (profileId, modId, rules) =>
+        Promise.resolve(handleUnfulfilledRules(
+          api, profileId, modId, rules)));
     }
+    // v0.6.36: remove only Vortex's second Install confirmation
+    // (memo dialog) for Fallout 34 base dependencies; native
+    // notification + Unresolved mod-list popup stay native.
+    installDependencyMemoWatcher(api);
     if (api.events && typeof api.events.on === 'function') {
       // Stamp tags as mods land so rules turn green without a restart.
       api.events.on('did-install-mod', (gameId, archiveId) => {
+        // v0.6.26: reconcile before any following deploy's
+        // external-change check (mid-conversion downloads too).
+        try { reconcileExternalChanges(api, getSettings(api)); }
+        catch (err) { /* will-deploy reconcile remains */ }
+        ensureFallUiConflictRule(api);
+        ensureFallUiFileOverride(api);
+        if (gameId === GAME_ID) syncOptionalDependencyRules(api);
         if (gameId === GAME_ID) markModListChangedForAutoConvert();
         invalidateHealthSnapshots();
         stampRequiredModTags(api);
@@ -18410,7 +20271,14 @@ function main(context) {
         catch (err) {
           log('warn', 'fallout34: prerequisite enablement reconcile failed', err);
         }
+        syncOptionalDependencyRules(api);
+        ensureFallUiFileOverride(api);
+        try { reconcileExternalChanges(api, getSettings(api)); }
+        catch (err) { /* will-deploy reconcile remains */ }
         scheduleModOperationRefresh(api, 'profile-did-change', 'full');
+        // v0.6.29: if Vortex's switch deployment left work
+        // pending, apply it; unchanged profile needs nothing.
+        scheduleAutoDeployPendingDeployment(api, 'profile-did-change');
         ensureCollectionRegistration(api, profile).catch((err) => log(
           'warn', 'fallout34 collection registration', err));
         // Cross-game arrival autosorts now the target is active
@@ -18473,7 +20341,10 @@ function main(context) {
         catch (err) {
           log('warn', 'fallout34: external-change reconcile failed', err);
         }
+        ensureFallUiConflictRule(api);
+        ensureFallUiFileOverride(api);
         scheduleModOperationRefresh(api, 'gamemode-activated', 'full');
+        scheduleAutoDeployPendingDeployment(api, 'gamemode-activated');
         ensureCollectionRegistration(api).catch((err) => log(
           'warn', 'fallout34 collection registration', err));
         // Late base mod: migrate away an empty one; if a converted
@@ -18483,6 +20354,7 @@ function main(context) {
           .then(() => {
             if (baseModExists(api)) {
               stampRequiredModTags(api);
+              syncOptionalDependencyRules(api);
               reconcilePrerequisiteEnablement(api);
             }
           })
@@ -18504,6 +20376,7 @@ function main(context) {
       // incoming profile's copies; legacy capture/restore is gone.
     });
     api.onAsync('did-deploy', (profileId) => {
+      lastAutoDeployKey = '';
       const profile = profileByIdFromState(api, profileId)
         || selectors.profileById(api.getState(), profileId);
       if (!profile || profile.gameId !== GAME_ID) {
@@ -18522,6 +20395,10 @@ function main(context) {
         basePending: baseConversionPending(api, getSettings(api)),
         explicit: explicitConversionDeployDepth > 0,
       }).fastPath) {
+        // v0.6.30: still dedupe duplicate manifest ownership so
+        // the next deploy's external check is single-owner.
+        try { reconcileExternalChanges(api, getSettings(api)); }
+        catch (err) { /* next deploy reconcile remains */ }
         return Promise.resolve();
       }
       // v0.4.10: deployment settled — refresh prerequisite state so
@@ -18586,7 +20463,12 @@ function main(context) {
     // state change, so fingerprint-keyed snapshots would keep
     // reading Present (v0.3.30 gate/prerequisites divergence).
     if (api.events && typeof api.events.on === 'function') {
-      api.events.on('will-purge', () => invalidateHealthSnapshots());
+      api.events.on('will-purge', () => {
+        invalidateHealthSnapshots();
+        // Purge also runs external-change check after will-purge.
+        try { reconcileExternalChanges(api, getSettings(api)); }
+        catch (err) { /* dialog remains fallback */ }
+      });
       api.events.on('did-purge', () => invalidateHealthSnapshots());
       // v0.6.22 optional-selection boundary. will-install-
       // dependencies fires after Vortex filtered the rules but
@@ -18604,9 +20486,21 @@ function main(context) {
         });
       api.events.on('did-install-dependencies', (gameId, modId) => {
         try { noteCollectionDependenciesDone(api, gameId, modId); }
-        catch (err) {
-          log('warn', 'fallout34: required-complete note failed', err);
-        }
+        catch (err) { /* handled below */ }
+        try {
+          if (gameId === GAME_ID && modId === BASE_MOD_ID
+            && !(typeof collectionSession === 'function'
+              && collectionSession(api))) {
+            setTimeout(() => {
+              try {
+                if (dependencyEntries(api)
+                  .some(nativeRuleCoveredDependency)) {
+                  triggerNativeUnfulfilledRecheck(api);
+                }
+              } catch (err) { /* Check setup lists them */ }
+            }, 1500);
+          }
+        } catch (err) { /* Check setup lists them */ }
       });
       api.events.on('did-install-collection', (gameId, modId) => {
         try { noteCollectionInstallClosed(api, gameId, modId); }
@@ -18649,6 +20543,8 @@ function main(context) {
       }
     }
     api.events.on('did-finish-download', (downloadId) => {
+      try { reconcileExternalChanges(api, getSettings(api)); }
+      catch (err) { /* will-deploy reconcile remains */ }
       try {
         handleDidFinishDownload(api, downloadId);
       } catch (err) {
@@ -18751,7 +20647,8 @@ module.exports = {
     cleanupPartialConversions, recoverConvertedRecords,
     purgeConversionWork,
     deploymentManifestDataCleanup, replaceDirWithCopy,
-    reconcileExternalChanges, deploymentManifestTargets,
+    reconcileExternalChanges, isMcmSettingsIniPath,
+    deploymentManifestTargets,
     SOURCE_FILES_DIR, PREREQUISITE_README, prerequisiteReadmeText,
     ensurePrerequisiteReadmes, listRelativeFiles,
     syncSourceFilesForMod, syncSourceFiles, cleanupConvertedStagingOriginals,
@@ -18760,7 +20657,8 @@ module.exports = {
     removeMaterializedPrerequisiteSources,
     prerequisiteEvidenceInModDir,
     recoverEmptyStaging, purgeConversionWork,
-    dependencyRules,
+    dependencyRules, legacyBrowseDependencyRules,
+    syncRequiredDependencyRules,
     legacyDependencyRules,
     legacyDependencyRulesV2,
     nexusModUrl,
@@ -18770,7 +20668,9 @@ module.exports = {
     missingRequiredMods,
     requiredModProfileStates, requiredSourceModProfileStates,
     stampRequiredModTags,
-    showRequiredModsDialog,
+    installRequiredMods, installMissingMasters,
+    browseForDependencyResult, rearmMissingNotifications,
+    requiredModsActionPlan,
     sendSetupSummary,
     pruneSpineIconCache,
     REQUIRED_SOURCE_MODS,
@@ -18787,7 +20687,10 @@ module.exports = {
     catalogRowAction,
     dependencyEntries,
     missingDependencyEntries,
-    notifyMissingDependencies,
+    notifyMissingDependencies, nativeRuleCoveredDependency,
+    triggerNativeUnfulfilledRecheck, handleUnfulfilledRules,
+    isFallout34DependencyMemoDialog, dependencyMemoMismatchReasons,
+    autoConfirmDependencyMemoDialogs, installDependencyMemoWatcher,
     installMissingDependencies,
     requiredModVersion,
     requiredModFileUrl,
@@ -18877,7 +20780,12 @@ module.exports = {
     applyLockedCorrection,
     enforceMasterOrderNames,
     correctLoadOrderEntries,
-    buildConversionStatusData,
+    buildConversionStatusData, warningDisplay, refreshConversionStatus,
+    OPTIONAL_COMPONENT_PREREQUISITES, optionalPrerequisiteEntries,
+    optionalPrerequisiteTag, optionalDependencyRules,
+    stampOptionalPrerequisiteTags, syncOptionalDependencyRules,
+    prerequisiteMarkerName, fallUiConflictRule,
+    ensureFallUiConflictRule, ensureFallUiFileOverride,
     buildConversionStatus,
     lootAutosortDecision,
     lootProfileDidChangeDecision,
@@ -18910,6 +20818,8 @@ module.exports = {
     conversionDeployDecision, profileEnableChanges,
     markModListChangedForAutoConvert, clearAutoConvertSuppression,
     migrateAutoConvertDefault, deployModsAndWait,
+    mergeRulePreservingVortexFields, autoDeployDecision,
+    maybeAutoDeployPendingDeployment, resetAutoDeployDedupeForTest,
     presentConversionWaiting,
     sessionReducer,
     idleProgress,
@@ -18925,7 +20835,8 @@ module.exports = {
     resetConversionLogBuffer,
     flushConversionLog,
     progressLineBuffer,
-    spawnAndWait, mergeEnvCaseInsensitive, killProcessTree,
+    spawnAndWait, hiddenConsoleCommand, mergeEnvCaseInsensitive,
+    killProcessTree,
     requestCancelConversion,
     makeConversionProgressComponent,
     makeStartHook,

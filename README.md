@@ -221,6 +221,8 @@ reconvert. Deploy afterwards.
   and New Vegas sources only.
 - Saves and game settings aren't separated per profile beyond what the
   dedicated copy provides.
+- Before removing Fallout 34 from Vortex, switch to a Fallout 4
+  profile first.
 
 Mod conversion limits are covered in the installer readme.
 
