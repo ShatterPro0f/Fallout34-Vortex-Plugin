@@ -8,9 +8,9 @@ It is a beta prototype: expect rough edges, and please report what breaks.
 
 Public version numbers increase once per GitHub release.
 
-## v0.7.0 — 2026-12-18
+## v0.4.0 — 2026-12-18
 
-The 0.7 series is the collection-creation release. It was built and
+v0.4.0 is the collection-creation release. It was built and
 live-tested through a full create, edit, export and import campaign on
 Vortex 2.12.0.
 
@@ -125,7 +125,7 @@ Vortex 2.12.0.
   live-verified.** In testing, importing a collection whose mods were
   already installed caused some external entries to download duplicates,
   some existing Nexus entries to read Ignored or Disabled, and one install
-  to hang. A matching fix is included in v0.7.0, but it has not yet passed
+  to hang. A matching fix is included in v0.4.0, but it has not yet passed
   the live retest; this is the first issue being addressed next. A fresh
   recipient without those mods already installed may not hit it.
 - **OG (1.10.163) is not yet live-tested end to end.** NG and AE are
@@ -146,7 +146,7 @@ Vortex 2.12.0.
 - **Custom Vector Maps in the Capital is untested.** The Mojave map fix is
   known; Capital behaviour still needs a live check.
 
-## v0.6.1 — 2026-12-16
+## v0.3.0 — 2026-12-16
 
 Built from the first full AE start-to-finish run and live-tested
 before release.
@@ -258,9 +258,9 @@ before release.
   install or a running conversion, and an unchanged, already
   deployed profile needs nothing.
 
-## v0.6.0 — 2026-12-16
+## v0.2.0 — 2026-12-16
 
-Everything since v0.3.0, the previous GitHub release. The headline work is a
+Everything since v0.1.0, the previous GitHub release. The headline work is a
 native Vortex collection for the prerequisites, a complete uninstall, and a
 long series of live-tested fixes to make the collection behave like any
 other Vortex collection.

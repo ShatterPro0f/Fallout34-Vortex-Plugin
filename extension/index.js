@@ -27,7 +27,7 @@ const { actions, fs, log, selectors, util } = require('vortex-api');
 const GAME_ID = 'fallout34';
 // Visible on the Fallout 34 tab + logged on activation so a stale
 // overtop install is provable from a screenshot/log.
-const EXTENSION_VERSION = '0.7.0';
+const EXTENSION_VERSION = '0.4.0';
 // Set only when a full uninstall verifies clean (an earlier build, live
 // leftovers): event handlers must not resurrect collection,
 // notifications or profile files afterwards. Cleared when a
@@ -1329,7 +1329,7 @@ function stampCollectionMemberIdentity(api, descIn, membersIn) {
     if (!actions || typeof actions.setModAttribute !== 'function') {
       return result;
     }
-    // v0.7.0: membersIn lets imported player collections reuse
+    // v0.4.0: membersIn lets imported player collections reuse
     // the exact-evidence stamping (their tags live in the
     // f34-user-collection-* namespace, so no cross-satisfaction).
     let members = membersIn || null;
@@ -2192,7 +2192,7 @@ async function ensureCollectionRegistration(api, profile) {
       ...(settings.optionsSelected || []),
       ...(settings.appliedOptionalComponents || []),
     ])]), settings, fo4Version);
-  // v0.7.0: imported player-collection state (load order,
+  // v0.4.0: imported player-collection state (load order,
   // optional components, ordering rules) lands as its mods arrive.
   try { syncUserCollectionRuleIdHints(api); }
   catch (err) {
@@ -2205,7 +2205,7 @@ async function ensureCollectionRegistration(api, profile) {
 
 
 // ---------------------------------------------------------------------------
-// Player collection creation / export / import (v0.7.0).
+// Player collection creation / export / import (v0.4.0).
 //
 // Native Vortex 2.10.1 collection creation cannot serve Fallout 34:
 // it captures every enabled mod (base mod + universal prerequisites
@@ -7441,7 +7441,7 @@ function catalogEvidencePluginNames(api) {
 // detection never re-applies anything. Unticking an installed
 // component is not offered: --options-only cannot remove one, so
 // installed rows render ticked + disabled with guidance
-// (v0.6.1: no ticked/installed descriptor beside the section
+// (v0.3.0: no ticked/installed descriptor beside the section
 // title or component names; installed components are part of
 // the base conversion and apply to every profile).
 function effectiveOptionalSelection(selected, installed) {
@@ -21480,7 +21480,7 @@ async function showResetDialog(api, level) {
 }
 
 // ---------------------------------------------------------------------------
-// Full uninstallation (v0.6.0; scope corrected an earlier build). Distinct
+// Full uninstallation (v0.2.0; scope corrected an earlier build). Distinct
 // from Reset conversion and Remove management above, which
 // deliberately keep mods/downloads: this removes every Fallout 34
 // trace except the installer folder and this extension itself
