@@ -80,6 +80,133 @@ Check setup, at the top of the Fallout 34 tab, prints every problem
 it finds with the fix to follow: missing paths, missing or
 wrong-version required mods, unconverted mods, missing requirements.
 
+### Player collections
+
+Collection creation is Vortex's native **Collections >
+Workshop** process, as close to native as possible: create
+from profile or empty, then edit mods, required/recommended,
+install phases, version policy, mod rules, file overrides and
+instructions in Workshop. The extension adds only what Vortex
+cannot handle natively for Fallout 34, each proven from Vortex
+2.10.1 source:
+
+- Workshop Create has no extension hook for a fourth option
+  (its three native options are untouched), so the Fallout 34
+  collection setup wizard opens from the closest native
+  surfaces, all inside the Collections tab (v0.7.5: no
+  collection entry points on the Fallout 34 tab):
+  **Create Fallout 34 collection (wizard)** on the Workshop
+  Create a collection card (`collection-actions` with no
+  instanceId; collection tiles pass an id and are excluded —
+  **Import collection file** uses the same condition, after
+  live testing showed it on the Prerequisites tile, and opens
+  a dedicated Import window: paste-path text line plus
+  **Browse...** (`api.selectFile`, .zip/.json filter) opening
+  Explorer; Vortex exposes no API to register a custom card
+  inside Added Collections, so the Create card is the closest
+  native placement)
+  and **Create with Fallout 34 wizard** on the Workshop
+  Fallout 34 edit tab (`registerAction` / `showDialog` /
+  `registerCollectionFeature` are the available APIs). The
+  wizard is dialog steps only — basics and exclusions, source
+  games and defaults, instructions — and the last
+  step creates or updates an editable Workshop collection directly
+  through the same registration machinery as an imported
+  collection. Defaults: exclude Fallout 34 and its Prerequisites (recipients install these first; actual Prerequisites membership, base-mod requirement rules, and their dependency closure — the "+1" mods),
+  mods needed only by optional Fallout 34 features (recipients get them automatically if they tick that feature), disabled mods and other
+  collections; include Fallout 3 / New Vegas / Fallout 4;
+  required by default; exact versions only; load order and
+  mod rules carried; assumed-prerequisites instructions;
+  grey missing-image tile/no custom art unless set in the Collection Art tab. Creator choices are stored in the collection
+  rules (requires/recommends, phase, update policy), on the
+  collection itself and in the exported manifest's
+  `fallout34.wizard` block, so the sanitize watcher, the
+  exporter and an import all respect them; fresh rules never
+  carry an ignored flag. Per-mod policy stays on the native
+  Workshop edit page, and Workshop edits win over the wizard
+  creation defaults at export. Running the wizard in update
+  mode deliberately reapplies its required/recommended and
+  exact/latest defaults across existing entries, preserving
+  phase, source, per-mod instructions, native-tab
+  instructions and custom art. The wizard final page offers
+  only Assumed prerequisites vs Custom instructions only and
+  points to the Collection Instructions tab for wording.
+  Collection art lives in its own Collection Art edit tab,
+  left of the Fallout 34 tab (registration order; the API has
+  no priority argument): any image, crop/resize to 464×580,
+  compressed on export, classic grey missing-image default
+  with centred drag-and-drop-or-browse button and reset;
+  after choosing an image, drag it inside the fixed frame to
+  position it, scroll/pinch to zoom at the cursor, or use the
+  secondary Zoom slider; Reset fit recentres at minimum zoom.
+- Non-Nexus mods travel as native external source entries
+  (`browse` / `direct` / `manual`, Vortex's `downloadHint`
+  mechanism), set by the creator in the Workshop edit page
+  Source column exactly as in normal Vortex; the wizard has
+  no source step and adds no warning. The exporter preserves
+  source/URL/instructions — including for an external entry
+  whose local mod is not installed on the exporting machine —
+  and import rebuilds the native download hint. A mod left
+  without a URL is excluded and named, never guessed.
+
+- Workshop create/add has no exclusion filter and includes
+  every enabled mod. A watcher strips base-mod, universal
+  prerequisite, optional-component prerequisite and
+  nested-collection dependency rules from editable Fallout 34
+  Workshop collections, with a plain notification naming what
+  was removed and why, and stamps assumed-prerequisites
+  instructions where absent (creator text/art never
+  overwritten; default art is grey, no custom art). Recipients are assumed
+  to have Fallout 34 + Prerequisites installed first; optional
+  prerequisites are left out and nothing is forced onto a
+  collection.
+- Workshop load-order game support has no fallout34 entry, so
+  the extension registers a collection feature
+  (`registerCollectionFeature`) that generates plugin load
+  order + Fallout 34 metadata into the manifest, parses/applies
+  it once on install, and carries pending state across Workshop
+  clone. Converted plugin names travel as-is; recipient
+  conversion recreates them.
+- Native export hard-fails on weak Nexus identity, so identity
+  recovery runs first (mod attributes/URLs, linked download
+  record in every id shape, uniquely associated download
+  record, staging/Source Files meta/FOMOD evidence, matching
+  download archive/.meta, unambiguous Nexus archive filename)
+  and recovered identity is stamped back onto the mod.
+  Conflicting authoritative evidence, ambiguous filenames and
+  mods with no evidence anywhere are excluded with a plain
+  notification, never guessed. Exact files pin exactly;
+  unknown file or Workshop latest policy exports latest.
+- Native sharing is Nexus upload only and there is no Nexus
+  fallout34 domain, so **Export collection file** (Workshop
+  Fallout 34 edit tab, or the editable collection's mod
+  action) opens Vortex's native folder picker
+  (`api.selectDir`, defaulting to Downloads; cancel exports
+  nothing) and writes a shareable zip (`collection.json` +
+  original art) there from the Workshop collection's
+  own rules — required/recommended, phase and version policy.
+  Success notification is concise ("Collection exported:
+  <name>", mod count) with a native **Open file location**
+  action (`shell.showItemInFolder`, Explorer fallback)
+  preserved, exclusions re-checked, load order and user
+  before/after/conflicts rules included. Vortex's Upload
+  button remains visible and will fail for Fallout 34; that
+  cannot be removed without upstream changes. **Import
+  collection file** (a Collections-tab action opening a
+  path dialog, also inline on the Workshop Fallout 34 edit
+  tab; Vortex has no local collection import) accepts the
+  zip or a bare
+  `collection.json`, validates it, and registers an editable
+  Workshop collection in its own `f34-user-collection-*` tag
+  namespace with a real archive/download record for native
+  Resume, disabled on first import. Already-installed copies
+  (pinned Nexus, latest Nexus, and external entries alike)
+  are matched and stamped, and their archives regain the
+  source game in the download record, so Resume enables the
+  existing mods instead of downloading duplicates. Load order and
+  ordering rules apply once from persistent pending state;
+  later manual changes are never fought.
+
 ### Base conversion
 
 Base conversion starts only when you press Convert now (or Play):
@@ -152,7 +279,10 @@ sync — switching profiles never leaks one game's plugins into the
 other. New profiles start with every mod disabled; the extension
 shows a "Prerequisites disabled" notification whose Enable action
 enables the already-installed prerequisites and base mod
-(prerequisites first) — no popup on startup or profile switch. It
+(prerequisites first), including transitive dependencies of
+required mods and ticked optional-component prerequisites;
+recommended mods remain the user's optional choice. No popup
+on startup or profile switch. It
 never force-enables the base mod while a required mod is disabled
 or missing, so Vortex's download flow cannot fire on startup for
 mods that are already installed.
@@ -167,14 +297,15 @@ deleted), so deployment proceeds without a dialog to answer — and
 without the risk of picking the option that restores originals over
 converted output.
 
-### Community Supported Mods
+### Prerequisites: Required and Recommended
 
-The Fallout 34 tab lists community-verified mods as a resource:
-Classic NV Skill System (NVSS, version 2.25 only, with its needs and
-the installer-built patch) plus Fallout 3 mods the community has
-mod-converted and verified in game. They install like any other mod
-from their game and convert automatically. Nothing in the list is
-required, and nothing blocks conversion or Play.
+The Fallout 34 tab lists Prerequisites labelled **Required**
+or **Recommended**. Required mods are needed for Fallout 34
+to work. Recommended mods are optional extras and install
+only if you choose them. Check setup's **Install
+required/recommended mods** button resumes the Prerequisites
+collection directly; Vortex installs
+Required mods first, then asks about Recommended mods.
 
 ### Reset and removal
 
@@ -225,3 +356,12 @@ attempt is written to the user's Downloads folder
 (`Fallout34-uninstall-YYYYMMDD-HHMMSS.log`), appended as each
 step completes so it survives a crash mid-uninstall; it records
 the plan, completed actions, failures and verification leftovers.
+
+
+## Game scoping
+
+Fallout 34 Support only acts while Fallout 34 is Vortex's active
+game. Its pages, actions, collection tools, health checks,
+notifications, download routing, deployment and conversion work
+are all gated on that, including after dialogs and timers. Other
+managed games are left completely alone.

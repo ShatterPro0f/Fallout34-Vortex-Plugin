@@ -19,6 +19,7 @@ const nodeFs = require('fs');
 const os = require('os');
 const childProcess = require('child_process');
 const https = require('https');
+const zlib = require('zlib');
 const React = require('react');
 const { connect } = require('react-redux');
 const { actions, fs, log, selectors, util } = require('vortex-api');
@@ -26,12 +27,21 @@ const { actions, fs, log, selectors, util } = require('vortex-api');
 const GAME_ID = 'fallout34';
 // Visible on the Fallout 34 tab + logged on activation so a stale
 // overtop install is provable from a screenshot/log (v0.3.19).
-const EXTENSION_VERSION = '0.6.37';
+const EXTENSION_VERSION = '0.7.36';
 // Set only when a full uninstall verifies clean (v0.6.10, live
 // leftovers): event handlers must not resurrect collection,
 // notifications or profile files afterwards. Cleared when a
 // Fallout 34 profile exists again (fresh setup).
 let uninstallCompleted = false;
+// collection-actions is shared by the Workshop Create card and
+// collection tiles. Vortex passes no instanceId on the Create
+// card and [collectionId/slug] on tiles (live v0.7.6: Import
+// appeared on the Prerequisites tile). Wizard/Import belong only
+// on the Create card while Fallout 34 is active.
+function collectionCreateCardActionCondition(instanceIds, activeGameId) {
+  return (!instanceIds || instanceIds.length === 0)
+    && activeGameId === GAME_ID;
+}
 function fallout34Managed(api) {
   try {
     const profiles = (((api.getState().persistent || {}).profiles)
@@ -243,7 +253,7 @@ const OPTIONAL_COMPONENTS = [
   { id: 'Plugin.casino_games', label: 'Gambling and Caravan', help: 'Brings back gambling and Caravan card games from New Vegas.', evidence: ['F34_CasinoGames.esl'] },
   { id: 'Plugin.karma_patch', label: 'Karma patch', help: 'Brings back the Karma system from Fallout 3 / New Vegas (good/evil reputation effects).', evidence: ['F34_KARMA.esp'] },
   { id: 'Plugin.legendaries', label: 'Legendaries', help: 'Adds legendary enemies and legendary item effects to the converted worlds.', evidence: ['F34_Legendaries.esp'] },
-  { id: 'Plugin.nvss_patch', label: 'NVSS patch', help: 'Support patch for New Vegas Skill System (NVSS). Only tick if you install NVSS itself; see Community Supported Mods.', evidence: ['F34_NVSS.esp'] },
+  { id: 'Plugin.nvss_patch', label: 'NVSS patch', help: 'Support patch for New Vegas Skill System (NVSS). Only tick if you install NVSS itself; install NVSS itself first.', evidence: ['F34_NVSS.esp'] },
   { id: 'Plugin.power_armor', label: 'Power armor', help: 'Classic-style power armour behaviour/frames for the converted worlds.', evidence: ['F34_ClassicPowerArmor_FO3.esp', 'F34_ClassicPowerArmor_FNV.esp'] },
   { id: 'Plugin.settlements', label: 'Settlements', help: 'Lets you build settlements in the Capital Wasteland and Mojave, not just the Commonwealth.', evidence: ['F34_Settlements.esp'] },
   { id: 'Plugin.workbenches', label: 'Workbenches', help: 'Adds weapon/armour workbench crafting support in the converted worlds.', evidence: ['F34_Workbenches.esp', 'F34_Workbenches_NV.esp'] },
@@ -616,7 +626,7 @@ function listRelativeFiles(dir, fsx) {
 
 
 // Prerequisites tab sections (design ruling): Required /
-// Optional but Recommended / Community Supported Mods. The two
+// Optional but Recommended mods. The two
 // non-required catalogs share one entry shape so lists can grow
 // by adding data rows only:
 // { key, name, domain, modId?, url?, note?, pinnedVersion?,
@@ -690,12 +700,13 @@ const LEGACY_TESTING_COLLECTION_MOD_IDS = [
   'Fallout 34 Collection NG',
   'Fallout 34 Collection AE',
 ];
-function collectionDescriptor(fo4Version) {
+function collectionDescriptor(fo4Version, optionalSelected) {
   return {
     modId: COLLECTION_MOD_ID,
     name: COLLECTION_NAME,
     version: fo4Version,
     runtimeKey: classifyRuntime(fo4Version).key,
+    optionalSelected: [...new Set(optionalSelected || [])],
   };
 }
 // Back-compat wrapper: settings argument is ignored now that the
@@ -705,9 +716,13 @@ function collectionDescriptors(settings, fo4Version) {
   return [collectionDescriptor(fo4Version)];
 }
 function collectionModEntry(name, domainName, modId, fileId, optional,
-  phase, exactVersion, author) {
+  phase, exactVersion, author, updatePolicy, logicalFileName) {
   const entry = {
     name,
+    // v0.7.18: player collections carry the creator's local mod
+    // id as logicalFileName (native manifest field). Prerequisites
+    // calls pass nothing, so its manifest is unchanged.
+    ...(logicalFileName ? { logicalFileName } : {}),
     // Exact pinned-file version where verified, '' where not: a
     // placeholder version would read as the required version.
     // Vortex transformCollection: updatePolicy 'exact' turns this
@@ -732,7 +747,7 @@ function collectionModEntry(name, domainName, modId, fileId, optional,
       // fileId omitted when unpinned: Vortex schema types it as an
       // optional number; 0 is not a real Nexus file.
       ...(fileId ? { fileId } : {}),
-      updatePolicy: fileId ? 'exact' : 'latest',
+      updatePolicy: updatePolicy || (fileId ? 'exact' : 'latest'),
     },
   };
   return entry;
@@ -744,7 +759,7 @@ function collectionModEntry(name, domainName, modId, fileId, optional,
 // so clearing it removes the Required/Optional instruction tables
 // and their Open instructions buttons entirely. One simple
 // installInstructions text remains.
-function buildCollectionManifest(fo4Version) {
+function buildCollectionManifest(fo4Version, optionalSelected) {
   const runtime = classifyRuntime(fo4Version);
   const mods = [];
   REQUIRED_FO4_MODS.forEach((m) => {
@@ -764,7 +779,37 @@ function buildCollectionManifest(fo4Version) {
       m.name, m.game, m.modId, m.fileId || 0, false, 0,
       m.exactVersion || '', m.author));
   });
+  // v0.7.34: pinned dependencies of required mods and pinned
+  // prerequisites of ticked optional components are Required
+  // collection entries, so native Resume installs them too.
+  // Unpinned closure entries stay on the base-mod rule / Check
+  // setup paths: a collection entry with no verified file would
+  // download an unverified (possibly wrong-version) file.
+  const pinnedClosure = [];
+  if (typeof PREREQUISITE_DEPENDENCY_MODS !== 'undefined') {
+    PREREQUISITE_DEPENDENCY_MODS.forEach((m) => {
+      if (m.modId && m.fileId) pinnedClosure.push(m);
+    });
+  }
+  const selectedComponents = new Set(optionalSelected || []);
+  Object.entries(OPTIONAL_COMPONENT_PREREQUISITES)
+    .filter(([compId]) => selectedComponents.has(compId))
+    .flatMap(([, reqs]) => reqs)
+    .forEach((req) => {
+      if (req.modId && req.fileId) pinnedClosure.push(req);
+    });
+  const carried = new Set(mods.map(
+    (m) => `${m.domainName}:${m.source.modId}`));
+  pinnedClosure.forEach((m) => {
+    const identity = `${m.domain}:${m.modId}`;
+    if (carried.has(identity)) return;
+    carried.add(identity);
+    mods.push(collectionModEntry(
+      m.name, m.domain, m.modId, m.fileId, false, 0,
+      m.exactVersion || '', m.author));
+  });
   OPTIONAL_BUT_RECOMMENDED_MODS.forEach((m) => {
+    if (m.modId && carried.has(`${m.domain}:${m.modId}`)) return;
     if (!m.modId) return;
     const fileId = (m.fileIdByRuntime
       && m.fileIdByRuntime[runtime.key]) || m.fileId || 0;
@@ -846,8 +891,9 @@ function buildCollectionManifest(fo4Version) {
     pluginRules: { plugins: [], groups: [] },
   };
 }
-function collectionManifestJson(fo4Version) {
-  return `${JSON.stringify(buildCollectionManifest(fo4Version), null, 2)}\n`;
+function collectionManifestJson(fo4Version, optionalSelected) {
+  return `${JSON.stringify(
+    buildCollectionManifest(fo4Version, optionalSelected), null, 2)}\n`;
 }
 
 // Dependency rules for the collection mod: Vortex Collections detail
@@ -873,7 +919,8 @@ function collectionManifestJson(fo4Version) {
 // invent an ID: entries without a verified uploaderId/picture
 // simply omit the field. Known gaps: Xiphos (fallout3/566)
 // uploaderId not found; SSR Fixes (110081), Upscaling (99130) and
-// Street Lights (fallout3/8069) main picture not verified.
+// Street Lights (fallout3/8069) and PPPL (3938) main picture
+// not verified.
 const COLLECTION_MOD_DETAILS = {
   'fallout4:42147': { uploader: 'ianpatt', uploaderId: 2166624, pictureUrl: 'https://images.nexusmods.com/mod-headers/1151/42147.jpg', shortDescription: 'Expands Fallout 4 scripting capabilities without modifying executable files on disk.' },
   'fallout4:47327': { uploader: 'Fudgyduff', uploaderId: 5687342, pictureUrl: 'https://staticdelivery.nexusmods.com/mods/1151/images/thumbnails/47327/47327-1599728447-276378518.png', shortDescription: 'Version-independent IDs for dynamically relocating offsets at runtime; resource for CommonLibF4 plugins.' },
@@ -899,13 +946,15 @@ const COLLECTION_MOD_DETAILS = {
   'fallout4:99130': { uploader: 'doodlum', uploaderId: 28038035, displayVersion: '1.1.1', shortDescription: 'F4SE plugin implementing DLSS and FSR upscaling for all game versions, with DLAA for ENB.' },
   'fallout4:15466': { uploader: 'Mangaclub', uploaderId: 1632043, displayVersion: '2.23', pictureUrl: 'https://images.nexusmods.com/mod-headers/1151/15466.jpg', shortDescription: 'Lore-friendly weather and climate overhaul with 75+ weathers and 110+ cloud textures.' },
   'fallout4:15908': { uploader: 'Wenderer', uploaderId: 10324035, displayVersion: '1.11', pictureUrl: 'https://staticdelivery.nexusmods.com/mods/1151/images/thumbnails/15908-0-1467472479.jpg', shortDescription: 'Merge patches letting True Storms and Vivid Weathers work together.' },
+  'fallout4:3938': { uploader: 'TheLich', uploaderId: 943197, shortDescription: 'F4SE plugin that lets you set how many perk points you get on level up.' },
   'fallout3:566': { uploader: 'Xiphos', displayVersion: '3.0', pictureUrl: 'https://staticdelivery.nexusmods.com/mods/120/images/566-3-1227392997.jpg', shortDescription: 'Modular map pack with colour or monochrome Pip-Boy map replacements.' },
 };
 function collectionModDetails(domainName, modId) {
   return COLLECTION_MOD_DETAILS[`${domainName}:${modId}`] || {};
 }
 function collectionRules(desc) {
-  const manifest = buildCollectionManifest(desc.version);
+  const manifest = buildCollectionManifest(
+    desc.version, desc.optionalSelected);
   const runtimeKey = desc.runtimeKey
     || classifyRuntime(desc.version).key;
   return manifest.mods.map((m) => {
@@ -1059,7 +1108,8 @@ function collectionRules(desc) {
 // copy (exact evidence, enabled somewhere, earliest install,
 // non-variant-looking id) is stamped.
 function collectionMembers(desc) {
-  const manifest = buildCollectionManifest(desc.version);
+  const manifest = buildCollectionManifest(
+    desc.version, desc.optionalSelected);
   const rules = collectionRules(desc);
   return manifest.mods.map((m, i) => ({
     name: m.name,
@@ -1165,8 +1215,56 @@ function normalizeIdentityName(value) {
   return String(value || '').toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ').trim();
 }
+function sourceGameIdForDomain(domain) {
+  return domain === 'newvegas' ? 'falloutnv' : domain;
+}
+function downloadUrlEvidence(download) {
+  const info = (download && download.modInfo) || {};
+  return [download && download.urls, download && download.url,
+    info.url, info.sourceURL, info.sourceUrl, info.downloadUrl,
+    info.homepage]
+    .flatMap((v) => (Array.isArray(v) ? v : [v]))
+    .filter(Boolean).map(String);
+}
+// v0.7.36: external (direct/browse/manual) members have no Nexus
+// ids to match on. Evidence, strongest first: the creator's local
+// id/logical file name is this mod's id or logicalFileName, the
+// archive stem matches, the download URL is the manifest URL, or
+// name+version agree. Domain/origin evidence must not contradict.
+function externalMemberMatch(member, mod, download) {
+  const attrs = mod.attributes || {};
+  const domains = identityDomainEvidence(mod, download);
+  if (domains.length && !domains.includes(member.domain)) return null;
+  const labels = [member.logicalFileName, member.name]
+    .filter(Boolean).map(String);
+  if (labels.includes(mod.id)
+    || labels.includes(attrs.logicalFileName || '')) {
+    return 'exact-external-id';
+  }
+  if (member.url && downloadUrlEvidence(download)
+    .includes(member.url)) return 'exact-external-url';
+  const stem = archiveStem(
+    (download && download.localPath) || '');
+  if (stem && labels.includes(stem)) return 'exact-external-id';
+  const memberName = normalizeIdentityName(member.name);
+  const names = [attrs.logicalFileName, attrs.fileName, attrs.name,
+    attrs.modName, mod.installationPath, mod.id]
+    .map(normalizeIdentityName).filter(Boolean);
+  if (!memberName || !names.includes(memberName)) return null;
+  if (member.version) {
+    const info = (download && download.modInfo) || {};
+    const versions = [attrs.version, attrs.modVersion, info.version]
+      .filter(Boolean).map(String);
+    if (!versions.includes(String(member.version))) return null;
+  }
+  return domains.includes(member.domain)
+    ? 'external-name' : null;
+}
 function collectionMemberMatch(member, mod, download) {
   if (!member || !mod) return null;
+  if (member.external) {
+    return externalMemberMatch(member, mod, download);
+  }
   const attrs = mod.attributes || {};
   const dlIds = downloadNexusIds(download);
   const domains = identityDomainEvidence(mod, download);
@@ -1176,6 +1274,10 @@ function collectionMemberMatch(member, mod, download) {
   if (!modIds.length || modIds.some((id) => id !== member.modId)) {
     return null;
   }
+  // Latest-policy member (no pinned file): any installed file
+  // from the same mod page satisfies it, exactly like Vortex's
+  // fuzzy repo match. Stamp the tag, never invent a fileId.
+  if (!member.fileId) return 'exact-mod';
   const fileIds = [Number(attrs.fileId) || 0, dlIds.fileId]
     .filter(Boolean);
   if (fileIds.includes(member.fileId)) return 'exact-file';
@@ -1202,22 +1304,42 @@ function collectionMemberMatch(member, mod, download) {
 function collectionDownloadMatch(member, download) {
   if (!member || !download) return false;
   if (download.state && download.state !== 'finished') return false;
-  const dlIds = downloadNexusIds(download);
-  if (dlIds.modId !== member.modId
-    || dlIds.fileId !== member.fileId) return false;
   const domains = identityDomainEvidence(null, download);
-  return !domains.length || domains.includes(member.domain);
+  if (domains.length && !domains.includes(member.domain)) {
+    return false;
+  }
+  if (member.external) {
+    if (member.url && downloadUrlEvidence(download)
+      .includes(member.url)) return true;
+    const labels = [member.logicalFileName, member.name]
+      .filter(Boolean).map(String);
+    const stem = archiveStem(download.localPath || '');
+    return !!stem && labels.includes(stem);
+  }
+  const dlIds = downloadNexusIds(download);
+  if (dlIds.modId !== member.modId) return false;
+  // Latest-policy member: any file from the mod page.
+  if (!member.fileId) return true;
+  return dlIds.fileId === member.fileId;
 }
-function stampCollectionMemberIdentity(api, descIn) {
+function stampCollectionMemberIdentity(api, descIn, membersIn) {
+  if (!isFallout34Active(api)) return { mods: [], downloads: [] };
   const result = { mods: [], downloads: [] };
   try {
     if (!actions || typeof actions.setModAttribute !== 'function') {
       return result;
     }
-    const desc = descIn || collectionDescriptor(
-      getFo4Version(getSettings(api).dedicatedFo4Path));
-    if (!desc.runtimeKey || desc.runtimeKey === 'unknown') {
-      return result;
+    // v0.7.0: membersIn lets imported player collections reuse
+    // the exact-evidence stamping (their tags live in the
+    // f34-user-collection-* namespace, so no cross-satisfaction).
+    let members = membersIn || null;
+    if (!members) {
+      const desc = descIn || collectionDescriptor(
+        getFo4Version(getSettings(api).dedicatedFo4Path));
+      if (!desc.runtimeKey || desc.runtimeKey === 'unknown') {
+        return result;
+      }
+      members = collectionMembers(desc);
     }
     const state = api.getState();
     const mods = (((state.persistent || {}).mods || {})[GAME_ID]) || {};
@@ -1232,7 +1354,7 @@ function stampCollectionMemberIdentity(api, descIn) {
       });
     });
     const variantLooking = (id) => /\(\)|\(default\)/i.test(String(id));
-    collectionMembers(desc).forEach((member) => {
+    members.forEach((member) => {
       const candidates = Object.values(mods)
         .filter((mod) => mod && mod.id !== BASE_MOD_ID
           && mod.id !== COLLECTION_MOD_ID && mod.type !== 'collection')
@@ -1243,7 +1365,10 @@ function stampCollectionMemberIdentity(api, descIn) {
         }))
         .filter((c) => c.kind)
         .sort((a, b) => {
-          const rank = (c) => (c.kind === 'exact-file' ? 0 : 1);
+          const rank = (c) => (c.kind === 'exact-file'
+            || c.kind === 'exact-external-id' ? 0
+            : c.kind === 'exact-mod'
+              || c.kind === 'exact-external-url' ? 1 : 2);
           if (rank(a) !== rank(b)) return rank(a) - rank(b);
           const en = (c) => (enabledSomewhere.has(c.mod.id) ? 0 : 1);
           if (en(a) !== en(b)) return en(a) - en(b);
@@ -1258,7 +1383,13 @@ function stampCollectionMemberIdentity(api, descIn) {
       if (chosen) {
         const mod = chosen.mod;
         const attrs = mod.attributes || {};
-        const want = {
+        const want = member.external ? {
+          // Fill only: a creator logical name helps Vortex's
+          // logicalFileName check; never overwrite a local one.
+          ...(attrs.logicalFileName ? {}
+            : { logicalFileName: member.logicalFileName
+              || member.name }),
+        } : {
           source: 'nexus',
           domainName: member.domain,
           downloadGame: member.domain,
@@ -1288,32 +1419,60 @@ function stampCollectionMemberIdentity(api, descIn) {
         }
         if (changed) result.mods.push(mod.id);
       }
-      // Tag the archive itself too: Vortex resolves a rule's
-      // download by tag regardless of the download's game list,
-      // so an already-downloaded pinned file is installed from
-      // disk instead of downloaded again (routed downloads sit
-      // under fallout34, the rule reference points at the source
-      // game, so the plain download lookup misses them).
+      // Tag the archive itself too, and repair its game list.
+      // v0.7.36 root cause (live import 2026-12-18): Vortex
+      // findDownloadByRef first requires download.game to
+      // include reference.gameId (the SOURCE game), and only
+      // then tests the tag. Routed downloads were moved under
+      // fallout34 alone, so every already-downloaded member
+      // read "no download found" and Resume downloaded it
+      // again -- duplicates for direct entries, a replace
+      // collision for Christmas, Ignored for the Nexus three.
+      // Tag + [fallout34, sourceGame] (fallout34 first: the
+      // archive file lives in its download folder) makes the
+      // existing archive resolve, so Resume enables the
+      // installed mod instead of downloading anything.
+      const chosenArchiveId = chosen && chosen.mod.archiveId;
       Object.entries(downloads).forEach(([dlId, download]) => {
-        if (!collectionDownloadMatch(member, download)) return;
+        const matched = collectionDownloadMatch(member, download)
+          || dlId === chosenArchiveId;
+        if (!matched) return;
+        if (download.state && download.state !== 'finished') return;
         const info = download.modInfo || {};
         const tags = [...new Set([].concat(info.referenceTag || [],
           info.referenceTags || []).filter(Boolean))];
-        if (tags.includes(member.tag)) return;
-        const dispatchInfo = (key, value) => {
-          if (typeof actions.setDownloadModInfo === 'function') {
-            api.store.dispatch(actions.setDownloadModInfo(
-              dlId, key, value));
-          } else {
-            api.store.dispatch({ type: 'SET_DOWNLOAD_MODINFO',
-              payload: { id: dlId, key, value } });
+        let changed = false;
+        if (!tags.includes(member.tag)) {
+          const dispatchInfo = (key, value) => {
+            if (typeof actions.setDownloadModInfo === 'function') {
+              api.store.dispatch(actions.setDownloadModInfo(
+                dlId, key, value));
+            } else {
+              api.store.dispatch({ type: 'SET_DOWNLOAD_MODINFO',
+                payload: { id: dlId, key, value } });
+            }
+          };
+          dispatchInfo('referenceTags', [...tags, member.tag]);
+          if (!info.referenceTag) {
+            dispatchInfo('referenceTag', member.tag);
           }
-        };
-        dispatchInfo('referenceTags', [...tags, member.tag]);
-        if (!info.referenceTag) {
-          dispatchInfo('referenceTag', member.tag);
+          changed = true;
         }
-        result.downloads.push(dlId);
+        const games = downloadGamesOf(download);
+        const sourceGame = sourceGameIdForDomain(member.domain);
+        if (games.includes(GAME_ID)
+          && !games.includes(sourceGame)) {
+          api.store.dispatch({
+            type: 'SET_COMPATIBLE_GAMES',
+            payload: { id: dlId,
+              games: [GAME_ID, sourceGame,
+                ...games.filter((g) => g !== GAME_ID)] },
+          });
+          changed = true;
+        }
+        if (changed && !result.downloads.includes(dlId)) {
+          result.downloads.push(dlId);
+        }
       });
     });
     if (result.mods.length || result.downloads.length) {
@@ -1336,7 +1495,8 @@ function stampCollectionMemberIdentity(api, descIn) {
 // vanished from the Collections tab live. Never set it; clear any
 // stale value left by v0.4.4 during refresh below.
 function collectionAttributes(desc, dir) {
-  const manifest = buildCollectionManifest(desc.version);
+  const manifest = buildCollectionManifest(
+    desc.version, desc.optionalSelected);
   return {
     name: desc.name,
     author: 'ShatterPro0f',
@@ -1487,7 +1647,8 @@ function buildStoredZip(entries) {
 function collectionArchiveBytes(desc) {
   const entries = [{
     name: 'collection.json',
-    data: Buffer.from(collectionManifestJson(desc.version), 'utf8'),
+    data: Buffer.from(collectionManifestJson(
+      desc.version, desc.optionalSelected), 'utf8'),
   }];
   try {
     const img = path.join(__dirname, 'gameart.png');
@@ -1641,7 +1802,8 @@ async function ensureOneCollection(api, profile, desc, settings, fo4Version) {
   if (!staging) return { registered: false, reason: 'no-staging' };
   const dir = path.join(staging, desc.modId);
   const manifestPath = path.join(dir, 'collection.json');
-  const json = collectionManifestJson(desc.version);
+  const json = collectionManifestJson(
+    desc.version, desc.optionalSelected);
   let wrote = false;
   try {
     nodeFs.mkdirSync(dir, { recursive: true });
@@ -1869,7 +2031,8 @@ async function ensureOneCollection(api, profile, desc, settings, fo4Version) {
         if (cur) {
           wanted = mergeRulePreservingVortexFields(cur, r);
           delete wanted.extra.groupLabel;
-          if (cur.ignored === true) wanted.ignored = true;
+          if (wanted.type === 'requires') delete wanted.ignored;
+          else if (cur.ignored === true) wanted.ignored = true;
           else if (cur.ignored === false
             && wanted.type === 'recommends'
             && resetStaleSelection) wanted.ignored = true;
@@ -2009,6 +2172,7 @@ function removeLegacyTestingCollections(api) {
 }
 
 async function ensureCollectionRegistration(api, profile) {
+  if (!isFallout34Active(api)) return { registered: false, reason: 'inactive' };
   // Managed status derives from profiles: with no Fallout 34
   // profile the game is unmanaged (e.g. just uninstalled), and
   // registering would resurrect the collection mod + staging
@@ -2023,8 +2187,5149 @@ async function ensureCollectionRegistration(api, profile) {
   removeLegacyTestingCollections(api);
   const settings = getSettings(api);
   const fo4Version = getFo4Version(settings.dedicatedFo4Path);
-  return ensureOneCollection(
-    api, profile, collectionDescriptor(fo4Version), settings, fo4Version);
+  const result = await ensureOneCollection(
+    api, profile, collectionDescriptor(fo4Version, [...new Set([
+      ...(settings.optionsSelected || []),
+      ...(settings.appliedOptionalComponents || []),
+    ])]), settings, fo4Version);
+  // v0.7.0: imported player-collection state (load order,
+  // optional components, ordering rules) lands as its mods arrive.
+  try { syncUserCollectionRuleIdHints(api); }
+  catch (err) {
+    log('warn', 'fallout34: user collection idHint repair failed', err);
+  }
+  try { applyPendingUserCollectionState(api); }
+  catch (err) { /* logged inside; registration must not break */ }
+  return result;
+}
+
+
+// ---------------------------------------------------------------------------
+// Player collection creation / export / import (v0.7.0).
+//
+// Native Vortex 2.10.1 collection creation cannot serve Fallout 34:
+// it captures every enabled mod (base mod + universal prerequisites
+// included), offers no local export, uploads only to Nexus under a
+// game domain that does not exist for fallout34, and captures no
+// plugin/load-order state for this game. This slice is the Fallout
+// 34 equivalent, built on the same locally-registered collection
+// machinery as the Prerequisites collection above:
+//
+// - Capture: enabled mods from the active profile, carrying the
+//   ORIGINAL Nexus files only (FO3/FNV originals convert on the
+//   recipient's machine; converted output and base files are never
+//   packaged). The base mod, collection mods, disabled mods and
+//   every universal prerequisite (the 11 required FO4 mods + the
+//   FO3/NV source prerequisites) are excluded: a recipient is
+//   assumed to have Fallout 34 + the Prerequisites collection
+//   installed first, exactly like Fallout 4 itself.
+// - Optional-component prerequisites are left out entirely and
+//   no optional components are recorded or ticked for the
+//   recipient: no mod is forced onto someone's collection
+//   (ruling 2026-12-16).
+// - Native-first (ruling 2026-12-17): collection creation
+//   lives in Vortex's native Collections > Workshop (create from
+//   profile / empty, edit mods, required/recommended, phases,
+//   version policy, mod rules, file overrides, instructions).
+//   This extension only adds what Vortex cannot do natively for
+//   Fallout 34: (1) strip base/prerequisite/optional-prerequisite/
+//   nested-collection rules Workshop's unfiltered create/add
+//   includes, with a plain notification; (2) registerCollection
+//   Feature load-order capture/apply, because Workshop game
+//   support has no fallout34 entry; (3) identity recovery +
+//   pre-stamping, because native export hard-fails on weak
+//   identity; (4) local Export collection file / Import, because
+//   native sharing is Nexus-upload-only and there is no Nexus
+//   fallout34 domain. No custom capture preview/toggles remain.
+//
+// Collection setup wizard (v0.7.4): Vortex's Workshop Create
+// dialog has no extension hook for a fourth option (the
+// collections extension is absent from the sparse source clone;
+// the recorded v2.10.1 source-check in DESIGN.md lists create
+// from profile/empty/quick only, and the present extension APIs
+// are registerAction / showDialog / registerCollectionFeature).
+// The wizard therefore opens from the closest native surfaces:
+// a Collections action on the Workshop Create card, and the
+// Workshop Fallout 34 edit tab button (v0.7.5: no collection
+// entry points on the Fallout 34 tab — Collections features
+// live in the Collections tab only). The three native Workshop create options are
+// untouched. The wizard only pre-configures a new editable
+// Workshop collection (exclusions, source games, required/
+// recommended and version defaults, load-order/mod-rule carry,
+// instructions template, art); per-mod editing, including native
+// Browse/Direct/Manual source setup, stays on the native Workshop
+// edit page. There is deliberately no extra confirmation step:
+// the last wizard step creates the collection.
+// ---------------------------------------------------------------------------
+const USER_COLLECTION_TAG_PREFIX = 'f34-user-collection-';
+const USER_COLLECTION_DOMAINS = ['fallout3', 'newvegas', 'fallout4'];
+function userCollectionSlug(name) {
+  const slug = String(name || '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return slug || 'collection';
+}
+function userCollectionTag(collectionName, domainName, modId, fileId) {
+  return `${USER_COLLECTION_TAG_PREFIX}`
+    + `${userCollectionSlug(collectionName)}-${domainName}-${modId}`
+    + `-${fileId || 'latest'}`;
+}
+function originForDomain(domainName) {
+  return domainName === 'fallout3' ? 'fo3'
+    : domainName === 'newvegas' ? 'fnv'
+      : domainName === 'fallout4' ? 'fo4' : '';
+}
+function originShortForDomain(domainName) {
+  return domainName === 'fallout3' ? 'FO3'
+    : domainName === 'newvegas' ? 'NV' : 'FO4';
+}
+// v0.7.20: an exact creator policy must never be encoded as
+// Vortex's '*' (Latest). A real version string is carried where
+// capture/download metadata proves one; where none is known the
+// versionMatch is omitted (native Exact display/matching), never
+// a wildcard and never an invented version.
+function exactVersionString(value) {
+  const version = String(value || '').trim();
+  return version && version !== '*' && version.toLowerCase() !== 'latest'
+    ? version : '';
+}
+function versionMatchForPolicy(policy, version) {
+  if (policy === 'latest') return '*';
+  const exact = exactVersionString(version);
+  if (policy === 'prefer') return exact ? `>=${exact}+prefer` : '';
+  if (policy === 'exact') return exact;
+  return '';
+}
+// --- Collection setup wizard settings (v0.7.4) ---
+// Creator choices from the wizard. Defaults are the settled
+// rulings: base mod + Prerequisites and optional-component
+// prerequisites excluded, disabled mods and other collections
+// excluded, all three source games included, required by
+// default, exact versions only, load order and mod rules
+// carried, assumed-prerequisites instructions, original art.
+// Turning an exclusion off is the creator's explicit choice and
+// is stored on the collection, so the sanitize watcher and the
+// exporter respect it instead of silently undoing it.
+const COLLECTION_WIZARD_DEFAULTS = {
+  excludeBaseAndPrerequisites: true,
+  excludeOptionalPrerequisites: true,
+  excludeDisabled: true,
+  excludeOtherCollections: true,
+  includeFallout3: true,
+  includeNewVegas: true,
+  includeFallout4: true,
+  recommendedDefault: false,
+  exactVersionsOnly: true,
+  carryLoadOrder: true,
+  carryModRules: true,
+  instructionsTemplate: 'assumed-prerequisites',
+  art: 'none',
+};
+function normalizeCollectionWizardSettings(input) {
+  const o = (input && typeof input === 'object') ? input : {};
+  const bool = (key) => (o[key] === undefined
+    ? COLLECTION_WIZARD_DEFAULTS[key] : !!o[key]);
+  const template = ['assumed-prerequisites', 'custom']
+    .includes(o.instructionsTemplate)
+    ? o.instructionsTemplate
+    : COLLECTION_WIZARD_DEFAULTS.instructionsTemplate;
+  return {
+    excludeBaseAndPrerequisites: bool('excludeBaseAndPrerequisites'),
+    excludeOptionalPrerequisites: bool('excludeOptionalPrerequisites'),
+    excludeDisabled: bool('excludeDisabled'),
+    excludeOtherCollections: bool('excludeOtherCollections'),
+    includeFallout3: bool('includeFallout3'),
+    includeNewVegas: bool('includeNewVegas'),
+    includeFallout4: bool('includeFallout4'),
+    recommendedDefault: bool('recommendedDefault'),
+    exactVersionsOnly: bool('exactVersionsOnly'),
+    carryLoadOrder: bool('carryLoadOrder'),
+    carryModRules: bool('carryModRules'),
+    instructionsTemplate: template,
+    art: o.art === 'custom' ? 'custom' : 'none',
+    ...(typeof o.customInstructions === 'string'
+      && o.customInstructions.trim()
+      ? { customInstructions: o.customInstructions.trim() } : {}),
+  };
+}
+function wizardIncludesDomain(settings, domainName) {
+  if (domainName === 'fallout3') return settings.includeFallout3;
+  if (domainName === 'newvegas') return settings.includeNewVegas;
+  return settings.includeFallout4;
+}
+// External (non-Nexus) download entry supplied by the creator.
+// Native Vortex dependency rules carry these as a downloadHint
+// with mode browse/direct/manual (mod_management IDownloadHint,
+// source-checked in the sparse clone); collection sources use
+// the same three type names. Only http(s) URLs are accepted.
+function normalizeExternalCollectionEntry(input) {
+  const o = (input && typeof input === 'object') ? input : {};
+  const url = String(o.url || '').trim();
+  if (!/^https?:\/\/[^\s]+$/i.test(url)) return null;
+  const mode = ['browse', 'direct', 'manual'].includes(o.mode)
+    ? o.mode : (['browse', 'direct', 'manual'].includes(o.type)
+      ? o.type : 'browse');
+  return {
+    mode,
+    url,
+    instructions: String(o.instructions || '').trim(),
+  };
+}
+function suggestedExternalUrl(desc) {
+  const attrs = ((desc && desc.mod && desc.mod.attributes) || {});
+  const candidates = [attrs.homepage, attrs.url, attrs.sourceUrl,
+    attrs.website];
+  for (const candidate of candidates) {
+    const entry = normalizeExternalCollectionEntry(
+      { url: candidate });
+    if (entry && !/nexusmods\.com/i.test(entry.url)) {
+      return entry.url;
+    }
+  }
+  return '';
+}
+function externalEntryTag(collectionName, domainName, name, url) {
+  let hash = 0;
+  const text = `${name || ''}|${url || ''}`;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = ((hash * 31) + text.charCodeAt(i)) >>> 0;
+  }
+  return `${USER_COLLECTION_TAG_PREFIX}`
+    + `${userCollectionSlug(collectionName)}-external-${domainName}-`
+    + `${userCollectionSlug(name)}-${hash.toString(16)}`;
+}
+// --- Nexus identity recovery for collection capture (v0.7.2) ---
+// A creator's mods came from Nexus, so the link is almost always
+// still on disk somewhere: attributes, the download record, the
+// kept originals under 'Source Files', a .meta/FOMOD file, the
+// archive in a download folder, or the Nexus archive filename
+// itself. Recover from all of those before calling a mod unknown;
+// never guess through a conflict or an ambiguous filename.
+function positiveIdentityId(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : 0;
+}
+function validIdentityDomain(value) {
+  const domain = normalizeNexusDomain(value);
+  return USER_COLLECTION_DOMAINS.includes(domain) ? domain : '';
+}
+function nexusIdentityFromUrl(value) {
+  const text = String(value || '').trim();
+  let match = text.match(
+    /nexusmods\.com\/(fallout3|newvegas|falloutnv|fallout4)\/mods\/(\d+)(?:[/?#]|$)/i);
+  if (match) {
+    const file = text.match(/[?&]file_id=(\d+)/i);
+    return {
+      domainName: validIdentityDomain(match[1]),
+      modId: positiveIdentityId(match[2]),
+      fileId: file ? positiveIdentityId(file[1]) : 0,
+    };
+  }
+  match = text.match(
+    /^nxm:\/\/(fallout3|newvegas|falloutnv|fallout4)\/mods\/(\d+)\/files\/(\d+)/i);
+  if (match) {
+    return {
+      domainName: validIdentityDomain(match[1]),
+      modId: positiveIdentityId(match[2]),
+      fileId: positiveIdentityId(match[3]),
+    };
+  }
+  return null;
+}
+function nexusIdentitiesInText(text) {
+  const found = new Map();
+  const pattern = /(?:https?:\/\/)?(?:www\.)?nexusmods\.com\/(?:fallout3|newvegas|falloutnv|fallout4)\/mods\/\d+(?:[^\s"'<>]*)?|nxm:\/\/(?:fallout3|newvegas|falloutnv|fallout4)\/mods\/\d+\/files\/\d+(?:[^\s"'<>]*)?/gi;
+  (String(text || '').match(pattern) || []).forEach((url) => {
+    const identity = nexusIdentityFromUrl(url);
+    if (!identity || !identity.modId) return;
+    const key = `${identity.domainName}:${identity.modId}`;
+    const prior = found.get(key);
+    if (!prior || (!prior.fileId && identity.fileId)) {
+      found.set(key, identity);
+    }
+  });
+  return [...found.values()];
+}
+function identityCandidate(source, label, tier, raw) {
+  const o = raw || {};
+  const domainName = validIdentityDomain(
+    o.domainName || o.domain || o.downloadGame || o.gameId
+      || o.nexusGameId || o.gameName);
+  const modId = positiveIdentityId(o.modId);
+  const fileId = positiveIdentityId(o.fileId);
+  if (!modId && !domainName && !o.archiveFileName) return null;
+  return {
+    source, label, tier, domainName, modId, fileId,
+    archiveFileName: o.archiveFileName || '',
+    version: o.version ? String(o.version) : '',
+    author: o.author ? String(o.author) : '',
+    name: o.name ? String(o.name) : '',
+    ambiguous: !!o.ambiguous,
+  };
+}
+function urlIdentityCandidates(source, label, tier, values) {
+  const identities = [];
+  [].concat(values || []).forEach((value) => {
+    if (typeof value !== 'string') return;
+    identities.push(...nexusIdentitiesInText(value));
+  });
+  const distinct = new Map(identities.map((identity) => [
+    `${identity.domainName}:${identity.modId}`, identity]));
+  if (distinct.size > 1) {
+    return [identityCandidate(source, label, tier,
+      { ambiguous: true, modId: 0 })].filter(Boolean);
+  }
+  return [...distinct.values()].map((identity) => identityCandidate(
+    source, label, tier, identity)).filter(Boolean);
+}
+function downloadIdentityCandidates(download, source, label, tier) {
+  if (!download) return [];
+  const info = download.modInfo || {};
+  const ids = downloadNexusIds(download);
+  const domains = [...new Set([
+    ...downloadGamesOf(download).map(validIdentityDomain),
+    validIdentityDomain(info.domainName || info.downloadGame
+      || info.gameId || info.nexusGameId),
+    validIdentityDomain(info.meta && info.meta.details
+      && (info.meta.details.domainName
+        || info.meta.details.downloadGame
+        || info.meta.details.gameId)),
+    validIdentityDomain(info.nexus
+      && (info.nexus.domainName || info.nexus.gameId)),
+  ].filter(Boolean))];
+  const out = [];
+  if (ids.modId) {
+    out.push(identityCandidate(source, label, tier, {
+      domainName: domains.length === 1 ? domains[0] : '',
+      modId: ids.modId, fileId: ids.fileId,
+      version: info.version || info.fileVersion
+        || (info.meta && (info.meta.fileVersion || info.meta.version))
+        || (info.meta && info.meta.details
+          && (info.meta.details.fileVersion
+            || info.meta.details.version))
+        || (info.nexus && (info.nexus.fileVersion
+          || info.nexus.version)) || '',
+      author: info.author || info.uploader || '',
+      name: info.name || info.modName || '',
+    }));
+  }
+  out.push(...urlIdentityCandidates(source, label, tier, [
+    download.urls, download.url, info.url, info.sourceURL,
+    info.sourceUrl, info.nexusUrl, info.modUrl, info.downloadUrl,
+    info.homepage, info.website,
+    info.nexus && info.nexus.url,
+    info.meta && info.meta.details && info.meta.details.url,
+  ].flatMap((value) => (Array.isArray(value) ? value : [value]))));
+  return out.filter(Boolean);
+}
+function archiveStem(fileName) {
+  return String(fileName || '').split(/[\\/]/).pop()
+    .replace(/\.(zip|7z|rar|tar|gz|bz2|xz)$/i, '')
+    .replace(/\s*\(\d+\)$/, '').trim();
+}
+// Nexus archive names encode the mod id, never the file id:
+//   Name-<modId>-<version segments>[-<timestamp>[-<hash>]]
+//   Name <version>-<modId>-<version segments>[-<timestamp>...]
+// A candidate must be a 3+ digit segment followed only by short
+// version segments (and the optional timestamp/hash tail), and
+// there must be exactly one such candidate. A year or another
+// 3+ digit number in the name makes it ambiguous: no guess.
+function parseNexusArchiveFileName(fileName) {
+  let stem = archiveStem(fileName);
+  if (!stem) return null;
+  stem = stem.replace(/[-_](\d{9,10})(?:[-_][a-z0-9]{6,})?$/i, '');
+  const segments = stem.split(/[-_]/).filter(Boolean);
+  if (segments.length < 3) return null;
+  const versionSegment = (segment) => /^\d{1,3}[a-z]?$/i.test(segment)
+    || /^(alpha|beta|rc\d*|final|hotfix\d*)$/i.test(segment);
+  const candidates = [];
+  segments.forEach((segment, index) => {
+    if (!/^\d{3,}$/.test(segment)) return;
+    const tail = segments.slice(index + 1);
+    if (!tail.length || tail.length > 6) return;
+    if (!tail.every(versionSegment)) return;
+    if (!segments.slice(0, index).some((part) => /[a-z]/i.test(part))) {
+      return;
+    }
+    // Another 3+ digit number in the name (a year, a build
+    // number) makes the grammar uncertain: conservative unknown.
+    const nameTokens = segments.slice(0, index).join('-')
+      .split(/[-_\s]+/).filter(Boolean);
+    if (nameTokens.some((token) => /^\d{3,}$/.test(token))) return;
+    candidates.push({
+      modId: positiveIdentityId(segment),
+      version: tail.join('.'),
+    });
+  });
+  const distinct = [...new Map(candidates.map(
+    (candidate) => [candidate.modId, candidate])).values()];
+  return distinct.length === 1 ? distinct[0] : null;
+}
+function associatedDownloadRecords(desc, downloads, linked) {
+  const mod = (desc && desc.mod) || {};
+  const attrs = mod.attributes || {};
+  const stems = new Set([
+    mod.installationPath, desc && desc.id,
+    archiveStem(attrs.fileName || attrs.archiveFileName
+      || attrs.originalFileName || attrs.installationFile),
+  ].filter(Boolean).map((value) => String(value).toLowerCase()));
+  const out = [];
+  Object.entries(downloads || {}).forEach(([downloadId, download]) => {
+    if (!download || download === linked) return;
+    const info = download.modInfo || {};
+    const installed = info.installed || download.installed || {};
+    const installedHere = installed.gameId === GAME_ID
+      && String(installed.modId || '') === String(desc && desc.id);
+    const stemHere = download.localPath
+      && stems.has(archiveStem(download.localPath).toLowerCase());
+    if (!installedHere && !stemHere) return;
+    out.push({
+      downloadId, download,
+      association: installedHere
+        ? 'installed pointer' : 'exact archive name',
+    });
+  });
+  return out;
+}
+function evidenceIdentityCandidates(evidence) {
+  const out = [];
+  (evidence || []).forEach((item) => {
+    if (!item || typeof item !== 'object') return;
+    const source = item.source || 'source-files';
+    const label = item.label || 'Source Files evidence';
+    const tier = Number(item.tier) || 4;
+    if (item.ambiguous) {
+      out.push(identityCandidate(source, label, tier,
+        { ambiguous: true, modId: 0 }));
+    }
+    out.push(identityCandidate(source, label, tier, item));
+    out.push(...urlIdentityCandidates(source, label, tier, [
+      item.url, item.sourceURL, item.sourceUrl, item.nexusUrl,
+      item.modUrl, item.downloadUrl, item.homepage, item.website,
+    ]));
+  });
+  return out.filter(Boolean);
+}
+// Full recovery result: { identity, source, label, detail }.
+// identity is null when evidence is absent, conflicting, or only
+// ambiguous; detail says plainly which, for the preview.
+function recoverUserCollectionIdentity(desc, download, downloads,
+  evidence) {
+  const mod = (desc && desc.mod) || {};
+  const attrs = mod.attributes || {};
+  const candidates = [];
+  const attrDomain = [attrs.domainName, attrs.downloadGame,
+    attrs.gameId, attrs.nexusGameId].map(validIdentityDomain)
+    .find(Boolean) || '';
+  if (positiveIdentityId(attrs.modId)) {
+    candidates.push(identityCandidate(
+      'mod-attributes', 'mod attributes', 1, {
+        domainName: attrDomain,
+        modId: attrs.modId, fileId: attrs.fileId,
+        version: attrs.version || attrs.modVersion,
+        author: attrs.author || attrs.uploader,
+        name: attrs.name || attrs.logicalFileName,
+      }));
+  }
+  candidates.push(...urlIdentityCandidates(
+    'mod-attributes', 'mod attributes', 1, [
+      attrs.sourceURL, attrs.sourceUrl, attrs.url, attrs.nexusUrl,
+      attrs.modUrl, attrs.downloadUrl, attrs.homepage,
+      attrs.website,
+    ]));
+  candidates.push(...downloadIdentityCandidates(
+    download, 'download-record', 'download record', 2));
+  const associated = associatedDownloadRecords(
+    desc, downloads || {}, download);
+  associated.forEach(({ download: record, association }) => {
+    candidates.push(...downloadIdentityCandidates(
+      record, 'associated-download',
+      `download record (${association})`, 3));
+  });
+  candidates.push(...evidenceIdentityCandidates(evidence));
+  const convertedMarkers = (desc && desc.requiredSource)
+    || ['f34-pending', 'f34-fo3-source', 'f34-fnv-source']
+      .includes(mod.type)
+    || ((desc && desc.pluginNames) || []).some(
+      (name) => /_(F34|FNV34)\.(esp|esm|esl)$/i.test(String(name)));
+  const originDomain = desc && (desc.origin === 'fo3'
+    || desc.origin === 'fnv' || (desc.origin === 'fo4'
+      && !convertedMarkers))
+    ? validIdentityDomain({ fo3: 'fallout3', fnv: 'newvegas',
+      fo4: 'fallout4' }[desc.origin]) : '';
+  const domainEvidence = [...new Set([
+    attrDomain,
+    validIdentityDomain({ fo3: 'fallout3', fnv: 'newvegas',
+      fo4: 'fallout4' }[attrs.f34Origin]),
+    originDomain,
+    ...downloadGamesOf(download).map(validIdentityDomain),
+    ...associated.flatMap(({ download: record }) =>
+      downloadGamesOf(record).map(validIdentityDomain)),
+    ...(evidence || []).map((item) => validIdentityDomain(
+      item && (item.domainName || item.domain || item.downloadGame
+        || item.gameId || item.gameName))),
+  ].filter(Boolean))];
+  const strong = candidates.filter((candidate) => candidate
+    && candidate.tier <= 4);
+  // Highest tier with a mod id wins. Conflicts inside that tier
+  // are unknown; weaker conflicting/ambiguous evidence (a FOMOD
+  // requirements list, a stale meta) never vetoes proven
+  // identity, it only fills missing domain/file when it agrees.
+  const idCandidates = strong.filter(
+    (candidate) => candidate.modId);
+  let topCandidates = [];
+  if (idCandidates.length) {
+    const topTier = Math.min(
+      ...idCandidates.map((candidate) => candidate.tier));
+    topCandidates = idCandidates.filter(
+      (candidate) => candidate.tier === topTier);
+    // Attributes and the linked download record are both
+    // authoritative: a conflict between them is unknown, not a
+    // precedence win. Weaker tiers only conflict within tier.
+    const conflictPool = topTier <= 2
+      ? idCandidates.filter((candidate) => candidate.tier <= 2)
+      : topCandidates;
+    const topIds = [...new Set(
+      conflictPool.map((candidate) => candidate.modId))];
+    const topDomains = [...new Set(conflictPool
+      .map((candidate) => candidate.domainName).filter(Boolean))];
+    if (topIds.length > 1 || topDomains.length > 1) {
+      return {
+        identity: null, source: '', label: '',
+        detail: 'Identity evidence conflicts or is ambiguous, so '
+          + 'nothing was guessed.',
+      };
+    }
+  }
+  const strongIds = topCandidates.length
+    ? [topCandidates[0].modId] : [];
+  const agreeing = strongIds.length ? strong.filter(
+    (candidate) => candidate.modId === strongIds[0]) : [];
+  const strongDomains = [...new Set(agreeing
+    .map((candidate) => candidate.domainName).filter(Boolean))];
+  // Archive filenames: lowest tier, mod id only. Several names
+  // must agree; a name disagreeing with strong evidence is
+  // ignored (renamed archives happen), never the other way round.
+  const archiveNames = [
+    download && download.localPath,
+    ...associated.map(({ download: record }) => record.localPath),
+    attrs.fileName, attrs.archiveFileName, attrs.originalFileName,
+    attrs.installationFile,
+    ...(evidence || []).map((item) => item && item.archiveFileName),
+    mod.installationPath, desc && desc.id,
+  ].filter(Boolean);
+  const filenameIds = [...new Map(archiveNames
+    .map((name) => parseNexusArchiveFileName(name))
+    .filter(Boolean)
+    .map((parsed) => [parsed.modId, parsed])).values()];
+  let chosen = null;
+  let source = '';
+  let label = '';
+  if (strongIds.length === 1) {
+    chosen = topCandidates[0];
+    source = chosen.source;
+    label = chosen.label;
+  } else if (filenameIds.length === 1) {
+    chosen = {
+      source: 'archive-filename', label: 'archive filename',
+      tier: 5, domainName: '', modId: filenameIds[0].modId,
+      fileId: 0, version: filenameIds[0].version,
+      author: '', name: '',
+    };
+    source = chosen.source;
+    label = chosen.label;
+  } else if (filenameIds.length > 1) {
+    return {
+      identity: null, source: '', label: '',
+      detail: 'Archive filenames point at different Nexus mods, '
+        + 'so nothing was guessed.',
+    };
+  }
+  if (!chosen || !chosen.modId) {
+    return {
+      identity: null, source: '', label: '',
+      detail: 'No proven Nexus identity in mod attributes, '
+        + 'download records, archive filename, or Source Files '
+        + 'meta/FOMOD evidence, so it cannot be carried. '
+        + 'Nothing was guessed.',
+    };
+  }
+  const domainName = strongDomains.length === 1
+    ? strongDomains[0]
+    : (!strongDomains.length && domainEvidence.length === 1
+      ? domainEvidence[0] : '');
+  if (!domainName) {
+    return {
+      identity: null, source: '', label: '',
+      detail: strongDomains.length > 1 || domainEvidence.length > 1
+        ? 'Nexus mod id recovered, but the game domain evidence '
+          + 'conflicts, so nothing was guessed.'
+        : 'Nexus mod id recovered, but no evidence says which '
+          + 'game domain it belongs to, so nothing was guessed.',
+    };
+  }
+  // Exact file only from agreeing strong evidence for this mod.
+  // Conflicting file ids drop to latest rather than guessing.
+  const fileIds = [...new Set(strong
+    .filter((candidate) => candidate.modId === chosen.modId)
+    .map((candidate) => candidate.fileId).filter(Boolean))];
+  const fileId = fileIds.length === 1 ? fileIds[0] : 0;
+  const fileSource = fileId ? strong.find((candidate) => (
+    candidate.modId === chosen.modId
+      && candidate.fileId === fileId)) : null;
+  if (fileSource && fileSource.source !== source) {
+    label = `${label} + ${fileSource.label}`;
+    source = `${source}+${fileSource.source}`;
+  }
+  const enrich = (key) => {
+    const hit = [...agreeing, chosen].find(
+      (candidate) => candidate && candidate[key]);
+    return hit ? hit[key] : '';
+  };
+  return {
+    identity: {
+      domainName,
+      modId: chosen.modId,
+      fileId,
+      source,
+      label,
+      version: enrich('version'),
+      author: enrich('author'),
+      name: enrich('name'),
+    },
+    source,
+    label,
+    detail: '',
+  };
+}
+function userCollectionIdentity(desc, download, downloads, evidence) {
+  return recoverUserCollectionIdentity(
+    desc, download, downloads, evidence).identity;
+}
+// Parse one meta/FOMOD/info text file into identity evidence.
+// Explicit ids, one distinct Nexus URL, and an installation
+// archive name are evidence; several distinct mod URLs (a
+// requirements list) are ambiguous and never used.
+function parseIdentityEvidenceText(text, source, label) {
+  const body = String(text || '').slice(0, 262144);
+  const evidence = { source, label, tier: 4 };
+  const urls = nexusIdentitiesInText(body);
+  if (urls.length === 1) {
+    evidence.domainName = urls[0].domainName;
+    evidence.modId = urls[0].modId;
+    evidence.fileId = urls[0].fileId;
+  } else if (urls.length > 1) {
+    evidence.ambiguous = true;
+  }
+  const keyValue = (keys) => {
+    for (const key of keys) {
+      // Line-based first: archive names contain spaces.
+      const line = body.match(new RegExp(
+        `^\\s*"?${key}"?\\s*[:=]\\s*"?([^\\r\\n"<>]+)`, 'im'));
+      if (line) return line[1].replace(/[,}\]]+$/, '').trim();
+      const match = body.match(new RegExp(
+        `(?:^|[\\s"\\'<{,])${key}\\s*[:=]\\s*"?([^"\\s<>,}\\]]+)`,
+        'im'));
+      if (match) return match[1].trim();
+    }
+    return '';
+  };
+  const modId = positiveIdentityId(keyValue(
+    ['modID', 'modId', 'mod_id', 'nexusModId']));
+  const fileId = positiveIdentityId(keyValue(
+    ['fileID', 'fileId', 'file_id', 'nexusFileId']));
+  const domain = validIdentityDomain(keyValue(
+    ['gameName', 'domainName', 'downloadGame', 'nexusGameId',
+      'gameId', 'domain']));
+  if (modId) {
+    if (evidence.modId && evidence.modId !== modId) {
+      evidence.ambiguous = true;
+      delete evidence.modId;
+      delete evidence.fileId;
+    } else {
+      evidence.modId = modId;
+      if (fileId) evidence.fileId = fileId;
+    }
+  } else if (fileId && evidence.modId) {
+    evidence.fileId = fileId;
+  }
+  if (domain) {
+    if (evidence.domainName && evidence.domainName !== domain) {
+      evidence.ambiguous = true;
+    } else {
+      evidence.domainName = domain;
+    }
+  }
+  const archive = keyValue(['installationFile', 'archiveFileName',
+    'originalFileName', 'fileName']);
+  if (archive && /\.(zip|7z|rar)$/i.test(archive)) {
+    evidence.archiveFileName = archive;
+  }
+  const tag = (name) => {
+    const match = body.match(new RegExp(
+      `<${name}[^>]*>([^<]+)</${name}>`, 'i'));
+    return match ? match[1].trim() : '';
+  };
+  evidence.version = tag('Version') || keyValue(['version']) || '';
+  evidence.author = tag('Author') || keyValue(['author']) || '';
+  evidence.name = tag('Name') || '';
+  if (!evidence.modId && !evidence.archiveFileName
+    && !evidence.ambiguous) return null;
+  return evidence;
+}
+const identityEvidenceCache = new Map();
+function identityEvidenceInModDir(dir) {
+  if (!dir) return [];
+  let cacheKey = '';
+  try {
+    cacheKey = `${dir}|${dirMtimeMs(dir)}|`
+      + `${dirMtimeMs(path.join(dir, SOURCE_FILES_DIR))}`;
+    const hit = identityEvidenceCache.get(cacheKey);
+    if (hit) return hit.map((item) => ({ ...item }));
+  } catch (err) { cacheKey = ''; }
+  const out = [];
+  let visited = 0;
+  const walk = (current, depth, relative) => {
+    if (depth > 4 || visited > 300 || out.length >= 24) return;
+    let entries = [];
+    try {
+      entries = nodeFs.readdirSync(current, { withFileTypes: true });
+    } catch (err) { return; }
+    entries.forEach((entry) => {
+      if (visited > 300 || out.length >= 24) return;
+      visited += 1;
+      const name = typeof entry === 'string' ? entry : entry.name;
+      const full = path.join(current, name);
+      const rel = relative ? `${relative}/${name}` : name;
+      const isDir = entry && typeof entry.isDirectory === 'function'
+        ? entry.isDirectory() : false;
+      if (isDir) {
+        walk(full, depth + 1, rel);
+        return;
+      }
+      const lower = name.toLowerCase();
+      const inSource = rel === SOURCE_FILES_DIR
+        || rel.startsWith(`${SOURCE_FILES_DIR}/`);
+      const isFomodInfo = lower === 'info.xml'
+        && /(^|\/)fomod\/info\.xml$/i.test(rel);
+      if (/\.(zip|7z|rar)$/i.test(name)) {
+        out.push({
+          source: inSource ? 'source-files' : 'staging-archive',
+          label: inSource ? 'Source Files archive'
+            : 'staging archive',
+          tier: 4, archiveFileName: name,
+        });
+        return;
+      }
+      const wanted = lower === 'meta.ini' || lower.endsWith('.meta')
+        || isFomodInfo || lower === 'meta.xml'
+        || lower === 'meta.json' || lower === 'modinfo.json'
+        || lower === 'nexus.json' || lower === 'info.json';
+      if (!wanted) return;
+      try {
+        const stat = nodeFs.statSync(full);
+        if (!stat.isFile() || stat.size > 262144) return;
+        const text = nodeFs.readFileSync(full, 'utf8');
+        const label = inSource
+          ? (isFomodInfo ? 'Source Files FOMOD info'
+            : 'Source Files meta')
+          : (isFomodInfo ? 'staging FOMOD info' : 'staging meta');
+        const parsed = parseIdentityEvidenceText(
+          text, inSource ? 'source-files' : 'staging-meta', label);
+        if (parsed) out.push(parsed);
+      } catch (err) { /* unreadable evidence is just absent */ }
+    });
+  };
+  walk(dir, 0, '');
+  if (cacheKey) {
+    if (identityEvidenceCache.size > 500) {
+      identityEvidenceCache.clear();
+    }
+    identityEvidenceCache.set(cacheKey, out);
+  }
+  return out.map((item) => ({ ...item }));
+}
+const downloadDirListingCache = new Map();
+function downloadDirListing(dir) {
+  if (!dir) return [];
+  let cacheKey = '';
+  try {
+    cacheKey = `${dir}|${dirMtimeMs(dir)}`;
+    const hit = downloadDirListingCache.get(cacheKey);
+    if (hit) return [...hit];
+  } catch (err) { cacheKey = ''; }
+  let names = [];
+  try { names = nodeFs.readdirSync(dir); } catch (err) { names = []; }
+  if (cacheKey) {
+    if (downloadDirListingCache.size > 50) {
+      downloadDirListingCache.clear();
+    }
+    downloadDirListingCache.set(cacheKey, names);
+  }
+  return [...names];
+}
+// A matching archive (or its .meta) still sitting in a Vortex
+// download folder: the folder itself proves the domain, the
+// Nexus filename proves the mod id, a .meta can prove the file.
+function identityEvidenceInDownloadDirs(api, desc) {
+  const mod = (desc && desc.mod) || {};
+  const attrs = mod.attributes || {};
+  const stems = new Set([
+    mod.installationPath, desc && desc.id,
+    archiveStem(attrs.fileName || attrs.archiveFileName
+      || attrs.originalFileName || attrs.installationFile),
+  ].filter(Boolean).map((value) => String(value).toLowerCase()));
+  if (!stems.size) return [];
+  const out = [];
+  [GAME_ID, 'fallout3', 'falloutnv', 'fallout4'].forEach((gameId) => {
+    let dir = '';
+    try {
+      dir = selectors.downloadPathForGame(api.getState(), gameId) || '';
+    } catch (err) { dir = ''; }
+    if (!dir) return;
+    const domainName = validIdentityDomain(gameId);
+    downloadDirListing(dir).forEach((name) => {
+      const lower = String(name).toLowerCase();
+      const isMeta = lower.endsWith('.meta');
+      const archiveName = isMeta ? name.slice(0, -5) : name;
+      if (!/\.(zip|7z|rar)$/i.test(archiveName)) return;
+      if (!stems.has(archiveStem(archiveName).toLowerCase())) return;
+      if (isMeta) {
+        try {
+          const full = path.join(dir, name);
+          const stat = nodeFs.statSync(full);
+          if (!stat.isFile() || stat.size > 262144) return;
+          const parsed = parseIdentityEvidenceText(
+            nodeFs.readFileSync(full, 'utf8'),
+            'download-meta', 'download .meta');
+          if (parsed) {
+            if (!parsed.domainName && domainName) {
+              parsed.domainName = domainName;
+            }
+            if (!parsed.archiveFileName) {
+              parsed.archiveFileName = archiveName;
+            }
+            out.push(parsed);
+          }
+        } catch (err) { /* absent evidence */ }
+      } else {
+        out.push({
+          source: 'download-archive', label: 'download archive',
+          tier: 4, domainName, archiveFileName: archiveName,
+        });
+      }
+    });
+  });
+  return out;
+}
+// Mods pulled in only as dependencies of a required prerequisite
+// (live 2026-12-18 export audit: both arrived with the
+// Prerequisites install and leaked into a player collection).
+const PREREQUISITE_DEPENDENCY_MODS = [
+  { key: 'perk-points-per-level', name: 'PerkPointsPerLevel (PPPL)',
+    domain: 'fallout4', modId: 3938, fileId: 408364,
+    exactVersion: '1.5.6.11240', author: 'TheLich',
+    requiredBy: 'LevelUpMenuEx',
+    note: 'Required by LevelUpMenuEx, which Fallout 34 requires.' },
+  { key: 'pipboytabs', name: 'PipboyTabs (pbt)',
+    domain: 'fallout4', modId: 29568, requiredBy: 'FallUI - Inventory',
+    note: 'Required by FallUI - Inventory, which Fallout 34 requires. '
+      + 'Pick the file for your game version.' },
+];
+function prerequisiteDependencyTag(mod) {
+  return `fallout34-required-${mod.key}`;
+}
+function prerequisiteDependencyUrl(mod) {
+  return `https://www.nexusmods.com/${mod.domain}/mods/${mod.modId}`
+    + `?tab=files${mod.fileId ? `&file_id=${mod.fileId}&nmm=1` : ''}`;
+}
+function prerequisiteDependencyEntries(presence) {
+  return PREREQUISITE_DEPENDENCY_MODS.map((mod) => {
+    const state = (presence && presence[mod.key]) || 'missing';
+    return {
+      key: mod.key, name: mod.name, kind: 'dependency',
+      requiredBy: `${mod.requiredBy} (required by Fallout 34)`,
+      version: mod.exactVersion || 'file for your game version',
+      url: prerequisiteDependencyUrl(mod),
+      note: mod.note || '', fileHint: mod.exactVersion
+        ? `${mod.name} ${mod.exactVersion}` : '',
+      runtimeKey: '', runtimeLabel: '', detectedVersion: '',
+      wrongVariant: '', installerBlocking: false,
+      missing: state !== 'present', state,
+      statusLabel: { missing: 'Missing', disabled: 'Disabled',
+        present: 'Present' }[state] || state,
+      installedInProfile: state !== 'missing',
+      enabledInProfile: state === 'present',
+      modIds: [],
+      detail: state === 'present'
+        ? 'Installed and enabled in the Fallout 34 profile.'
+        : state === 'disabled'
+          ? 'Installed in the Fallout 34 profile but disabled '
+            + '— enable it in Mods, then deploy.'
+          : 'Not installed in the Fallout 34 profile.',
+    };
+  });
+}
+function resolveRuleInstalledMod(rule, modsById) {
+  const ref = (rule && rule.reference) || {};
+  const entries = Object.entries(modsById || {})
+    .filter(([, mod]) => !!mod)
+    .map(([key, mod]) => [mod.id || key, mod]);
+  if (ref.id) {
+    const direct = entries.find(([id]) => id === ref.id);
+    if (direct) return direct;
+  }
+  const repo = ref.repo || {};
+  const repoModId = Number(repo.modId) || 0;
+  const repoDomain = repo.gameId || ref.gameId || '';
+  if (repoModId) {
+    const byRepo = entries.find(([, mod]) => {
+      const attrs = mod.attributes || {};
+      return Number(attrs.modId) === repoModId
+        && (!repoDomain || !attrs.domainName
+          || attrs.domainName === repoDomain
+          || attrs.downloadGame === repoDomain);
+    });
+    if (byRepo) return byRepo;
+  }
+  if (ref.tag) {
+    const byTag = entries.find(([, mod]) => {
+      const attrs = mod.attributes || {};
+      const tags = [].concat(attrs.referenceTag || [],
+        attrs.referenceTags || []);
+      return tags.includes(ref.tag);
+    });
+    if (byTag) return byTag;
+  }
+  return null;
+}
+function isPrerequisiteSeedMod(id, mod, optionalSelected) {
+  if (!mod) return false;
+  if (id === BASE_MOD_ID) return true;
+  const attrs = mod.attributes || {};
+  const modId = Number(attrs.modId);
+  const domainOk = (domain) => !attrs.domainName
+    || attrs.domainName === domain || attrs.downloadGame === domain;
+  if (REQUIRED_FO4_MODS.some((m) => m.modIds.includes(modId))) {
+    return true;
+  }
+  if (REQUIRED_SOURCE_MODS.some((m) => m.modId === modId)) return true;
+  if (PREREQUISITE_DEPENDENCY_MODS.some(
+    (m) => m.modId === modId && domainOk(m.domain))) return true;
+  const selected = new Set(optionalSelected || []);
+  return Object.entries(OPTIONAL_COMPONENT_PREREQUISITES)
+    .filter(([compId]) => selected.has(compId))
+    .flatMap(([, reqs]) => reqs)
+    .some((req) => req.modId && req.modId === modId
+      && domainOk(req.domain));
+}
+// v0.7.33 closure: ticked optional components are present in the
+// main Fallout 34 mod, so their prerequisites -- and everything
+// those prerequisites themselves require -- must install/enable
+// with Install required mods on a fresh profile. Catalog entries
+// cover the known direct prerequisites; this follows requires
+// rules in state transitively for the rest of the closure.
+function transitivePrerequisiteEntries(modsById, profile,
+  optionalSelected) {
+  const modState = (profile && profile.modState) || {};
+  const knownIdentities = new Set();
+  REQUIRED_FO4_MODS.forEach((m) => m.modIds.forEach(
+    (id) => knownIdentities.add(`fallout4:${id}`)));
+  REQUIRED_SOURCE_MODS.forEach(
+    (m) => knownIdentities.add(`${m.game}:${m.modId}`));
+  PREREQUISITE_DEPENDENCY_MODS.forEach(
+    (m) => knownIdentities.add(`${m.domain}:${m.modId}`));
+  const selected = new Set(optionalSelected || []);
+  Object.entries(OPTIONAL_COMPONENT_PREREQUISITES)
+    .filter(([compId]) => selected.has(compId))
+    .flatMap(([, reqs]) => reqs)
+    .forEach((req) => {
+      if (req.modId) knownIdentities.add(`${req.domain}:${req.modId}`);
+    });
+  const entries = [];
+  const seenEntryKeys = new Set();
+  const visitedParents = new Set();
+  const queue = Object.entries(modsById || {})
+    .map(([key, mod]) => [mod && (mod.id || key), mod])
+    .filter(([id, mod]) => isPrerequisiteSeedMod(
+      id, mod, optionalSelected));
+  while (queue.length) {
+    const [parentId, parent] = queue.shift();
+    if (!parentId || visitedParents.has(parentId)) continue;
+    visitedParents.add(parentId);
+    const parentName = ((parent.attributes || {}).name) || parentId;
+    (parent.rules || []).filter(
+      (rule) => rule && rule.type === 'requires' && !rule.ignored)
+      .forEach((rule) => {
+        const ref = rule.reference || {};
+        const repo = ref.repo || {};
+        const modId = Number(repo.modId) || 0;
+        const domain = repo.gameId || ref.gameId || 'fallout4';
+        const fileId = Number(repo.fileId) || 0;
+        const identity = modId ? `${domain}:${modId}` : '';
+        const resolved = resolveRuleInstalledMod(rule, modsById);
+        if (resolved) {
+          const [id, mod] = resolved;
+          if (id !== COLLECTION_MOD_ID
+            && !visitedParents.has(id)) queue.push([id, mod]);
+          if (knownIdentities.has(identity)) return;
+          const enabled = !!(modState[id] && modState[id].enabled);
+          if (enabled) return;
+          const key = identity ? `closure-${domain}-${modId}`
+            : `closure-${id}`;
+          if (seenEntryKeys.has(key)) return;
+          seenEntryKeys.add(key);
+          const attrs = mod.attributes || {};
+          entries.push({
+            key, kind: 'dependency',
+            name: attrs.name || ref.description || id,
+            requiredBy: `${parentName} (prerequisite closure)`,
+            version: attrs.version || 'latest',
+            url: modId
+              ? `https://www.nexusmods.com/${domain}/mods/${modId}`
+                + `?tab=files${fileId ? `&file_id=${fileId}&nmm=1` : ''}`
+              : ((rule.downloadHint || {}).url || ''),
+            note: '', fileHint: '', runtimeKey: '',
+            runtimeLabel: '', detectedVersion: '',
+            wrongVariant: '', installerBlocking: false,
+            missing: true, state: 'disabled',
+            statusLabel: 'Disabled',
+            installedInProfile: true, enabledInProfile: false,
+            modIds: [id], modId: Number(attrs.modId) || modId,
+            domain: attrs.domainName || domain,
+            ruleTag: ref.tag || '',
+            detail: 'Installed in the Fallout 34 profile but '
+              + 'disabled — enable it in Mods, then deploy.',
+          });
+          return;
+        }
+        if (knownIdentities.has(identity)) return;
+        const key = identity ? `closure-${domain}-${modId}`
+          : (ref.tag ? `closure-${ref.tag}` : '');
+        if (!key || seenEntryKeys.has(key)) return;
+        const url = modId
+          ? `https://www.nexusmods.com/${domain}/mods/${modId}`
+            + `?tab=files${fileId ? `&file_id=${fileId}&nmm=1` : ''}`
+          : ((rule.downloadHint || {}).url
+            || (rule.extra || {}).url || '');
+        if (!url) return;
+        seenEntryKeys.add(key);
+        entries.push({
+          key, kind: 'dependency',
+          name: ref.description || (rule.extra || {}).name || key,
+          requiredBy: `${parentName} (prerequisite closure)`,
+          version: 'latest', url, note: '', fileHint: '',
+          runtimeKey: '', runtimeLabel: '', detectedVersion: '',
+          wrongVariant: '', installerBlocking: false,
+          missing: true, state: 'missing',
+          statusLabel: 'Missing',
+          installedInProfile: false, enabledInProfile: false,
+          modIds: [], modId, domain, ruleTag: ref.tag || '',
+          detail: 'Not installed in the Fallout 34 profile.',
+        });
+      });
+  }
+  return entries;
+}
+// Everything the Fallout 34 Prerequisites collection carries or
+// pulls in: required FO4/source mods, its recommended entries,
+// and dependency mods of the required set. With the wizard
+// exclusion on, none of it is carried by a player collection --
+// recipients install Prerequisites first and make their own
+// recommended choices there (v0.7.29: recommended entries and
+// PPPL/pbt previously leaked through).
+// v0.7.30 (live test): the Mods Collection column is the ground
+// truth -- a mod showing "Fallout 34 Prerequisites" (or
+// "F34 Test Collection +1") is a prerequisite member whatever
+// the catalogs say. Derive membership from the actual
+// Prerequisites collection mod's rules in state: resolve every
+// requires/recommends rule to its installed mod (id/tag/repo,
+// same resolution Workshop uses), collect rule tags + repo
+// identities, then follow member mods' own dependency rules
+// transitively. That closure is how dependency mods pulled in
+// by a member (PPPL via LevelUpMenuEx, PipboyTabs via FallUI --
+// neither is a direct Prerequisites rule or catalog entry, yet
+// both display as Prerequisites members) classify correctly,
+// and any future member/dependency is covered without a
+// catalog edit. v0.7.31 also seeds base-mod rules (below).
+// Catalog checks remain as fallback for copies whose
+// collection/base registration is absent/stale.
+function prerequisiteCollectionMembership(described, downloads) {
+  const list = described || [];
+  // Two buckets so the two wizard exclusions stay independent:
+  // universal = Prerequisites collection + base-mod rules;
+  // optional = base-mod fallout34-optional-* rules (ticked
+  // optional components). Unticking one never re-includes the
+  // other, and a mod in both is universal.
+  const membership = { localIds: new Set(), tags: new Set(),
+    identities: new Set(), optionalLocalIds: new Set(),
+    optionalTags: new Set(), optionalIdentities: new Set() };
+  const sets = {
+    universal: { local: membership.localIds, tags: membership.tags,
+      identities: membership.identities },
+    optional: { local: membership.optionalLocalIds,
+      tags: membership.optionalTags,
+      identities: membership.optionalIdentities },
+  };
+  const byId = new Map(list.filter((d) => d && d.id)
+    .map((d) => [d.id, d]));
+  const queue = [];
+  const addDesc = (desc, bucket) => {
+    if (!desc || !desc.id || desc.id === BASE_MOD_ID
+      || desc.id === COLLECTION_MOD_ID) return;
+    if (bucket === 'optional' && sets.universal.local.has(desc.id)) {
+      return;
+    }
+    if (!sets[bucket].local.has(desc.id)) {
+      sets[bucket].local.add(desc.id);
+      queue.push([desc, bucket]);
+    }
+  };
+  const addRule = (rule, bucket) => {
+    if (!rule || !['requires', 'recommends'].includes(rule.type)) {
+      return;
+    }
+    const ref = rule.reference || {};
+    if (ref.tag) sets[bucket].tags.add(ref.tag);
+    const identity = ruleReferenceIdentity(rule);
+    if (identity) {
+      sets[bucket].identities.add(
+        `${identity.domainName}:${identity.modId}`);
+    }
+    const resolved = resolveWorkshopRuleTarget(
+      rule, list, downloads || {});
+    if (resolved.desc) addDesc(resolved.desc, bucket);
+  };
+  const collection = byId.get(COLLECTION_MOD_ID)
+    || list.find((d) => d && d.mod && d.mod.type === 'collection'
+      && ((d.mod.attributes || {}).name === COLLECTION_NAME));
+  if (collection) {
+    ((collection.mod || {}).rules || [])
+      .forEach((rule) => addRule(rule, 'universal'));
+  }
+  // v0.7.31 : optional components are baked into the base
+  // mod, so their prerequisites are rules ON the base mod.
+  // Seed from every base-mod requires/recommends rule too --
+  // required prerequisites and ticked optional-component
+  // prerequisites alike -- so a future optional component is
+  // covered the moment its rule lands on the base mod, with no
+  // catalog edit. Optional-tagged rules go to the optional
+  // bucket, preserving the separate wizard exclusion.
+  const base = byId.get(BASE_MOD_ID);
+  if (base) {
+    ((base.mod || {}).rules || []).forEach((rule) => {
+      const tag = ((rule || {}).reference || {}).tag || '';
+      addRule(rule, tag.startsWith('fallout34-optional-')
+        ? 'optional' : 'universal');
+    });
+  }
+  // Tag-matched copies are members even when rule resolution
+  // picked a preferred duplicate; repeat as closure adds tags.
+  const addTagCopies = () => {
+    let added = false;
+    list.forEach((desc) => {
+      if (!desc) return;
+      const attrs = ((desc.mod || {}).attributes) || {};
+      const tags = [].concat(attrs.referenceTag || [],
+        attrs.referenceTags || []);
+      if (tags.some((tag) => sets.universal.tags.has(tag))
+        && !sets.universal.local.has(desc.id)) {
+        addDesc(desc, 'universal'); added = true;
+      } else if (tags.some((tag) => sets.optional.tags.has(tag))
+        && !sets.optional.local.has(desc.id)
+        && !sets.universal.local.has(desc.id)) {
+        addDesc(desc, 'optional'); added = true;
+      }
+    });
+    return added;
+  };
+  // Transitive dependency closure through member mods' rules.
+  for (;;) {
+    addTagCopies();
+    if (!queue.length) break;
+    const [desc, bucket] = queue.shift();
+    if (bucket === 'optional'
+      && sets.universal.local.has(desc.id)) continue;
+    (((desc || {}).mod || {}).rules || [])
+      .forEach((rule) => addRule(rule, bucket));
+  }
+  return membership;
+}
+function isOptionalPrerequisiteMembership(desc, identity, membership) {
+  if (!membership) return false;
+  if (desc && desc.id && membership.optionalLocalIds
+    && membership.optionalLocalIds.has(desc.id)
+    && !membership.localIds.has(desc.id)) return true;
+  const attrs = ((desc && desc.mod) || {}).attributes || {};
+  const tags = [].concat(attrs.referenceTag || [],
+    attrs.referenceTags || []);
+  if (tags.some((tag) => membership.optionalTags
+    && membership.optionalTags.has(tag))) return true;
+  return !!(identity && membership.optionalIdentities
+    && membership.optionalIdentities.has(
+      `${identity.domainName}:${identity.modId}`));
+}
+function isUniversalPrerequisite(desc, identity, membership) {
+  if (!desc) return false;
+  if (desc.requiredSource || isRequiredSourceDescriptor(desc)) return true;
+  if (membership && desc.id && membership.localIds.has(desc.id)) {
+    return true;
+  }
+  const attrs = ((desc.mod || {}).attributes) || {};
+  const tags = [].concat(attrs.referenceTag || [],
+    attrs.referenceTags || []);
+  if (tags.some((tag) => typeof tag === 'string'
+    && (tag.startsWith('fallout34-required-')
+      || tag.startsWith('f34-collection-')
+      || (membership && membership.tags.has(tag))))) return true;
+  if (!identity) return false;
+  if (membership && membership.identities.has(
+    `${identity.domainName}:${identity.modId}`)) return true;
+  if (identity.domainName === 'fallout4'
+    && REQUIRED_FO4_MODS.some((m) => m.modIds.includes(identity.modId))) {
+    return true;
+  }
+  if (REQUIRED_SOURCE_MODS.some((m) => m.game === identity.domainName
+    && m.modId === identity.modId)) return true;
+  if (OPTIONAL_BUT_RECOMMENDED_MODS.some((m) => m.modId
+    && m.domain === identity.domainName
+    && m.modId === identity.modId)) return true;
+  return PREREQUISITE_DEPENDENCY_MODS.some(
+    (m) => m.domain === identity.domainName
+      && m.modId === identity.modId);
+}
+function optionalPrerequisiteFor(identity) {
+  if (!identity) return null;
+  for (const compId of Object.keys(OPTIONAL_COMPONENT_PREREQUISITES)) {
+    const req = OPTIONAL_COMPONENT_PREREQUISITES[compId].find(
+      (r) => r.modId === identity.modId
+        && r.domain === identity.domainName);
+    if (req) return { componentId: compId, key: req.key, name: req.name };
+  }
+  return null;
+}
+function isExtensionManagedRuleTag(tag) {
+  return typeof tag === 'string' && (
+    tag.startsWith('f34-collection-')
+    || tag.startsWith(USER_COLLECTION_TAG_PREFIX)
+    || tag.startsWith('fallout34-required-')
+    || tag.startsWith('fallout34-optional-'));
+}
+function portableModReference(entry) {
+  const gameId = entry.domainName === 'newvegas'
+    ? 'falloutnv' : entry.domainName;
+  if (!entry.modId) {
+    // External entry: no repository identity exists, so the
+    // portable reference is the name/logical file name only.
+    return {
+      description: entry.name,
+      gameId,
+      logicalFileName: entry.localId || entry.name,
+    };
+  }
+  return {
+    description: entry.name,
+    gameId,
+    repo: {
+      repository: 'nexus',
+      gameId: entry.domainName,
+      modId: String(entry.modId),
+      ...(entry.fileId ? { fileId: String(entry.fileId) } : {}),
+    },
+  };
+}
+// Pure capture: described mods + downloads + records + stored load
+// order in, preview/manifest source data out. choices maps local
+// mod id -> true when the creator marked it recommended.
+// selected is the Workshop selection map (local id -> {optional,
+// phase, updatePolicy, external}); unselected mods are ignored.
+// wizardSettings + wizardMode: 'create' applies every wizard
+// toggle (the wizard is pre-configuring a new collection);
+// 'export' applies only the exclusion exemptions and the
+// load-order/mod-rule carry choices, because per-mod edits made
+// afterwards on the native Workshop page must win over the
+// creation defaults. External entries already set through the
+// native Workshop Source column arrive in the selection map and
+// are preserved; the wizard itself asks no source questions
+// (v0.7.23, as close to normal Vortex as possible).
+function captureUserCollection(input) {
+  const o = input || {};
+  const described = o.described || [];
+  const downloads = o.downloads || {};
+  const records = o.records || {};
+  const choices = o.choices || {};
+  const selected = o.selected || null; // Workshop selection map
+  const evidenceByLocalId = o.identityEvidenceByLocalId || {};
+  const externalEntries = o.externalEntries || {};
+  const hasWizard = !!(o.wizardSettings || o.wizard);
+  const wizard = normalizeCollectionWizardSettings(
+    o.wizardSettings || o.wizard);
+  const wizardCreate = hasWizard && o.wizardMode !== 'export';
+  const eligible = [];
+  const excluded = [];
+  const prerequisiteMembership = o.prerequisiteMembership
+    || prerequisiteCollectionMembership(described, downloads);
+  const seenIdentity = new Set();
+  const byLocalId = new Map();
+  described.forEach((desc) => {
+    if (!desc || !desc.id) return;
+    const mod = desc.mod || {};
+    const attrs = mod.attributes || {};
+    const name = attrs.name || attrs.logicalFileName
+      || attrs.fileName || desc.id;
+    const origin = desc.origin || originForDomain(
+      normalizeNexusDomain(attrs.domainName)) || 'fo4';
+    const selection = selected ? selected[desc.id] : null;
+    if (selected && !selection) return; // not in Workshop collection
+    const exclude = (reason, detail, extra) => {
+      excluded.push({ localId: desc.id, name, origin, reason,
+        detail: detail || '', ...(extra || {}) });
+    };
+    const isBase = desc.id === BASE_MOD_ID;
+    const isCollection = mod.type === 'collection'
+      || desc.id === COLLECTION_MOD_ID;
+    if (isBase && wizard.excludeBaseAndPrerequisites) {
+      exclude('base-mod', 'The Fallout 34 base conversion is never '
+        + 'part of a collection; the recipient converts their own.');
+      return;
+    }
+    if (isCollection && wizard.excludeOtherCollections) {
+      exclude('collection-mod', 'Collections do not nest.');
+      return;
+    }
+    if (!desc.enabled && !selected
+      && (!hasWizard || wizard.excludeDisabled)) {
+      exclude('disabled', 'Disabled in this profile.');
+      return;
+    }
+    const download = mod.archiveId ? downloads[mod.archiveId] : null;
+    const evidence = desc.identityEvidence
+      || evidenceByLocalId[desc.id] || [];
+    const recovered = (isBase || isCollection)
+      ? { identity: null, detail: '' }
+      : recoverUserCollectionIdentity(
+        desc, download, downloads, evidence);
+    const identity = recovered.identity;
+    if (wizard.excludeBaseAndPrerequisites
+      && isUniversalPrerequisite(desc, identity,
+        prerequisiteMembership)) {
+      exclude('universal-prerequisite', 'Part of Fallout 34 '
+        + 'Prerequisites, assumed already installed.');
+      return;
+    }
+    if (wizard.excludeOptionalPrerequisites
+      && (optionalPrerequisiteFor(identity)
+        || isOptionalPrerequisiteMembership(desc, identity,
+          prerequisiteMembership))) {
+      exclude('optional-prerequisite', 'Optional-component '
+        + 'prerequisite; left out of player collections so no '
+        + 'mod is forced onto a recipient.');
+      return;
+    }
+    const external = normalizeExternalCollectionEntry(
+      (selection && selection.external)
+      || externalEntries[desc.id]);
+    const domainName = identity ? identity.domainName
+      : (origin === 'fo3' ? 'fallout3'
+        : origin === 'fnv' ? 'newvegas' : 'fallout4');
+    if (wizardCreate && !wizardIncludesDomain(wizard, domainName)) {
+      exclude('source-game-excluded',
+        `${originShortForDomain(domainName)} mods were turned off `
+          + 'in the collection setup wizard.');
+      return;
+    }
+    const record = records[desc.id] || {};
+    const plugins = [...new Set([
+      ...(Array.isArray(record.outputPlugins)
+        ? record.outputPlugins : []),
+      ...(desc.pluginNames || []),
+    ].map(String))];
+    const optional = selection && selection.optional !== undefined
+      ? !!selection.optional
+      : (choices[desc.id] !== undefined
+        ? !!choices[desc.id]
+        : (wizardCreate ? wizard.recommendedDefault : false));
+    const phase = selection && Number.isInteger(selection.phase)
+      ? selection.phase : 0;
+    if (external && (!identity || (selection
+      && selection.external) || externalEntries[desc.id])) {
+      // Creator-supplied external link: carried as a native
+      // browse/direct/manual source entry, never silently
+      // dropped and never dressed up as a Nexus identity.
+      const identityKey = `external:${domainName}:`
+        + `${name.toLowerCase()}|${external.url.toLowerCase()}`;
+      if (seenIdentity.has(identityKey)) {
+        exclude('duplicate-identity', 'Another copy of the same '
+          + 'external mod is already in the collection.');
+        return;
+      }
+      seenIdentity.add(identityKey);
+      const entry = {
+        localId: desc.id,
+        name,
+        author: attrs.author || attrs.uploader || '',
+        origin: originForDomain(domainName) || origin,
+        domainName,
+        modId: 0,
+        fileId: 0,
+        version: exactVersionString(attrs.version || attrs.modVersion),
+        optional,
+        phase,
+        updatePolicy: selection && selection.updatePolicy
+          ? selection.updatePolicy
+          : (wizardCreate
+            ? (wizard.exactVersionsOnly ? 'exact' : 'latest') : ''),
+        sourceType: external.mode,
+        url: external.url,
+        instructions: selection && selection.instructions !== undefined
+          ? selection.instructions : external.instructions,
+        installMode: (selection && selection.installMode) || 'fresh',
+        saveEdits: !!(selection && selection.saveEdits),
+        identityStatus: 'external-link',
+        identitySource: 'creator-url',
+        identitySourceLabel: 'creator-supplied download link',
+        plugins,
+      };
+      eligible.push(entry);
+      byLocalId.set(desc.id, entry);
+      return;
+    }
+    if (!identity) {
+      exclude('unknown-identity', recovered.detail
+        || 'No proven Nexus identity, so it cannot be carried. '
+          + 'Nothing was guessed.', {
+          needsUrl: true,
+          suggestedUrl: suggestedExternalUrl(desc),
+        });
+      return;
+    }
+    const identityKey = `${identity.domainName}:${identity.modId}`
+      + `:${identity.fileId || 'latest'}`;
+    if (seenIdentity.has(identityKey)) {
+      exclude('duplicate-identity', 'Another enabled copy of the '
+        + 'same Nexus file is already in the collection.');
+      return;
+    }
+    seenIdentity.add(identityKey);
+    const info = (download && download.modInfo) || {};
+    const version = exactVersionString(attrs.version
+      || attrs.modVersion || info.version || info.fileVersion
+      || (info.meta && (info.meta.fileVersion || info.meta.version))
+      || (info.meta && info.meta.details
+        && (info.meta.details.fileVersion
+          || info.meta.details.version))
+      || (info.nexus && (info.nexus.fileVersion
+        || info.nexus.version))
+      || identity.version || '');
+    const entry = {
+      localId: desc.id,
+      name,
+      author: attrs.author || attrs.uploader
+        || identity.author || '',
+      origin: originForDomain(identity.domainName) || origin,
+      domainName: identity.domainName,
+      modId: identity.modId,
+      fileId: identity.fileId,
+      version,
+      optional,
+      phase,
+      // Workshop per-mod policy wins; the wizard default is
+      // exact versions only unless the creator turned that off.
+      updatePolicy: selection && selection.updatePolicy
+        ? selection.updatePolicy
+        : (wizardCreate
+          ? (wizard.exactVersionsOnly ? 'exact' : 'latest') : ''),
+      sourceType: 'nexus',
+      url: '',
+      instructions: (selection && selection.instructions) || '',
+      installMode: (selection && selection.installMode) || 'fresh',
+      saveEdits: !!(selection && selection.saveEdits),
+      identityStatus: identity.fileId
+        ? 'exact-file' : 'mod-only-latest',
+      identitySource: identity.source || '',
+      identitySourceLabel: identity.label || '',
+      plugins,
+    };
+    eligible.push(entry);
+    byLocalId.set(desc.id, entry);
+  });
+  // Plugin load order: the stored order, filtered to plugins owned
+  // by included mods. Converted plugin names travel as-is; the
+  // recipient's conversion recreates the same names.
+  const ownerByPlugin = new Map();
+  eligible.forEach((entry) => {
+    entry.plugins.forEach((plugin) => {
+      ownerByPlugin.set(String(plugin).toLowerCase(), entry.localId);
+    });
+  });
+  const plugins = [];
+  if (!hasWizard || wizard.carryLoadOrder) {
+    const seenPlugins = new Set();
+    normalizeStoredLoadOrder(o.storedLoadOrder || [])
+      .forEach((entry) => {
+        const key = String(entry.name).toLowerCase();
+        if (!ownerByPlugin.has(key) || seenPlugins.has(key)) return;
+        seenPlugins.add(key);
+        plugins.push({ name: entry.name,
+          enabled: entry.enabled !== false });
+      });
+  }
+  // User before/after/conflicts rules, translated to portable
+  // references. Extension-managed rules and rules whose
+  // target is not a known included mod are dropped, never guessed.
+  const byIdentity = new Map(eligible.filter((e) => e.modId)
+    .map((entry) => [`${entry.domainName}:${entry.modId}`, entry]));
+  const byTag = new Map();
+  described.forEach((desc) => {
+    const entry = byLocalId.get(desc && desc.id);
+    if (!entry) return;
+    const attrs = ((desc.mod || {}).attributes) || {};
+    [].concat(attrs.referenceTag || [], attrs.referenceTags || [])
+      .forEach((tag) => { if (tag) byTag.set(tag, entry); });
+  });
+  const modRules = [];
+  const seenRules = new Set();
+  let droppedRules = 0;
+  if (!hasWizard || wizard.carryModRules) {
+    described.forEach((desc) => {
+      const source = byLocalId.get(desc && desc.id);
+      if (!source) return;
+      (((desc.mod || {}).rules) || []).forEach((rule) => {
+        if (!rule || !['before', 'after', 'conflicts']
+          .includes(rule.type)) return;
+        const reference = rule.reference || {};
+        if (isExtensionManagedRuleTag(reference.tag)) {
+          droppedRules += 1;
+          return;
+        }
+        let target = null;
+        const repo = reference.repo || {};
+        if (repo.modId) {
+          const domainName = normalizeNexusDomain(
+            repo.gameId || reference.gameId);
+          target = byIdentity.get(
+            `${domainName}:${Number(repo.modId)}`) || null;
+        }
+        if (!target && reference.tag) target = byTag.get(reference.tag);
+        if (!target && reference.logicalFileName) {
+          target = eligible.find((entry) => entry.localId
+            === reference.logicalFileName
+            || entry.name === reference.logicalFileName) || null;
+        }
+        if (!target || target.localId === source.localId) {
+          droppedRules += 1;
+          return;
+        }
+        const key = `${source.localId}|${rule.type}|${target.localId}`;
+        if (seenRules.has(key)) return;
+        seenRules.add(key);
+        modRules.push({
+          type: rule.type,
+          source: portableModReference(source),
+          reference: portableModReference(target),
+        });
+      });
+    });
+  }
+  return {
+    eligible,
+    excluded,
+    unknown: excluded.filter((e) => e.reason === 'unknown-identity'),
+    plugins,
+    modRules,
+    droppedRules,
+    runtime: classifyRuntime(o.fo4Version),
+    wizardSettings: hasWizard ? wizard : null,
+  };
+}
+function userCollectionInstructions() {
+  const lines = [
+    'Install Fallout 34 and the Fallout 34 Prerequisites '
+      + 'collection first, and finish the base conversion. This '
+      + 'collection assumes both are already in place and does '
+      + 'not carry them. Optional-component prerequisites are '
+      + 'also left out; nothing is forced onto this collection.',
+    '',
+    'Then install this collection from the Collections tab and '
+      + 'let every download finish. Fallout 3 / New Vegas mods '
+      + 'download as their original files; Vortex converts them '
+      + 'locally on Deploy / Play / Convert now, exactly like '
+      + 'mods you downloaded yourself. Fallout 4 mods install '
+      + 'as usual.',
+    '',
+    'Required mods install first. When they are done, Vortex '
+      + 'shows its collection-complete popup and asks about the '
+      + 'recommended mods: choose Install optional mods to get '
+      + 'them, or No Thanks to skip them.',
+  ];
+  lines.push('', 'Deploy, run Check setup on the Fallout 34 '
+    + 'tab, fix anything it lists, then Play from Vortex.');
+  return lines.join('\n');
+}
+function externalCollectionModEntry(entry) {
+  const external = normalizeExternalCollectionEntry({
+    mode: entry.sourceType, url: entry.url,
+    instructions: entry.instructions,
+  });
+  return {
+    name: entry.name,
+    version: entry.version || '',
+    ...(entry.author ? { author: entry.author } : {}),
+    optional: !!entry.optional,
+    domainName: entry.domainName,
+    phase: entry.phase || 0,
+    // Lets the exporter find the creator's local mod again;
+    // Vortex collection rules carry this as reference
+    // .logicalFileName.
+    logicalFileName: entry.localId || entry.name,
+    ...(external && external.instructions
+      ? { instructions: external.instructions } : {}),
+    source: {
+      type: external ? external.mode : 'browse',
+      url: external ? external.url : String(entry.url || ''),
+      ...(external && external.instructions
+        ? { instructions: external.instructions } : {}),
+      ...(['exact', 'latest', 'prefer'].includes(entry.updatePolicy)
+        ? { updatePolicy: entry.updatePolicy } : {}),
+    },
+  };
+}
+function collectionInstructionsForWizard(wizardSettings,
+  customInstructions) {
+  const wizard = wizardSettings
+    ? normalizeCollectionWizardSettings(wizardSettings) : null;
+  const custom = String(customInstructions || '').trim();
+  const base = userCollectionInstructions();
+  if (wizard && wizard.instructionsTemplate === 'custom') {
+    return custom;
+  }
+  if (!custom) return base;
+  // Native-tab edits / exports already carrying the assumed
+  // text must not duplicate it.
+  if (custom.includes(base)
+    || custom.includes('Prerequisites collection first')) {
+    return custom;
+  }
+  return `${custom}\n\n${base}`;
+}
+function buildUserCollectionManifest(capture, meta) {
+  const m = meta || {};
+  const name = String(m.name || '').trim() || 'My Fallout 34 Collection';
+  const author = String(m.author || '').trim() || 'Fallout 34 player';
+  const description = String(m.description || '').trim();
+  const runtime = (capture && capture.runtime)
+    || classifyRuntime(m.fo4Version);
+  const wizard = (m.wizardSettings || (capture
+    && capture.wizardSettings))
+    ? normalizeCollectionWizardSettings(
+      m.wizardSettings || capture.wizardSettings)
+    : null;
+  const instructions = collectionInstructionsForWizard(
+    wizard, m.instructions);
+  return {
+    info: {
+      author,
+      authorUrl: '',
+      name,
+      description: [description, instructions].filter(Boolean).join('\n\n'),
+      installInstructions: instructions,
+      // Precedent from the Prerequisites collection: there is no
+      // nexusmods.com/fallout34, so the manifest domain is
+      // fallout4 while member sources span all three domains.
+      domainName: 'fallout4',
+      gameVersions: runtime.version ? [runtime.version] : [],
+    },
+    mods: ((capture && capture.eligible) || []).map((entry) => (
+      entry.modId
+        ? collectionModEntry(entry.name, entry.domainName, entry.modId,
+          entry.updatePolicy === 'latest' ? 0 : entry.fileId,
+          entry.optional, entry.phase || 0, entry.version,
+          entry.author || undefined,
+          entry.updatePolicy || undefined,
+          entry.localId || undefined)
+        : externalCollectionModEntry(entry))),
+    modRules: (capture && capture.modRules) || [],
+    plugins: [],
+    pluginRules: { plugins: [], groups: [] },
+    collectionConfig: {
+      recommendNewProfile: true,
+      referenceTagScheme: 'v1',
+    },
+    fallout34: {
+      version: 1,
+      runtimeKey: runtime.key,
+      plugins: (capture && capture.plugins) || [],
+      // Creator wizard choices travel with the collection so an
+      // import/export round trip preserves them.
+      ...(wizard ? { wizard } : {}),
+    },
+  };
+}
+function validateUserCollectionManifest(manifest) {
+  const errors = [];
+  if (!manifest || typeof manifest !== 'object'
+    || Array.isArray(manifest)) {
+    return { ok: false, errors: ['collection.json is not an object.'] };
+  }
+  const info = manifest.info || {};
+  if (!String(info.name || '').trim()) {
+    errors.push('Collection has no name (info.name).');
+  }
+  if (!Array.isArray(manifest.mods) || !manifest.mods.length) {
+    errors.push('Collection lists no mods.');
+  } else {
+    manifest.mods.forEach((mod, i) => {
+      const label = (mod && mod.name) || `mod #${i + 1}`;
+      if (!mod || typeof mod !== 'object') {
+        errors.push(`${label}: not an object.`);
+        return;
+      }
+      if (!USER_COLLECTION_DOMAINS.includes(mod.domainName)) {
+        errors.push(`${label}: domain "${mod.domainName}" is not `
+          + 'fallout3, newvegas or fallout4.');
+      }
+      const source = mod.source || {};
+      if (source.type === 'nexus') {
+        if (!Number.isInteger(Number(source.modId))
+          || Number(source.modId) <= 0) {
+          errors.push(`${label}: no Nexus mod id.`);
+        }
+        if (source.fileId !== undefined
+          && (!Number.isInteger(Number(source.fileId))
+            || Number(source.fileId) <= 0)) {
+          errors.push(`${label}: invalid Nexus file id.`);
+        }
+      } else if (['browse', 'direct', 'manual'].includes(source.type)) {
+        if (!normalizeExternalCollectionEntry(source)) {
+          errors.push(`${label}: external source has no valid `
+            + 'http(s) download URL.');
+        }
+      } else {
+        errors.push(`${label}: source type "${source.type}" is not `
+          + 'nexus, browse, direct or manual.');
+      }
+    });
+  }
+  if (manifest.modRules !== undefined
+    && !Array.isArray(manifest.modRules)) {
+    errors.push('modRules is not a list.');
+  }
+  const f34 = manifest.fallout34;
+  if (f34 !== undefined) {
+    if (!f34 || typeof f34 !== 'object' || f34.version !== 1) {
+      errors.push('fallout34 block is not version 1.');
+    } else {
+      if (f34.plugins !== undefined && !Array.isArray(f34.plugins)) {
+        errors.push('fallout34.plugins is not a list.');
+      }
+      if (f34.optionalComponents !== undefined
+        && !Array.isArray(f34.optionalComponents)) {
+        errors.push('fallout34.optionalComponents is not a list.');
+      }
+      if (f34.wizard !== undefined
+        && (!f34.wizard || typeof f34.wizard !== 'object'
+          || Array.isArray(f34.wizard))) {
+        errors.push('fallout34.wizard is not an object.');
+      }
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+// Minimal zip reader for imported collections: central-directory
+// based, STORE and DEFLATE entries, CRC verified. Only the entries
+// we ask for are inflated by callers; names are never written to
+// disk, so a hostile archive cannot traverse anywhere.
+function parseZipEntries(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 22) {
+    throw new Error('File is too small to be a zip archive.');
+  }
+  let eocd = -1;
+  const scanFloor = Math.max(0, buffer.length - 22 - 65536);
+  for (let i = buffer.length - 22; i >= scanFloor; i -= 1) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('No zip end-of-directory found.');
+  const count = buffer.readUInt16LE(eocd + 10);
+  let offset = buffer.readUInt32LE(eocd + 16);
+  const entries = new Map();
+  for (let n = 0; n < count; n += 1) {
+    if (offset + 46 > buffer.length
+      || buffer.readUInt32LE(offset) !== 0x02014b50) {
+      throw new Error('Zip central directory is corrupt.');
+    }
+    const method = buffer.readUInt16LE(offset + 10);
+    const crc = buffer.readUInt32LE(offset + 16);
+    const compressedSize = buffer.readUInt32LE(offset + 20);
+    const nameLength = buffer.readUInt16LE(offset + 28);
+    const extraLength = buffer.readUInt16LE(offset + 30);
+    const commentLength = buffer.readUInt16LE(offset + 32);
+    const localOffset = buffer.readUInt32LE(offset + 42);
+    const name = buffer.toString('utf8', offset + 46,
+      offset + 46 + nameLength).replace(/\\/g, '/')
+      .replace(/^\.\//, '');
+    if (localOffset + 30 > buffer.length
+      || buffer.readUInt32LE(localOffset) !== 0x04034b50) {
+      throw new Error(`Zip entry "${name}" is corrupt.`);
+    }
+    const localNameLength = buffer.readUInt16LE(localOffset + 26);
+    const localExtraLength = buffer.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + localNameLength
+      + localExtraLength;
+    const compressed = buffer.subarray(dataStart,
+      dataStart + compressedSize);
+    if (compressed.length !== compressedSize) {
+      throw new Error(`Zip entry "${name}" is truncated.`);
+    }
+    entries.set(name, { method, crc, compressed });
+    offset += 46 + nameLength + extraLength + commentLength;
+  }
+  const read = (name) => {
+    const entry = entries.get(name);
+    if (!entry) return null;
+    let data;
+    if (entry.method === 0) data = Buffer.from(entry.compressed);
+    else if (entry.method === 8) {
+      data = zlib.inflateRawSync(entry.compressed);
+    } else {
+      throw new Error(`Zip entry "${name}" uses unsupported `
+        + `compression method ${entry.method}.`);
+    }
+    if (crc32(data) !== entry.crc) {
+      throw new Error(`Zip entry "${name}" failed its CRC check.`);
+    }
+    return data;
+  };
+  return { names: [...entries.keys()], read };
+}
+function parseUserCollectionImport(buffer) {
+  if (!Buffer.isBuffer(buffer) || !buffer.length) {
+    throw new Error('Import file is empty.');
+  }
+  const isZip = buffer.length >= 4
+    && buffer.readUInt32LE(0) === 0x04034b50;
+  if (!isZip) {
+    let manifest;
+    try {
+      manifest = JSON.parse(buffer.toString('utf8'));
+    } catch (err) {
+      throw new Error('File is neither a collection zip nor '
+        + 'collection.json.');
+    }
+    return { manifest, gameart: null, sourceKind: 'json' };
+  }
+  const zip = parseZipEntries(buffer);
+  const manifestNames = zip.names.filter((name) => name === 'collection.json'
+    || name.endsWith('/collection.json'));
+  if (!manifestNames.length) {
+    throw new Error('Zip contains no collection.json.');
+  }
+  // Prefer the root entry; a single wrapping folder is accepted.
+  manifestNames.sort((a, b) => a.length - b.length);
+  const manifestName = manifestNames[0];
+  const prefix = manifestName.slice(0,
+    manifestName.length - 'collection.json'.length);
+  let manifest;
+  try {
+    manifest = JSON.parse(zip.read(manifestName).toString('utf8'));
+  } catch (err) {
+    throw new Error(`collection.json in the zip is not valid `
+      + `JSON (${err.message}).`);
+  }
+  let gameart = null;
+  try {
+    gameart = zip.read(`${prefix}gameart.jpg`)
+      || zip.read('gameart.jpg')
+      || zip.read(`${prefix}gameart.png`)
+      || zip.read('gameart.png');
+    if (gameart && isBundledGameart(gameart)) gameart = null;
+  } catch (err) { gameart = null; }
+  return { manifest, gameart, sourceKind: 'zip' };
+}
+
+// --- Collection art (v0.7.24 ) ---
+// Default is grey / no custom art. Only art the creator sets in
+// the Fallout 34 tab art editor (464x580, compressed JPEG) is
+// stored, in the collection staging folder as gameart.jpg, and
+// travels in the export zip. The bundled original art is no
+// longer stamped onto player collections.
+const COLLECTION_ART_WIDTH = 464;
+const COLLECTION_ART_HEIGHT = 580;
+// Industry-standard crop model (v0.7.28): fixed frame, image
+// cover-fits at zoom 1, offsets are image top-left in canvas
+// coordinates and always clamp so the frame stays covered.
+function clampCollectionArtCrop(imgWidth, imgHeight, zoom,
+  offsetX, offsetY) {
+  const z = Math.min(4, Math.max(1, Number(zoom) || 1));
+  const scale = Math.max(COLLECTION_ART_WIDTH / imgWidth,
+    COLLECTION_ART_HEIGHT / imgHeight) * z;
+  const width = imgWidth * scale;
+  const height = imgHeight * scale;
+  const clamp = (v, size, frame) => Math.min(0,
+    Math.max(frame - size, Number.isFinite(v) ? v : (frame - size) / 2));
+  return { zoom: z, scale, width, height,
+    offsetX: clamp(offsetX, width, COLLECTION_ART_WIDTH),
+    offsetY: clamp(offsetY, height, COLLECTION_ART_HEIGHT) };
+}
+function fitCollectionArtCrop(imgWidth, imgHeight) {
+  return clampCollectionArtCrop(imgWidth, imgHeight, 1,
+    undefined, undefined);
+}
+function panCollectionArtCrop(imgWidth, imgHeight, crop, dx, dy) {
+  return clampCollectionArtCrop(imgWidth, imgHeight, crop.zoom,
+    crop.offsetX + dx, crop.offsetY + dy);
+}
+function zoomCollectionArtCropAt(imgWidth, imgHeight, crop,
+  newZoom, focalX, focalY) {
+  const before = clampCollectionArtCrop(imgWidth, imgHeight,
+    crop.zoom, crop.offsetX, crop.offsetY);
+  const z = Math.min(4, Math.max(1, Number(newZoom) || 1));
+  const ratio = z / before.zoom;
+  // Keep the image point under the cursor/fingers stationary.
+  return clampCollectionArtCrop(imgWidth, imgHeight, z,
+    focalX - (focalX - before.offsetX) * ratio,
+    focalY - (focalY - before.offsetY) * ratio);
+}
+function collectionArtFileName(buffer) {
+  if (buffer && buffer.length > 3 && buffer[0] === 0xFF
+    && buffer[1] === 0xD8) return 'gameart.jpg';
+  return 'gameart.png';
+}
+function isBundledGameart(buffer) {
+  try {
+    const bundled = nodeFs.readFileSync(
+      path.join(__dirname, 'gameart.png'));
+    return !!buffer && buffer.equals(bundled);
+  } catch (err) { return false; }
+}
+// Custom art already in a staging dir: editor JPEG first, then
+// a legacy gameart.png only if it is not the bundled original.
+function readCustomCollectionArt(dir) {
+  if (!dir) return null;
+  for (const name of ['gameart.jpg', 'gameart.png']) {
+    try {
+      const data = nodeFs.readFileSync(path.join(dir, name));
+      if (data && data.length && !isBundledGameart(data)) {
+        return { name, data, path: path.join(dir, name) };
+      }
+    } catch (err) { /* absent */ }
+  }
+  return null;
+}
+function saveCollectionArt(api, collectionId, buffer) {
+  if (!isFallout34Active(api)) return { ok: false, reason: 'inactive' };
+  const staging = stagingPath(api);
+  if (!staging || !collectionId || !buffer || !buffer.length) {
+    return { ok: false, reason: 'no-staging-or-art' };
+  }
+  const dir = path.join(staging, collectionId);
+  const name = collectionArtFileName(buffer);
+  try {
+    nodeFs.mkdirSync(dir, { recursive: true });
+    nodeFs.writeFileSync(path.join(dir, name), buffer);
+    // One custom art file only; drop the other extension.
+    const other = name === 'gameart.jpg'
+      ? 'gameart.png' : 'gameart.jpg';
+    try { nodeFs.unlinkSync(path.join(dir, other)); } catch (e) {}
+  } catch (err) {
+    return { ok: false, reason: `write-failed: ${err.message || err}` };
+  }
+  const mods = (((api.getState().persistent || {}).mods || {})
+    [GAME_ID]) || {};
+  const collection = mods[collectionId];
+  if (collection && actions
+    && typeof actions.setModAttribute === 'function') {
+    const wizard = normalizeCollectionWizardSettings({
+      ...(collectionWizardSettings(api, collection) || {}),
+      art: 'custom',
+    });
+    api.store.dispatch(actions.setModAttribute(
+      GAME_ID, collectionId, 'pictureUrl', path.join(dir, name)));
+    api.store.dispatch(actions.setModAttribute(
+      GAME_ID, collectionId, 'f34WizardSettings', wizard));
+    const byCollection = {
+      ...(getPersistent(api).collectionWizardByCollection || {}),
+      [collectionId]: wizard,
+    };
+    setPersistent(api, 'collectionWizardByCollection', byCollection);
+  }
+  return { ok: true, path: path.join(dir, name), name };
+}
+function resetCollectionArt(api, collectionId) {
+  if (!isFallout34Active(api)) return { ok: false, reason: 'inactive' };
+  const staging = stagingPath(api);
+  if (staging && collectionId) {
+    const dir = path.join(staging, collectionId);
+    ['gameart.jpg', 'gameart.png'].forEach((name) => {
+      try { nodeFs.unlinkSync(path.join(dir, name)); } catch (e) {}
+    });
+  }
+  const mods = (((api.getState().persistent || {}).mods || {})
+    [GAME_ID]) || {};
+  const collection = mods[collectionId];
+  if (collection && actions
+    && typeof actions.setModAttribute === 'function') {
+    const wizard = normalizeCollectionWizardSettings({
+      ...(collectionWizardSettings(api, collection) || {}),
+      art: 'none',
+    });
+    api.store.dispatch(actions.setModAttribute(
+      GAME_ID, collectionId, 'pictureUrl', ''));
+    api.store.dispatch(actions.setModAttribute(
+      GAME_ID, collectionId, 'f34WizardSettings', wizard));
+    const byCollection = {
+      ...(getPersistent(api).collectionWizardByCollection || {}),
+      [collectionId]: wizard,
+    };
+    setPersistent(api, 'collectionWizardByCollection', byCollection);
+  }
+  return { ok: true };
+}
+function buildUserCollectionExport(manifest, gameart) {
+  const entries = [{
+    name: 'collection.json',
+    data: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'),
+  }];
+  if (gameart && gameart.length) {
+    entries.push({ name: collectionArtFileName(gameart), data: gameart });
+  }
+  return buildStoredZip(entries);
+}
+function userCollectionExportFileName(name, now) {
+  const d = now || new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `Fallout34-Collection-${userCollectionSlug(name)}-`
+    + `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`
+    + `-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
+    + '.zip';
+}
+function workshopCollections(api) {
+  const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID])
+    || {};
+  return Object.values(mods).filter((mod) => mod
+    && mod.type === 'collection'
+    && mod.attributes && mod.attributes.editable === true
+    && mod.id !== COLLECTION_MOD_ID);
+}
+function ruleReferenceIdentity(rule) {
+  const ref = (rule && rule.reference) || {};
+  const repo = ref.repo || {};
+  const extra = (rule && rule.extra) || {};
+  const modId = positiveIdentityId(repo.modId || extra.modId);
+  const domainName = validIdentityDomain(repo.gameId || extra.gameId
+    || ref.gameId);
+  if (!modId || !domainName) return null;
+  return { domainName, modId,
+    fileId: positiveIdentityId(repo.fileId || extra.fileId) };
+}
+function resolveWorkshopRuleTarget(rule, described, downloads) {
+  const ref = (rule && rule.reference) || {};
+  const exactIds = [ref.id, ref.idHint, ref.logicalFileName]
+    .filter(Boolean).map(String);
+  let matches = described.filter((d) => exactIds.includes(d.id));
+  if (matches.length === 1) return { desc: matches[0] };
+  if (matches.length > 1) return { ambiguous: true };
+  if (ref.tag) {
+    matches = described.filter((d) => {
+      const attrs = ((d.mod || {}).attributes) || {};
+      return [].concat(attrs.referenceTag || [],
+        attrs.referenceTags || []).includes(ref.tag);
+    });
+    if (matches.length === 1) return { desc: matches[0] };
+    if (matches.length > 1) return { ambiguous: true };
+  }
+  const wanted = ruleReferenceIdentity(rule);
+  if (wanted) {
+    matches = described.filter((d) => {
+      const mod = d.mod || {};
+      const identity = userCollectionIdentity(d,
+        mod.archiveId ? downloads[mod.archiveId] : null, downloads);
+      return identity && identity.domainName === wanted.domainName
+        && identity.modId === wanted.modId
+        && (!wanted.fileId || !identity.fileId
+          || identity.fileId === wanted.fileId);
+    });
+    if (matches.length === 1) return { desc: matches[0] };
+    if (matches.length > 1) {
+      const exactFile = matches.filter((d) => {
+        const mod = d.mod || {};
+        const identity = userCollectionIdentity(d,
+          mod.archiveId ? downloads[mod.archiveId] : null, downloads);
+        return wanted.fileId && identity
+          && identity.fileId === wanted.fileId;
+      });
+      if (exactFile.length === 1) return { desc: exactFile[0] };
+      return { ambiguous: true };
+    }
+  }
+  const label = ref.description || (rule.extra && rule.extra.name) || '';
+  if (label) {
+    matches = described.filter((d) => {
+      const attrs = ((d.mod || {}).attributes) || {};
+      return d.id === label || attrs.name === label
+        || attrs.logicalFileName === label;
+    });
+    if (matches.length === 1) return { desc: matches[0] };
+    if (matches.length > 1) return { ambiguous: true };
+  }
+  return {};
+}
+function nativeVersionMatchPolicy(ref) {
+  const match = ref && ref.versionMatch;
+  if (match === '*') return 'latest';
+  if (typeof match === 'string' && match.endsWith('+prefer')) {
+    return 'prefer';
+  }
+  if (typeof match === 'string' && match) return 'exact';
+  return '';
+}
+function workshopRuleUpdatePolicy(rule) {
+  const extra = (rule && rule.extra) || {};
+  const ref = (rule && rule.reference) || {};
+  const policy = extra.updatePolicy
+    || (extra.source && extra.source.updatePolicy) || '';
+  // v0.7.26 (live test): an authoring rule (reference.id) is the
+  // native Mods-tab edit surface. Its versionMatch is the
+  // creator's current choice and wins over the wizard policy
+  // stamped in extra at create/update time; otherwise the
+  // restart repair re-applied wizard exact over a native
+  // Latest edit. Portable/recipient rules keep extra policy
+  // first so the pre-v0.7.20 stale-'*' repair still works.
+  if (ref.id) {
+    return nativeVersionMatchPolicy(ref)
+      || (['exact', 'latest', 'prefer'].includes(policy)
+        ? policy : '');
+  }
+  if (['exact', 'latest', 'prefer'].includes(policy)) return policy;
+  return nativeVersionMatchPolicy(ref);
+}
+// External source carried on a Workshop rule, in any of the
+// shapes Vortex or this extension writes: downloadHint
+// {mode,url,instructions}, extra.source {type,url,instructions},
+// or extra.url + extra.instructions with an external marker.
+function workshopRuleExternalEntry(rule) {
+  const extra = (rule && rule.extra) || {};
+  const hint = (rule && rule.downloadHint) || {};
+  const source = extra.source || {};
+  const candidates = [
+    { mode: hint.mode, url: hint.url,
+      instructions: hint.instructions },
+    { mode: source.type, url: source.url,
+      instructions: source.instructions },
+  ];
+  if (extra.f34ExternalSource) {
+    candidates.push({ mode: extra.f34ExternalSource,
+      url: extra.url, instructions: extra.instructions });
+  }
+  for (const candidate of candidates) {
+    // Explicit external mode only: a Nexus source also carries
+    // a URL and must never be mistaken for a browse entry.
+    if (!['browse', 'direct', 'manual'].includes(candidate.mode)) {
+      continue;
+    }
+    const entry = normalizeExternalCollectionEntry(candidate);
+    if (entry) return entry;
+  }
+  return null;
+}
+function workshopCollectionSelection(collection, described, downloads) {
+  const selected = {};
+  const unresolved = [];
+  const externalUnresolved = [];
+  const nativeConfig = ((collection && collection.attributes)
+    || {}).collection || {};
+  ((collection && collection.rules) || []).forEach((rule) => {
+    if (!rule || !['requires', 'recommends'].includes(rule.type)) return;
+    // v0.7.26 audit: native Source/Instructions edits live in
+    // attributes.collection keyed by local id and are
+    // authoritative over rule downloadHint/extra copies.
+    const ruleLocalId = rule.reference && rule.reference.id;
+    const configSource = ruleLocalId && nativeConfig.source
+      ? nativeConfig.source[ruleLocalId] : null;
+    const external = configSource
+      ? (['browse', 'direct', 'manual'].includes(configSource.type)
+        ? normalizeExternalCollectionEntry({
+          mode: configSource.type, url: configSource.url,
+          instructions: configSource.instructions })
+        : null)
+      : workshopRuleExternalEntry(rule);
+    const resolved = resolveWorkshopRuleTarget(
+      rule, described, downloads || {});
+    const phase = Number.isInteger(rule.phase) ? rule.phase
+      : (Number.isInteger(rule.extra && rule.extra.phase)
+        ? rule.extra.phase : 0);
+    if (!resolved.desc) {
+      if (external && !resolved.ambiguous) {
+        // The rule itself carries everything an external entry
+        // needs, so it is preserved on export even when the
+        // creator's local mod is not installed here.
+        const ref = rule.reference || {};
+        const extra = rule.extra || {};
+        const domainName = validIdentityDomain(
+          extra.domainName || ref.gameId) || 'fallout4';
+        externalUnresolved.push({
+          localId: ref.logicalFileName || extra.name
+            || ref.description || 'External mod',
+          name: ref.description || extra.name || 'External mod',
+          author: extra.author || extra.uploader || '',
+          origin: originForDomain(domainName),
+          domainName,
+          modId: 0,
+          fileId: 0,
+          version: extra.version && extra.version !== 'latest'
+            ? String(extra.version) : '',
+          optional: rule.type === 'recommends',
+          phase,
+          updatePolicy: workshopRuleUpdatePolicy(rule),
+          sourceType: external.mode,
+          url: external.url,
+          instructions: external.instructions,
+          identityStatus: 'external-link',
+          identitySource: 'workshop-rule',
+          identitySourceLabel: 'external download link on the '
+            + 'Workshop entry',
+          plugins: [],
+        });
+        return;
+      }
+      unresolved.push({
+        name: (rule.reference && rule.reference.description)
+          || (rule.extra && rule.extra.name) || 'Unknown mod',
+        reason: resolved.ambiguous
+          ? 'ambiguous-local-mod' : 'local-mod-not-found',
+        detail: resolved.ambiguous
+          ? 'More than one installed mod matches this Workshop '
+            + 'entry, so it was excluded rather than guessed.'
+          : 'The installed mod for this Workshop entry could not '
+            + 'be found, so it was excluded.',
+      });
+      return;
+    }
+    selected[resolved.desc.id] = {
+      optional: rule.type === 'recommends',
+      phase,
+      updatePolicy: workshopRuleUpdatePolicy(rule),
+      ...(external ? { external } : {}),
+      ...(nativeConfig.instructions
+        && typeof nativeConfig.instructions[resolved.desc.id]
+          === 'string'
+        ? { instructions:
+            nativeConfig.instructions[resolved.desc.id] } : {}),
+      ...(nativeConfig.installMode
+        && nativeConfig.installMode[resolved.desc.id]
+        ? { installMode:
+            nativeConfig.installMode[resolved.desc.id] } : {}),
+      ...(nativeConfig.saveEdits
+        && nativeConfig.saveEdits[resolved.desc.id] !== undefined
+        ? { saveEdits:
+            !!nativeConfig.saveEdits[resolved.desc.id] } : {}),
+    };
+  });
+  return { selected, unresolved, externalUnresolved };
+}
+// Wizard choices stored on a collection: attributes first (they
+// travel with Workshop clone), then the persistent per-collection
+// map. Null for a plain native Workshop collection.
+function collectionWizardSettings(api, collection) {
+  const attrs = (collection && collection.attributes) || {};
+  if (attrs.f34WizardSettings
+    && typeof attrs.f34WizardSettings === 'object') {
+    return normalizeCollectionWizardSettings(attrs.f34WizardSettings);
+  }
+  if (api && collection && collection.id) {
+    const byCollection = getPersistent(api)
+      .collectionWizardByCollection || {};
+    if (byCollection[collection.id]) {
+      return normalizeCollectionWizardSettings(
+        byCollection[collection.id]);
+    }
+  }
+  return null;
+}
+function identityEvidenceForDescribed(api, described, downloads,
+  includeIds) {
+  const identityEvidenceByLocalId = {};
+  described.forEach((desc) => {
+    if (!desc || desc.id === BASE_MOD_ID
+      || (desc.mod && desc.mod.type === 'collection')) return;
+    if (includeIds && !includeIds[desc.id]) return;
+    const mod = desc.mod || {};
+    const download = mod.archiveId ? downloads[mod.archiveId] : null;
+    const preliminary = recoverUserCollectionIdentity(
+      desc, download, downloads, []);
+    if (preliminary.identity && preliminary.identity.fileId) return;
+    const evidence = [
+      ...identityEvidenceInModDir(desc.dir),
+      ...identityEvidenceInDownloadDirs(api, desc),
+    ];
+    if (evidence.length) identityEvidenceByLocalId[desc.id] = evidence;
+  });
+  return identityEvidenceByLocalId;
+}
+function captureWorkshopCollection(api, collectionId) {
+  const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID])
+    || {};
+  const collection = mods[collectionId];
+  if (!collection || collection.type !== 'collection') {
+    return { ok: false, reason: 'collection-not-found' };
+  }
+  const profile = activeFallout34Profile(api);
+  const settings = getSettings(api);
+  const described = describeMods(api, profile ? profile.id : undefined);
+  const downloads = downloadRecords(api);
+  const { selected, unresolved, externalUnresolved } =
+    workshopCollectionSelection(collection, described, downloads);
+  const records = getPersistent(api).conversionRecords || {};
+  const storedLoadOrder = storedLoadOrderForProfile(
+    getPersistent(api), profile ? profile.id : '');
+  const identityEvidenceByLocalId = identityEvidenceForDescribed(
+    api, described, downloads, selected);
+  const wizardSettings = collectionWizardSettings(api, collection);
+  const capture = captureUserCollection({
+    described, downloads, identityEvidenceByLocalId, records,
+    storedLoadOrder, selected,
+    fo4Version: getFo4Version(settings.dedicatedFo4Path),
+    // Export mode: creator wizard exemptions and carry choices
+    // are respected, but Workshop per-mod edits win over the
+    // creation defaults. A plain native collection gets the
+    // default exclusions.
+    wizardSettings: wizardSettings || undefined,
+    wizardMode: 'export',
+  });
+  (externalUnresolved || []).forEach((entry) => {
+    capture.eligible.push(entry);
+  });
+  capture.excluded.push(...unresolved.map((entry) => ({
+    localId: '', origin: '', ...entry })));
+  capture.unknown = capture.excluded.filter(
+    (e) => e.reason === 'unknown-identity'
+      || e.reason === 'local-mod-not-found'
+      || e.reason === 'ambiguous-local-mod');
+  const attrs = collection.attributes || {};
+  const stagingDir = stagingPath(api);
+  const hasCustomArt = stagingDir && readCustomCollectionArt(
+    path.join(stagingDir, collectionId));
+  const effectiveWizard = wizardSettings
+    ? normalizeCollectionWizardSettings({ ...wizardSettings,
+      art: hasCustomArt ? 'custom' : 'none' }) : wizardSettings;
+  const meta = {
+    name: attrs.name || collection.id,
+    author: attrs.author || attrs.uploader || '',
+    description: attrs.description || attrs.shortDescription || '',
+    instructions: ((attrs.collection || {}).installInstructions
+      || attrs.installInstructions || ''),
+    wizardSettings: effectiveWizard,
+  };
+  return { ok: true, capture, profile, collection, meta, selected,
+    wizardSettings };
+}
+// Identity pre-stamping: native Workshop export (deduceSource)
+// hard-fails when attributes lack source/modId/fileId. Stamp only
+// identities already proven by the recovery chain; conflicts and
+// unknowns are left untouched and excluded plainly at export.
+function stampRecoveredIdentities(api, capture) {
+  let stamped = 0;
+  if (!actions || typeof actions.setModAttribute !== 'function') {
+    return stamped;
+  }
+  const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID])
+    || {};
+  ((capture && capture.eligible) || []).forEach((entry) => {
+    // External entries have no Nexus identity to stamp.
+    if (!entry.modId) return;
+    const mod = mods[entry.localId];
+    if (!mod) return;
+    const attrs = mod.attributes || {};
+    const wanted = {
+      source: 'nexus',
+      domainName: entry.domainName,
+      downloadGame: entry.domainName,
+      modId: entry.modId,
+      ...(entry.fileId ? { fileId: entry.fileId } : {}),
+    };
+    Object.entries(wanted).forEach(([key, value]) => {
+      if (attrs[key] !== value) {
+        api.store.dispatch(actions.setModAttribute(
+          GAME_ID, entry.localId, key, value));
+        stamped += 1;
+      }
+    });
+  });
+  return stamped;
+}
+// v0.7.32 export UX: native Vortex api.selectDir folder
+// picker (IExtensionApi.selectDir -> Electron openDirectory),
+// defaulting to Downloads; cancelling exports nothing.
+// Notification action uses Electron shell.showItemInFolder,
+// falling back to Explorer /select (same route as Open log
+// location), never silent on failure.
+function openExportedCollectionLocation(api, filePath, hooks) {
+  const h = hooks || {};
+  const openers = h.openers || [
+    () => {
+      const electron = require('electron');
+      if (electron && electron.shell
+        && typeof electron.shell.showItemInFolder === 'function') {
+        electron.shell.showItemInFolder(filePath);
+        return Promise.resolve();
+      }
+      throw new Error('electron shell unavailable');
+    },
+    () => {
+      const child = childProcess.spawn('explorer.exe',
+        [`/select,${filePath}`], { detached: true, stdio: 'ignore' });
+      child.unref();
+      return Promise.resolve();
+    },
+  ];
+  const tryNext = (i) => {
+    if (i >= openers.length) {
+      log('warn', 'fallout34: Open file location failed',
+        { path: filePath });
+      try {
+        api.sendNotification({
+          id: 'fallout34-collection-export-location',
+          type: 'warning', title: 'Collection exported',
+          message: 'Could not open the file location.',
+        });
+      } catch (err) { /* best effort */ }
+      return Promise.resolve('');
+    }
+    return Promise.resolve().then(() => openers[i](filePath))
+      .then(() => filePath).catch(() => tryNext(i + 1));
+  };
+  return tryNext(0);
+}
+async function exportWorkshopCollectionInteractive(api, collectionId,
+  opts) {
+  const o = opts || {};
+  if (!isFallout34Active(api)) return { ok: false, reason: 'inactive' };
+  if (o.dir) return exportWorkshopCollection(api, collectionId, o);
+  const selectDir = o.selectDir
+    || (api && typeof api.selectDir === 'function'
+      ? (options) => api.selectDir(options) : null);
+  if (!selectDir) return exportWorkshopCollection(api, collectionId, o);
+  let dir = '';
+  try {
+    dir = await selectDir({
+      title: 'Choose where to export the collection',
+      defaultPath: o.defaultDir || userDownloadsDir(),
+    });
+  } catch (err) { dir = ''; }
+  if (!dir || typeof dir !== 'string') {
+    return { ok: false, reason: 'cancelled' };
+  }
+  if (!isFallout34Active(api)) return { ok: false, reason: 'inactive' };
+  return exportWorkshopCollection(api, collectionId, { ...o, dir });
+}
+function exportWorkshopCollection(api, collectionId, opts) {
+  const o = opts || {};
+  if (!isFallout34Active(api)) return { ok: false, reason: 'inactive' };
+  const prepared = captureWorkshopCollection(api, collectionId);
+  if (!prepared.ok) {
+    api.sendNotification({
+      id: 'fallout34-collection-export', type: 'warning',
+      title: 'Collection export failed',
+      message: 'That Workshop collection could not be found. '
+        + 'Open Collections > Workshop and try again.',
+    });
+    return { ok: false, reason: prepared.reason };
+  }
+  const { capture, meta } = prepared;
+  stampRecoveredIdentities(api, capture);
+  if (capture.excluded.length) {
+    api.sendNotification({
+      id: 'fallout34-collection-export-excluded', type: 'warning',
+      title: 'Some Workshop entries were left out',
+      message: capture.excluded.map(
+        (e) => `${e.name} (${e.reason})`).join('; ')
+        + '. Nothing was guessed or forced.',
+    });
+  }
+  if (!capture.eligible.length) {
+    api.sendNotification({
+      id: 'fallout34-collection-export', type: 'warning',
+      title: 'Nothing to put in a collection',
+      message: 'No Workshop entries could be carried. '
+        + 'Prerequisites, the base mod and other collections are '
+        + 'excluded by default, and a mod without Nexus identity '
+        + 'needs a creator-supplied download link (collection '
+        + 'setup wizard) to travel as an external entry.',
+    });
+    return { ok: false, reason: 'no-eligible-mods', capture };
+  }
+  const manifest = buildUserCollectionManifest(capture, meta);
+  // v0.7.24: default grey/no custom art. Only creator-set art
+  // from the Fallout 34 tab editor travels in the export.
+  const staging = stagingPath(api);
+  const customArt = staging
+    ? readCustomCollectionArt(path.join(staging, collectionId))
+    : null;
+  let gameart = o.gameart || (customArt ? customArt.data : null);
+  if (gameart && isBundledGameart(gameart)) gameart = null;
+  const bytes = buildUserCollectionExport(manifest, gameart);
+  const dir = o.dir || userDownloadsDir();
+  if (!dir) {
+    api.sendNotification({
+      id: 'fallout34-collection-export', type: 'warning',
+      title: 'Collection export failed',
+      message: 'Downloads folder not found.',
+    });
+    return { ok: false, reason: 'no-downloads-dir', capture, manifest };
+  }
+  nodeFs.mkdirSync(dir, { recursive: true });
+  const fileName = userCollectionExportFileName(manifest.info.name, o.now);
+  let filePath = path.join(dir, fileName);
+  let suffix = 2;
+  while (nodeFs.existsSync(filePath)) {
+    filePath = path.join(dir, fileName.replace(/\.zip$/, `-${suffix}.zip`));
+    suffix += 1;
+  }
+  nodeFs.writeFileSync(filePath, bytes);
+  // v0.7.32 : concise notification, no long path or
+  // recipient instructions; Open file location reveals zip.
+  api.sendNotification({
+    id: 'fallout34-collection-export', type: 'success',
+    title: `Collection exported: ${manifest.info.name}`,
+    message: `${capture.eligible.length} mods`,
+    actions: [{
+      title: 'Open file location',
+      action: (dismiss) => {
+        if (dismiss) dismiss();
+        openExportedCollectionLocation(api, filePath,
+          o.openLocationHooks);
+      },
+    }],
+  });
+  log('info', 'fallout34: Workshop collection exported',
+    { path: filePath, mods: capture.eligible.length,
+      unknown: capture.unknown.length });
+  return { ok: true, path: filePath, manifest, capture,
+    size: bytes.length };
+}
+
+// v0.7.18 (live 2026-12-17, wizard collection badge 13 / Mods
+// list empty): native ModsEditPage generateEntries drops a rule
+// when findModByRef fails AND reference.id/idHint are absent.
+// Cross-game FO3/FNV references fail findModByRef on the creator's
+// own machine, so every player-collection rule needs a stable
+// idHint: the matching installed mod's local id when identity
+// proves it, otherwise the rule tag itself (unique, stable, and
+// cannot collide with a real local mod id), which renders a
+// not-installed row instead of dropping the entry.
+function matchInstalledCollectionIdentity(installed, wanted) {
+  const list = installed || [];
+  if (wanted.modId) {
+    const same = list.filter((e) => e && e.id
+      && e.domainName === wanted.domainName
+      && Number(e.modId) === Number(wanted.modId));
+    if (wanted.fileId) {
+      const exact = same.filter(
+        (e) => Number(e.fileId) === Number(wanted.fileId));
+      if (exact.length === 1) return exact[0].id;
+      if (exact.length > 1) return '';
+    }
+    return same.length === 1 ? same[0].id : '';
+  }
+  const labels = [wanted.logicalFileName, wanted.name]
+    .filter(Boolean).map(String);
+  if (!labels.length) return '';
+  const same = list.filter((e) => e && e.id
+    && labels.some((label) => e.id === label
+      || e.logicalFileName === label || e.name === label));
+  const ids = [...new Set(same.map((e) => e.id))];
+  return ids.length === 1 ? ids[0] : '';
+}
+function installedCollectionIdentities(api) {
+  const mods = (((api.getState().persistent || {}).mods || {})
+    [GAME_ID]) || {};
+  const downloads = downloadRecords(api);
+  return Object.values(mods)
+    .filter((mod) => mod && mod.id && mod.type !== 'collection'
+      && mod.id !== BASE_MOD_ID)
+    .map((mod) => {
+      const attrs = mod.attributes || {};
+      const identity = userCollectionIdentity(
+        { id: mod.id, mod, origin: '' },
+        mod.archiveId ? downloads[mod.archiveId] : null, downloads);
+      return {
+        id: mod.id,
+        name: attrs.name || '',
+        logicalFileName: attrs.logicalFileName || '',
+        domainName: identity ? identity.domainName : '',
+        modId: identity ? identity.modId : 0,
+        fileId: identity ? identity.fileId : 0,
+        archiveId: mod.archiveId || '',
+        version: exactVersionString(attrs.version || attrs.modVersion),
+      };
+    });
+}
+// Repair collections created/imported before v0.7.18 (and upgrade
+// a tag fallback once the mod is installed): fill/upgrade only
+// missing or tag-derived idHints on our own user-collection
+// rules; a real local idHint is never overwritten. Idempotent:
+// unchanged state dispatches nothing.
+function userCollectionRuleKey(rule) {
+  const ref = (rule && rule.reference) || {};
+  const extra = (rule && rule.extra) || {};
+  return extra.f34Tag || ref.tag || '';
+}
+function editableCollectionConfig(manifest, rules) {
+  const config = {
+    collectionConfig: (manifest && manifest.collectionConfig) || {
+      recommendNewProfile: true, referenceTagScheme: 'v1' },
+    // Native Edit Collection > Collection Instructions reads
+    // attributes.collection.installInstructions (v0.7.21);
+    // attributes.installInstructions is the recipient/view copy.
+    installInstructions: (manifest && manifest.info
+      && manifest.info.installInstructions) || '',
+    installMode: {}, source: {}, instructions: {}, saveEdits: {},
+  };
+  (rules || []).forEach((rule) => {
+    const id = rule && rule.reference && rule.reference.id;
+    if (!id) return;
+    const extra = rule.extra || {};
+    const external = workshopRuleExternalEntry(rule);
+    config.installMode[id] = 'fresh';
+    config.source[id] = external
+      ? { type: external.mode, url: external.url,
+        ...(external.instructions
+          ? { instructions: external.instructions } : {}) }
+      : { type: 'nexus' };
+    config.instructions[id] = extra.instructions || '';
+    config.saveEdits[id] = false;
+  });
+  return config;
+}
+function mergeEditableCollectionConfig(existing, defaults, opts) {
+  if (!existing || typeof existing !== 'object'
+    || existing.mods || existing.info) return defaults;
+  // Existing native config is authoritative (v0.7.26 audit):
+  // unknown native keys (includedTools, rule, ...) survive so
+  // repair is idempotent instead of churning configs:1 on
+  // every activation (live log 2026-12-18).
+  const merged = { ...existing, ...defaults,
+    collectionConfig: existing.collectionConfig
+      || defaults.collectionConfig,
+    // Creator edits in the native instructions tab win; an
+    // absent field (pre-v0.7.21 config) repairs from defaults.
+    // Wizard update forces its chosen template text.
+    installInstructions: (opts && opts.forceInstallInstructions)
+      ? defaults.installInstructions
+      : (typeof existing.installInstructions === 'string'
+        && existing.installInstructions
+        ? existing.installInstructions
+        : defaults.installInstructions) };
+  ['installMode', 'source', 'instructions', 'saveEdits']
+    .forEach((key) => {
+      merged[key] = { ...(defaults[key] || {}),
+        ...((existing[key] && typeof existing[key] === 'object')
+          ? existing[key] : {}) };
+    });
+  // No external-source force (v0.7.26): an existing native
+  // Source edit wins over rule-derived defaults, exactly like
+  // installMode/instructions/saveEdits above. Defaults only
+  // fill ids the native config has never recorded.
+  return merged;
+}
+function authoringRuleFromPortable(rule, local, installedById) {
+  const extra = { ...(rule.extra || {}) };
+  const ref = rule.reference || {};
+  const tag = userCollectionRuleKey(rule);
+  if (tag) extra.f34Tag = tag;
+  const identity = ruleReferenceIdentity(rule);
+  if (identity) {
+    extra.modId = identity.modId;
+    if (identity.fileId) extra.fileId = identity.fileId;
+    extra.domainName = identity.domainName;
+  }
+  const policy = workshopRuleUpdatePolicy(rule);
+  if (policy) extra.updatePolicy = policy;
+  if (extra.source && typeof extra.source === 'object' && policy) {
+    extra.source = { ...extra.source, updatePolicy: policy };
+  }
+  const installed = installedById[local] || {};
+  const exact = exactVersionString(extra.version)
+    || exactVersionString(installed.version);
+  if (exact) extra.version = exact;
+  else if (policy === 'exact' || policy === 'prefer') {
+    delete extra.version;
+  }
+  // Authoring rules: preserve the native versionMatch exactly
+  // (Latest '*', exact string, prefer, or absent) — repair
+  // must never re-apply wizard policy over a Mods-tab edit.
+  // Portable rules: exact/prefer replace a stale pre-v0.7.20
+  // '*'; latest writes '*'.
+  const versionMatch = ref.id
+    ? (ref.versionMatch || undefined)
+    : (policy === 'latest' ? '*'
+      : (ref.versionMatch && ref.versionMatch !== '*'
+        ? ref.versionMatch
+        : (versionMatchForPolicy(policy, exact) || undefined)));
+  return {
+    type: rule.type,
+    phase: Number.isInteger(rule.phase) ? rule.phase : 0,
+    ...(rule.ignored !== undefined ? { ignored: rule.ignored } : {}),
+    ...(rule.downloadHint ? { downloadHint: rule.downloadHint } : {}),
+    reference: {
+      id: local,
+      ...(installed.archiveId
+        ? { archiveId: installed.archiveId } : {}),
+      idHint: local,
+      ...(versionMatch ? { versionMatch } : {}),
+    },
+    extra,
+  };
+}
+// Repair existing player collections. Editable Workshop
+// collections are rewritten to Vortex's native authoring shape
+// (id-only rules + attributes.collection config) when the local
+// mod resolves uniquely; unresolved rows stay portable/honest.
+// Recipient collections only gain/upgrade idHints. Idempotent.
+function syncUserCollectionRuleIdHints(api) {
+  const result = { collections: 0, repaired: 0, configs: 0 };
+  if (!isFallout34Active(api) || !actions
+    || typeof actions.addModRule !== 'function'
+    || typeof actions.removeModRule !== 'function') return result;
+  const mods = (((api.getState().persistent || {}).mods || {})
+    [GAME_ID]) || {};
+  const installed = installedCollectionIdentities(api);
+  const installedById = Object.fromEntries(
+    installed.map((e) => [e.id, e]));
+  Object.values(mods).forEach((mod) => {
+    if (!mod || mod.type !== 'collection' || !mod.attributes
+      || mod.attributes.f34UserCollection !== true) return;
+    result.collections += 1;
+    const editable = mod.attributes.editable === true;
+    const finalRules = [];
+    (Array.isArray(mod.rules) ? mod.rules : []).forEach((rule) => {
+      const ref = (rule && rule.reference) || {};
+      const key = userCollectionRuleKey(rule);
+      if (!['requires', 'recommends'].includes(rule.type)
+        || typeof key !== 'string'
+        || !key.startsWith(USER_COLLECTION_TAG_PREFIX)) {
+        finalRules.push(rule); return;
+      }
+      const identity = ruleReferenceIdentity(rule);
+      const matched = [ref.id, ref.idHint,
+        (rule.extra || {}).logicalFileName, ref.logicalFileName]
+        .find((id) => id && installedById[id])
+        || matchInstalledCollectionIdentity(installed, {
+          domainName: identity ? identity.domainName
+            : validIdentityDomain((rule.extra || {}).domainName
+              || ref.gameId),
+          modId: identity ? identity.modId : 0,
+          fileId: identity ? identity.fileId : 0,
+          logicalFileName: ref.logicalFileName || '',
+          name: ref.description || (rule.extra || {}).name || '',
+        });
+      let wanted = rule;
+      if (editable && matched) {
+        wanted = authoringRuleFromPortable(rule, matched,
+          installedById);
+      } else {
+        const policy = workshopRuleUpdatePolicy(rule);
+        const exact = exactVersionString((rule.extra || {}).version);
+        const reference = { ...ref };
+        let changed = false;
+        if ((policy === 'exact' || policy === 'prefer')
+          && ref.versionMatch === '*') {
+          const replacement = versionMatchForPolicy(policy, exact);
+          if (replacement) reference.versionMatch = replacement;
+          else delete reference.versionMatch;
+          changed = true;
+        }
+        if (!ref.id && !(ref.idHint && ref.idHint !== key)) {
+          const idHint = matched || key;
+          if (ref.idHint !== idHint) {
+            reference.idHint = idHint;
+            changed = true;
+          }
+        }
+        if (changed) {
+          wanted = { ...rule, reference,
+            extra: { ...(rule.extra || {}),
+              ...(exact ? { version: exact } : {}) } };
+          if (!exact && (policy === 'exact' || policy === 'prefer')) {
+            delete wanted.extra.version;
+          }
+        }
+      }
+      // v0.7.36: a Required member is mandatory; an ignored
+      // flag left by a cancelled/failed Resume filters the
+      // rule out of every later Resume (status Ignored
+      // forever, live 2026-12-18). Clear it, like the
+      // Prerequisites REACTOR fix. Recommended choices keep
+      // their ignored flag untouched.
+      if (wanted.type === 'requires' && wanted.ignored) {
+        wanted = { ...wanted };
+        delete wanted.ignored;
+      }
+      finalRules.push(wanted);
+      if (JSON.stringify(wanted) !== JSON.stringify(rule)) {
+        api.store.dispatch(actions.removeModRule(
+          GAME_ID, mod.id, rule));
+        api.store.dispatch(actions.addModRule(
+          GAME_ID, mod.id, wanted));
+        result.repaired += 1;
+      }
+    });
+    if (editable && typeof actions.setModAttribute === 'function') {
+      const defaults = editableCollectionConfig(
+        { info: { installInstructions:
+          mod.attributes.installInstructions || '' } }, finalRules);
+      const wanted = mergeEditableCollectionConfig(
+        mod.attributes.collection, defaults);
+      if (JSON.stringify(mod.attributes.collection)
+        !== JSON.stringify(wanted)) {
+        api.store.dispatch(actions.setModAttribute(
+          GAME_ID, mod.id, 'collection', wanted));
+        result.configs += 1;
+      }
+    }
+  });
+  // v0.7.36: repair pre-existing copies for collections
+  // imported before external/latest stamping existed. Members
+  // derive from the rules themselves, so no re-import is
+  // needed: tag the installed mod + archive and restore the
+  // source game on the archive's game list, or Resume
+  // downloads duplicates of mods already on the machine.
+  const stampMembers = [];
+  const seenTags = new Set();
+  Object.values(mods).forEach((mod) => {
+    if (!mod || mod.type !== 'collection' || !mod.attributes
+      || mod.attributes.f34UserCollection !== true) return;
+    (Array.isArray(mod.rules) ? mod.rules : []).forEach((rule) => {
+      if (!['requires', 'recommends'].includes(rule.type)) return;
+      const tag = userCollectionRuleKey(rule);
+      if (!tag || seenTags.has(tag)) return;
+      seenTags.add(tag);
+      const ref = rule.reference || {};
+      const extra = rule.extra || {};
+      const domain = validIdentityDomain(extra.domainName
+        || ref.gameId);
+      if (!domain) return;
+      const repo = ref.repo || {};
+      const modId = Number(extra.modId || repo.modId) || 0;
+      if (modId && repo.repository !== 'other') {
+        stampMembers.push({
+          name: extra.name || ref.description || '',
+          logicalFileName: extra.logicalFileName
+            || ref.logicalFileName || '',
+          domain,
+          modId,
+          fileId: extra.updatePolicy === 'latest' ? 0
+            : (Number(extra.fileId || repo.fileId) || 0),
+          version: extra.version === 'latest'
+            ? '' : (extra.version || ''),
+          optional: rule.type === 'recommends',
+          tag,
+          ambiguousVersion: false,
+        });
+      } else {
+        stampMembers.push({
+          external: true,
+          name: extra.name || ref.description || '',
+          logicalFileName: extra.logicalFileName
+            || ref.logicalFileName || ref.description || '',
+          domain,
+          version: extra.version === 'latest'
+            ? '' : (extra.version || ''),
+          url: (rule.downloadHint && rule.downloadHint.url)
+            || extra.url || '',
+          optional: rule.type === 'recommends',
+          tag,
+        });
+      }
+    });
+  });
+  if (stampMembers.length) {
+    stampCollectionMemberIdentity(api, null, stampMembers);
+  }
+  if (result.repaired || result.configs) {
+    log('info', 'fallout34: user collection authoring repair',
+      result);
+  }
+  return result;
+}
+// Dependency rules for an imported player collection: the generic
+// counterpart of collectionRules(), from the manifest alone, in
+// the f34-user-collection-* namespace so it can never collide
+// with (or satisfy) Prerequisites rules.
+function userCollectionRules(manifest, installed, opts) {
+  const name = ((manifest.info || {}).name) || 'collection';
+  return (manifest.mods || []).map((m) => {
+    const source = m.source || {};
+    const external = source.type !== 'nexus'
+      ? normalizeExternalCollectionEntry(source) : null;
+    const gameId = m.domainName === 'newvegas'
+      ? 'falloutnv' : m.domainName;
+    const instructions = (external && external.instructions)
+      || m.instructions || source.instructions || '';
+    const tag = external
+      ? externalEntryTag(name, m.domainName, m.name, external.url)
+      : userCollectionTag(name, m.domainName, source.modId,
+        source.fileId || 0);
+    const reference = {
+      description: m.name,
+      gameId,
+      tag,
+      // v0.7.18: see matchInstalledCollectionIdentity. The
+      // creator's local id travels in the manifest as
+      // logicalFileName, but is only used as idHint when this
+      // machine's installed identity proves the match; an
+      // unmatched recipient gets the tag, never a guessed
+      // local id that could bind an unrelated mod.
+      idHint: matchInstalledCollectionIdentity(installed, {
+        domainName: m.domainName,
+        modId: external ? 0 : source.modId,
+        fileId: external ? 0 : (source.fileId || 0),
+        logicalFileName: m.logicalFileName || '',
+        name: m.name,
+      }) || tag,
+    };
+    const policy = ['exact', 'latest', 'prefer']
+      .includes(source.updatePolicy) ? source.updatePolicy
+      : (external ? 'exact' : (source.fileId ? 'exact' : 'latest'));
+    const exactVersion = exactVersionString(m.version);
+    const versionMatch = versionMatchForPolicy(policy, exactVersion);
+    if (versionMatch) reference.versionMatch = versionMatch;
+    if (external) {
+      reference.logicalFileName = m.logicalFileName || m.name;
+    } else {
+      reference.repo = {
+        repository: 'nexus', gameId: m.domainName,
+        modId: String(source.modId),
+        // Latest deliberately carries no pinned file; exact with
+        // no known file still carries mod identity + exact
+        // versionMatch (or none), never '*'.
+        ...(source.fileId && policy !== 'latest'
+          ? { fileId: String(source.fileId) } : {}),
+        campaign: 'collection',
+      };
+    }
+    const portable = {
+      type: m.optional ? 'recommends' : 'requires',
+      reference,
+      phase: m.phase || 0,
+      // Native Vortex external-download mechanism: browse opens
+      // the page for the recipient to download from, direct
+      // downloads the URL, manual shows the instructions.
+      ...(external ? {
+        downloadHint: {
+          mode: external.mode,
+          url: external.url,
+          ...(instructions ? { instructions } : {}),
+        },
+      } : {}),
+      // No ignored flag on a fresh rule: undecided, exactly like
+      // a native collection rule. Only the recipient's own
+      // collection-complete choice may set it later.
+      extra: {
+        author: m.author || '',
+        uploader: m.author || '',
+        f34Tag: tag,
+        ...(external ? {} : { modId: source.modId,
+          ...(source.fileId ? { fileId: source.fileId } : {}) }),
+        gameId,
+        domainName: m.domainName,
+        f34Origin: originForDomain(m.domainName),
+        f34OriginLabel: originShortForDomain(m.domainName),
+        version: exactVersion || (policy === 'latest' ? 'latest' : ''),
+        url: external ? external.url
+          : (source.url
+            || `https://www.nexusmods.com/${m.domainName}`
+              + `/mods/${source.modId}?tab=files`
+              + (source.fileId ? `&file_id=${source.fileId}` : '')),
+        name: m.name,
+        ...(m.logicalFileName
+          ? { logicalFileName: m.logicalFileName } : {}),
+        phase: m.phase || 0,
+        optional: !!m.optional,
+        recommended: !!m.optional,
+        ...(external ? { source: { ...source } } : {}),
+        updatePolicy: policy,
+        ...(external ? {
+          f34ExternalSource: external.mode,
+          instructions,
+        } : {}),
+      },
+    };
+    if (!(opts && opts.editable)) return portable;
+    const installedById = Object.fromEntries(
+      (installed || []).map((e) => [e.id, e]));
+    const local = [m.logicalFileName, reference.idHint]
+      .find((id) => id && installedById[id]);
+    return local
+      ? authoringRuleFromPortable(portable, local, installedById)
+      : portable;
+  });
+}
+function userCollectionMembers(manifest) {
+  const name = ((manifest.info || {}).name) || 'collection';
+  // v0.7.36: EVERY member, not only pinned Nexus ones. Latest
+  // Nexus and external direct/browse/manual members were never
+  // stamped, so Resume treated pre-existing copies as absent
+  // and downloaded duplicates (live import 2026-12-18).
+  return (manifest.mods || []).map((m) => {
+    const source = m.source || {};
+    const external = source.type !== 'nexus'
+      ? (normalizeExternalCollectionEntry(source)
+        || { url: String(source.url || '') }) : null;
+    if (external) {
+      return {
+        external: true,
+        name: m.name,
+        logicalFileName: m.logicalFileName || m.name,
+        domain: m.domainName,
+        version: m.version || '',
+        url: external.url || '',
+        optional: !!m.optional,
+        tag: externalEntryTag(name, m.domainName, m.name,
+          external.url),
+      };
+    }
+    return {
+      name: m.name,
+      logicalFileName: m.logicalFileName || '',
+      domain: m.domainName,
+      modId: source.modId || 0,
+      fileId: source.fileId || 0,
+      version: m.version || '',
+      optional: !!m.optional,
+      tag: userCollectionTag(name, m.domainName, source.modId,
+        source.fileId || 0),
+      ambiguousVersion: false,
+    };
+  }).filter((m) => m.tag && (m.external || m.modId));
+}
+function userCollectionAttributes(manifest, dir, editable, collectionConfig) {
+  const info = manifest.info || {};
+  const wizard = manifest.fallout34 && manifest.fallout34.wizard
+    ? normalizeCollectionWizardSettings(manifest.fallout34.wizard)
+    : null;
+  return {
+    name: info.name,
+    author: info.author || 'Fallout 34 player',
+    uploader: info.author || 'Fallout 34 player',
+    source: 'other',
+    version: '1.0.0',
+    editable: editable === true,
+    pictureUrl: wizard && wizard.art === 'custom'
+      ? path.join(dir, nodeFs.existsSync(
+        path.join(dir, 'gameart.png'))
+        && !nodeFs.existsSync(path.join(dir, 'gameart.jpg'))
+        ? 'gameart.png' : 'gameart.jpg') : '',
+    shortDescription: 'Fallout 34 player collection',
+    description: info.description || '',
+    installInstructions: info.installInstructions || '',
+    f34UserCollection: true,
+    ...(editable === true && collectionConfig
+      ? { collection: collectionConfig } : {}),
+    ...(wizard ? { f34Wizard: true, f34WizardSettings: wizard }
+      : {}),
+  };
+}
+// Archive + real download record for an imported collection, the
+// generic counterpart of ensureCollectionArchive(): without an
+// archiveId the native Collections Resume button does nothing.
+function ensureUserCollectionArchive(api, modId, manifest, gameart) {
+  const dir = downloadsPath(api);
+  if (!dir) return { archiveId: '', reason: 'no-download-path' };
+  const fileName = `${modId}.zip`;
+  const archivePath = path.join(dir, fileName);
+  const bytes = buildUserCollectionExport(manifest, gameart);
+  let wroteArchive = false;
+  try {
+    nodeFs.mkdirSync(dir, { recursive: true });
+    let current = null;
+    try { current = nodeFs.readFileSync(archivePath); }
+    catch (err) { /* first import */ }
+    if (!current || !current.equals(bytes)) {
+      const tmp = path.join(dir, `.${fileName}.tmp`);
+      nodeFs.writeFileSync(tmp, bytes);
+      nodeFs.renameSync(tmp, archivePath);
+      wroteArchive = true;
+    }
+  } catch (err) {
+    log('warn', 'fallout34: user collection archive write failed', err);
+    return { archiveId: '', reason: 'write-failed', archivePath };
+  }
+  const files = downloadRecords(api);
+  const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID])
+    || {};
+  const isOurs = (record) => !!record
+    && typeof record.localPath === 'string'
+    && record.localPath.toLowerCase() === fileName.toLowerCase()
+    && downloadGamesOf(record).includes(GAME_ID);
+  const baseId = `${USER_COLLECTION_TAG_PREFIX}`
+    + userCollectionSlug(modId);
+  const candidates = [
+    mods[modId] && mods[modId].archiveId,
+    ...Object.keys(files).filter((id) => isOurs(files[id])),
+    baseId,
+  ].filter(Boolean);
+  let archiveId = '';
+  for (const id of candidates) {
+    if (!files[id] || isOurs(files[id])) { archiveId = id; break; }
+  }
+  if (!archiveId) {
+    let suffix = 2;
+    while (files[`${baseId}-${suffix}`]
+      && !isOurs(files[`${baseId}-${suffix}`])) suffix += 1;
+    archiveId = `${baseId}-${suffix}`;
+  }
+  const record = downloadRecords(api)[archiveId];
+  let createdRecord = false;
+  let refreshedRecord = false;
+  if (!isOurs(record) || record.state !== 'finished') {
+    dispatchVortexAction(api, 'addLocalDownload',
+      'ADD_LOCAL_DOWNLOAD',
+      { id: archiveId, game: GAME_ID, localPath: fileName,
+        fileSize: bytes.length },
+      [archiveId, GAME_ID, fileName, bytes.length]);
+    createdRecord = true;
+  } else if (record.size !== bytes.length
+    || record.received !== bytes.length) {
+    dispatchVortexAction(api, 'downloadProgress',
+      'DOWNLOAD_PROGRESS',
+      { id: archiveId, received: bytes.length,
+        total: bytes.length, urls: undefined },
+      [archiveId, bytes.length, bytes.length, undefined]);
+    refreshedRecord = true;
+  }
+  const fresh = downloadRecords(api)[archiveId] || {};
+  const modInfo = fresh.modInfo || {};
+  [['name', (manifest.info || {}).name || modId],
+    ['game', GAME_ID]].forEach(([k, v]) => {
+    if (modInfo[k] !== v) {
+      dispatchVortexAction(api, 'setDownloadModInfo',
+        'SET_DOWNLOAD_MODINFO',
+        { id: archiveId, key: k, value: v }, [archiveId, k, v]);
+    }
+  });
+  const installed = fresh.installed || {};
+  if (installed.gameId !== GAME_ID || installed.modId !== modId) {
+    dispatchVortexAction(api, 'setDownloadInstalled',
+      'SET_DOWNLOAD_INSTALLED',
+      { id: archiveId, gameId: GAME_ID, modId },
+      [archiveId, GAME_ID, modId]);
+  }
+  return { archiveId, archivePath, fileName, size: bytes.length,
+    wroteArchive, createdRecord, refreshedRecord };
+}
+// Merge an imported plugin order into the stored order: plugins
+// already stored keep their slots but take the imported relative
+// order; imported plugins not yet stored append in imported
+// order, so a fresh profile gets the creator's order exactly and
+// an existing profile is never reshuffled wholesale.
+function mergeStoredLoadOrder(existing, incoming) {
+  const current = normalizeStoredLoadOrder(existing || []);
+  const wanted = normalizeStoredLoadOrder(incoming || []);
+  const wantedByName = new Map(wanted.map((e) => [
+    String(e.name).toLowerCase(), e]));
+  const sharedInWantedOrder = wanted.filter((e) => current.some(
+    (c) => String(c.name).toLowerCase()
+      === String(e.name).toLowerCase()));
+  let sharedIndex = 0;
+  const merged = current.map((entry) => {
+    const key = String(entry.name).toLowerCase();
+    if (!wantedByName.has(key)) return entry;
+    const replacement = sharedInWantedOrder[sharedIndex];
+    sharedIndex += 1;
+    return { name: replacement.name,
+      enabled: replacement.enabled !== false };
+  });
+  const present = new Set(merged.map(
+    (e) => String(e.name).toLowerCase()));
+  wanted.forEach((entry) => {
+    if (!present.has(String(entry.name).toLowerCase())) {
+      merged.push({ name: entry.name,
+        enabled: entry.enabled !== false });
+    }
+  });
+  return merged;
+}
+// Apply pending imported-collection state: stored load-order
+// merge, optional-component ticks, and before/after/conflicts
+// rules onto installed mods that match by Nexus identity.
+// Each piece applies once (markers on the pending entry): the
+// stored order already contains not-yet-installed plugins, so a
+// later manual reorder or untick is never fought on activation.
+// Ordering rules keep retrying until their source mod exists,
+// then are marked attached. Re-importing resets the markers.
+function applyPendingUserCollectionState(api, onlyModId) {
+  const result = { collections: 0, loadOrderMerged: 0,
+    componentsTicked: [], rulesAttached: 0 };
+  try {
+    const pending = getPersistent(api).userCollectionPending || {};
+    const ids = Object.keys(pending).filter(
+      (id) => !onlyModId || id === onlyModId);
+    if (!ids.length) return result;
+    const profile = activeFallout34Profile(api);
+    ids.forEach((modId) => {
+      const entry = { ...(pending[modId] || {}) };
+      let entryChanged = false;
+      result.collections += 1;
+      const profileId = entry.profileId
+        || (profile && profile.id) || '';
+      if ((entry.plugins || []).length
+        && entry.loadOrderAppliedFor !== (profileId || 'default')) {
+        const existing = storedLoadOrderForProfile(
+          getPersistent(api), profileId);
+        const merged = mergeStoredLoadOrder(existing, entry.plugins);
+        if (JSON.stringify(merged) !== JSON.stringify(existing)) {
+          setStoredLoadOrderForProfile(api, profileId, merged);
+          result.loadOrderMerged += 1;
+        }
+        entry.loadOrderAppliedFor = profileId || 'default';
+        entryChanged = true;
+      }
+      if ((entry.modRules || []).length
+        && actions && typeof actions.addModRule === 'function') {
+        const mods = (((api.getState().persistent || {}).mods || {})
+          [GAME_ID]) || {};
+        const downloads = downloadRecords(api);
+        const byIdentity = new Map();
+        const byLocalName = new Map();
+        Object.values(mods).forEach((mod) => {
+          if (!mod || mod.id === BASE_MOD_ID
+            || mod.type === 'collection') return;
+          const identity = userCollectionIdentity(
+            { id: mod.id, mod, origin: '' },
+            mod.archiveId ? downloads[mod.archiveId] : null,
+            downloads);
+          if (identity) {
+            byIdentity.set(
+              `${identity.domainName}:${identity.modId}`, mod);
+          }
+          const attrs = mod.attributes || {};
+          [mod.id, attrs.name, attrs.logicalFileName]
+            .filter(Boolean).forEach((label) => {
+              if (!byLocalName.has(label)) {
+                byLocalName.set(label, mod);
+              }
+            });
+        });
+        const identityOfReference = (reference) => {
+          const repo = (reference || {}).repo || {};
+          if (repo.modId) {
+            return `${normalizeNexusDomain(
+              repo.gameId || reference.gameId)}:${Number(repo.modId)}`;
+          }
+          // External entry reference: name/logical file name.
+          const label = (reference || {}).logicalFileName
+            || (reference || {}).description || '';
+          return label ? `external:${label}` : '';
+        };
+        const attached = new Set(entry.attachedRules || []);
+        entry.modRules.forEach((rule) => {
+          if (!rule || !['before', 'after', 'conflicts']
+            .includes(rule.type)) return;
+          const ruleKey = `${identityOfReference(rule.source)}|`
+            + `${rule.type}|${identityOfReference(rule.reference)}`;
+          if (attached.has(ruleKey)) return;
+          const sourceMod = byIdentity.get(
+            identityOfReference(rule.source))
+            || byLocalName.get((rule.source || {}).logicalFileName)
+            || byLocalName.get((rule.source || {}).description);
+          if (!sourceMod) return;
+          const wanted = {
+            type: rule.type,
+            reference: rule.reference,
+            extra: { f34UserCollectionRule: modId },
+          };
+          const existing = Array.isArray(sourceMod.rules)
+            ? sourceMod.rules : [];
+          const duplicate = existing.some((r) => r
+            && r.type === wanted.type
+            && identityOfReference(r.reference)
+              === identityOfReference(wanted.reference)
+            && identityOfReference(wanted.reference));
+          attached.add(ruleKey);
+          entry.attachedRules = [...attached];
+          entryChanged = true;
+          if (duplicate) return;
+          api.store.dispatch(actions.addModRule(
+            GAME_ID, sourceMod.id, wanted));
+          result.rulesAttached += 1;
+        });
+      }
+      // Exact installed copies get this collection's tag so
+      // native Resume reuses them instead of re-downloading
+      // duplicate variants (same evidence bar as Prerequisites).
+      if ((entry.members || []).length) {
+        stampCollectionMemberIdentity(api, null, entry.members);
+      }
+      if (entryChanged) {
+        const freshPending = {
+          ...(getPersistent(api).userCollectionPending || {}) };
+        freshPending[modId] = entry;
+        setPersistent(api, 'userCollectionPending', freshPending);
+      }
+    });
+  } catch (err) {
+    log('warn', 'fallout34: applying imported collection state '
+      + 'failed', err);
+  }
+  return result;
+}
+async function registerUserCollection(api, manifest, opts) {
+  const o = opts || {};
+  const validation = validateUserCollectionManifest(manifest);
+  if (!validation.ok) {
+    return { registered: false, reason: 'invalid-manifest',
+      errors: validation.errors };
+  }
+  const staging = stagingPath(api);
+  if (!staging) return { registered: false, reason: 'no-staging' };
+  const name = String(manifest.info.name).trim();
+  const json = `${JSON.stringify(manifest, null, 2)}\n`;
+  const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID])
+    || {};
+  // Unique id: reuse an existing import of the same manifest,
+  // suffix a different collection that happens to share the name.
+  let modId = `Fallout 34 Collection - ${name}`;
+  let suffix = 2;
+  for (;;) {
+    const existing = mods[modId];
+    if (!existing) break;
+    let same = false;
+    try {
+      same = nodeFs.readFileSync(
+        path.join(staging, modId, 'collection.json'), 'utf8') === json;
+    } catch (err) { same = false; }
+    if (same && existing.type === 'collection') break;
+    modId = `Fallout 34 Collection - ${name} (${suffix})`;
+    suffix += 1;
+  }
+  const dir = path.join(staging, modId);
+  let wizardSettings = manifest.fallout34
+    && manifest.fallout34.wizard
+    ? normalizeCollectionWizardSettings(manifest.fallout34.wizard)
+    : null;
+  let gameart = o.gameart || null;
+  if (gameart && isBundledGameart(gameart)) gameart = null;
+  if (gameart && manifest.fallout34 && manifest.fallout34.wizard) {
+    wizardSettings = normalizeCollectionWizardSettings({
+      ...manifest.fallout34.wizard, art: 'custom' });
+    manifest.fallout34.wizard = wizardSettings;
+  }
+  try {
+    nodeFs.mkdirSync(dir, { recursive: true });
+    nodeFs.writeFileSync(path.join(dir, 'collection.json'), json);
+    if (gameart && gameart.length) {
+      nodeFs.writeFileSync(
+        path.join(dir, collectionArtFileName(gameart)), gameart);
+    }
+  } catch (err) {
+    log('warn', 'fallout34: user collection staging write failed', err);
+    return { registered: false, reason: 'write-failed' };
+  }
+  let archive = { archiveId: '' };
+  try {
+    archive = ensureUserCollectionArchive(api, modId, manifest, gameart);
+  } catch (err) {
+    log('warn', 'fallout34: user collection archive failed', err);
+  }
+  const archiveId = archive.archiveId || '';
+  const existing = (((api.getState().persistent || {}).mods || {})
+    [GAME_ID] || {})[modId];
+  const installed = installedCollectionIdentities(api);
+  const wantedRules = userCollectionRules(manifest, installed,
+    { editable: o.editable === true });
+  const collectionConfig = o.editable === true
+    ? mergeEditableCollectionConfig(
+      existing && existing.attributes
+        ? existing.attributes.collection : null,
+      editableCollectionConfig(manifest, wantedRules),
+      { forceInstallInstructions:
+        o.forceInstallInstructions === true })
+    : null;
+  let created = false;
+  if (!existing) {
+    try {
+      await emitAsync(api, 'create-mod', GAME_ID, {
+        id: modId,
+        state: 'installed',
+        type: 'collection',
+        installationPath: modId,
+        ...(archiveId ? { archiveId } : {}),
+        attributes: { ...userCollectionAttributes(manifest, dir, o.editable, collectionConfig),
+          installTime: new Date().toISOString() },
+      });
+      created = true;
+    } catch (err) {
+      log('warn', 'fallout34: user collection create-mod failed', err);
+      return { registered: false, reason: 'create-failed', modId,
+        archiveId };
+    }
+  } else if (actions && typeof actions.setModAttribute === 'function') {
+    const attrs = existing.attributes || {};
+    if (archiveId && existing.archiveId !== archiveId) {
+      dispatchVortexAction(api, 'setModArchiveId',
+        'SET_MOD_ARCHIVEID', { gameId: GAME_ID, modId, archiveId },
+        [GAME_ID, modId, archiveId]);
+    }
+    if (attrs.collection !== undefined && attrs.collection
+      && (attrs.collection.mods || attrs.collection.info)) {
+      api.store.dispatch(actions.setModAttribute(
+        GAME_ID, modId, 'collection', undefined));
+    }
+    // No revision attributes: a local collection with a
+    // revisionNumber but no slug/id empties the Collections tab
+    // (v0.4.6 lesson from the Prerequisites collection).
+    ['revisionNumber', 'revisionId', 'collectionSlug',
+      'collectionId'].forEach((k) => {
+      if (attrs[k] !== undefined) {
+        api.store.dispatch(actions.setModAttribute(
+          GAME_ID, modId, k, undefined));
+      }
+    });
+    const wanted = userCollectionAttributes(manifest, dir, o.editable, collectionConfig);
+    Object.entries(wanted).forEach(([k, v]) => {
+      if (JSON.stringify(attrs[k]) !== JSON.stringify(v)) {
+        api.store.dispatch(actions.setModAttribute(
+          GAME_ID, modId, k, v));
+      }
+    });
+    if (typeof actions.setModType === 'function'
+      && existing.type !== 'collection') {
+      api.store.dispatch(actions.setModType(GAME_ID, modId,
+        'collection'));
+    }
+    if (typeof actions.setModState === 'function'
+      && existing.state !== 'installed') {
+      api.store.dispatch(actions.setModState(GAME_ID, modId,
+        'installed'));
+    }
+  }
+  // Rules sync in our own namespace; user ignored choices and
+  // Vortex-augmented fields survive a re-import.
+  if (actions && typeof actions.addModRule === 'function') {
+    try {
+      const fresh = (((api.getState().persistent || {}).mods || {})
+        [GAME_ID] || {})[modId] || {};
+      const existingRules = Array.isArray(fresh.rules)
+        ? fresh.rules : [];
+      const wantedTags = new Set(wantedRules.map(
+        (r) => userCollectionRuleKey(r)));
+      if (typeof actions.removeModRule === 'function') {
+        existingRules.filter((r) => r
+          && userCollectionRuleKey(r).startsWith(
+            USER_COLLECTION_TAG_PREFIX)
+          && !wantedTags.has(userCollectionRuleKey(r)))
+          .forEach((r) => {
+            api.store.dispatch(actions.removeModRule(
+              GAME_ID, modId, r));
+          });
+      }
+      const byTag = new Map(existingRules
+        .filter((r) => userCollectionRuleKey(r))
+        .map((r) => [userCollectionRuleKey(r), r]));
+      wantedRules.forEach((rule) => {
+        const cur = byTag.get(userCollectionRuleKey(rule));
+        let wanted = rule;
+        if (cur && rule.reference && rule.reference.id) {
+          wanted = { ...rule,
+            extra: { ...(cur.extra || {}), ...(rule.extra || {}) },
+            ...(cur.ignored !== undefined
+              && rule.type !== 'requires'
+              ? { ignored: cur.ignored } : {}) };
+        } else if (cur) {
+          wanted = mergeRulePreservingVortexFields(cur, rule);
+          // A real local idHint Vortex (or an earlier match)
+          // recorded beats this sync's tag fallback.
+          if (cur.reference && cur.reference.idHint
+            && cur.reference.idHint !== userCollectionRuleKey(cur)
+            && wanted.reference.idHint === userCollectionRuleKey(wanted)) {
+            wanted.reference = { ...wanted.reference,
+              idHint: cur.reference.idHint };
+          }
+          if (cur.ignored !== undefined
+            && wanted.type !== 'requires') {
+            wanted.ignored = cur.ignored;
+          } else delete wanted.ignored;
+        }
+        if (cur && JSON.stringify(cur) === JSON.stringify(wanted)) {
+          return;
+        }
+        if (cur && typeof actions.removeModRule === 'function') {
+          api.store.dispatch(actions.removeModRule(
+            GAME_ID, modId, cur));
+        }
+        api.store.dispatch(actions.addModRule(GAME_ID, modId, wanted));
+      });
+    } catch (err) {
+      log('warn', 'fallout34: user collection rules sync failed', err);
+    }
+  }
+  // Disabled in the active profile on first import: installing
+  // is the recipient's native Collections tab action, never a
+  // side effect of import. Non-editable (v0.7.9) so it lands in
+  // Added Collections with View/Resume like a native recipient
+  // collection; clone it into Workshop there to edit.
+  const profile = activeFallout34Profile(api);
+  let disabled = false;
+  if (created && profile && profile.gameId === GAME_ID) {
+    if (actions && typeof actions.setModEnabled === 'function') {
+      api.store.dispatch(actions.setModEnabled(
+        profile.id, modId, false));
+    } else {
+      api.store.dispatch({ type: 'SET_MOD_ENABLED',
+        payload: { profileId: profile.id, modId, enabled: false } });
+    }
+    disabled = true;
+  }
+  const f34 = manifest.fallout34 || {};
+  const pending = { ...(getPersistent(api).userCollectionPending
+    || {}) };
+  pending[modId] = {
+    name,
+    importedAt: new Date().toISOString(),
+    profileId: profile ? profile.id : '',
+    optionalComponents: [],
+    plugins: Array.isArray(f34.plugins) ? f34.plugins : [],
+    modRules: Array.isArray(manifest.modRules)
+      ? manifest.modRules : [],
+    members: userCollectionMembers(manifest),
+    ...(wizardSettings ? { wizardSettings } : {}),
+  };
+  setPersistent(api, 'userCollectionPending', pending);
+  if (wizardSettings) {
+    const byCollection = {
+      ...(getPersistent(api).collectionWizardByCollection || {}),
+      [modId]: wizardSettings,
+    };
+    setPersistent(api, 'collectionWizardByCollection', byCollection);
+  }
+  const applied = applyPendingUserCollectionState(api, modId);
+  log('info', 'fallout34: user collection imported',
+    { modId, created, disabled, archiveId,
+      mods: manifest.mods.length });
+  return { registered: true, modId, created, disabled, archiveId,
+    applied };
+}
+async function importUserCollectionFromPath(api, filePath) {
+  if (!isFallout34Active(api)) return { registered: false, reason: 'inactive' };
+  const trimmed = String(filePath || '').trim()
+    .replace(/^"|"$/g, '');
+  if (!trimmed) {
+    api.sendNotification({
+      id: 'fallout34-collection-import', type: 'warning',
+      title: 'No collection file given',
+      message: 'Paste the path to a collection zip (or '
+        + 'collection.json) first.',
+    });
+    return { registered: false, reason: 'no-path' };
+  }
+  let parsed;
+  try {
+    parsed = parseUserCollectionImport(nodeFs.readFileSync(trimmed));
+  } catch (err) {
+    api.sendNotification({
+      id: 'fallout34-collection-import', type: 'warning',
+      title: 'Collection import failed',
+      message: String(err && err.message || err),
+    });
+    return { registered: false, reason: 'parse-failed',
+      error: String(err && err.message || err) };
+  }
+  const result = await registerUserCollection(
+    api, parsed.manifest, { gameart: parsed.gameart });
+  if (!result.registered) {
+    api.sendNotification({
+      id: 'fallout34-collection-import', type: 'warning',
+      title: 'Collection import failed',
+      message: (result.errors || [result.reason]).join(' '),
+    });
+    return result;
+  }
+  api.sendNotification({
+    id: 'fallout34-collection-import', type: 'success',
+    title: `Collection imported: ${parsed.manifest.info.name}`,
+      message: 'It is in Collections > Added Collections; '
+      + 'install it there with Resume (clone it into Workshop '
+      + 'to edit). '
+      + 'Fallout 34 + Prerequisites are assumed '
+      + 'installed first; Fallout 3 / New Vegas mods convert '
+      + 'on this machine after download.',
+  });
+  // Land the user on the imported collection in native Added
+  // Collections (v0.7.9); install stays Vortex Resume there.
+  if (isFallout34Active(api) && result.modId && api.events
+    && typeof api.events.emit === 'function') {
+    try { api.events.emit('view-collection', result.modId); }
+    catch (err) { /* native tab remains reachable manually */ }
+  }
+  return { ...result, sourceKind: parsed.sourceKind };
+}
+
+// Import entry point (v0.7.5; own window + Browse v0.7.8):
+// Import was asked for as its own card/window at the beginning
+// of the Collections tab, with a paste-path line and an
+// Explorer file picker. Vortex exposes no extension API to
+// register a tile/card inside Added Collections (registerMainPage
+// makes a sidebar page; registerCollectionFeature adds a
+// Workshop edit tab; collection-actions renders on the Create
+// card / tiles), so the closest native surface is the
+// Create-card action opening this dedicated Import window.
+// The window is also the future home of a "Discover Fallout 34
+// collections" entry point for the planned GitHub registry:
+// no Discover button is shown until that registry exists (no
+// fake discovery data), and it will sit beside Import in this
+// same Fallout 34 collections window, scoped to Fallout 34.
+const COLLECTION_IMPORT_FILE_FILTERS = [
+  { name: 'Fallout 34 collection', extensions: ['zip', 'json'] },
+  { name: 'All files', extensions: ['*'] },
+];
+async function selectCollectionImportFile(api) {
+  if (!isFallout34Active(api)) return '';
+  if (!api || typeof api.selectFile !== 'function') return '';
+  try {
+    const picked = await api.selectFile({
+      title: 'Select a Fallout 34 collection file',
+      filters: COLLECTION_IMPORT_FILE_FILTERS,
+    });
+    return typeof picked === 'string' ? picked : '';
+  } catch (err) { return ''; }
+}
+async function runCollectionImportDialog(api) {
+  if (!isFallout34Active(api)) return { registered: false, reason: 'inactive' };
+  if (!api || typeof api.showDialog !== 'function') {
+    return { registered: false, reason: 'no-dialog' };
+  }
+  let currentPath = '';
+  // Browse reopens the window with the picked path filled in,
+  // so paste and picker share one text line and one Import.
+  for (;;) {
+    let result;
+    try {
+      result = await api.showDialog('question',
+        'Import Fallout 34 collection', {
+          text: 'Paste the path to a collection file exported '
+            + 'from Fallout 34 Workshop (a .zip, or a bare '
+            + 'collection.json), or use Browse to select it in '
+            + 'Explorer. It is registered in Collections '
+            + '> Workshop; install it from the Collections tab '
+            + '(Resume). Fallout 34 + Prerequisites are assumed '
+            + 'installed first.',
+          input: [{ id: 'path', value: currentPath,
+            label: 'Path to a collection .zip or collection.json' }],
+        }, [{ label: 'Cancel' }, { label: 'Browse...' },
+          { label: 'Import' }]);
+    } catch (err) {
+      return { registered: false, reason: 'dialog-failed',
+        error: String(err && err.message || err) };
+    }
+    if (!isFallout34Active(api)) {
+      return { registered: false, reason: 'inactive' };
+    }
+    if (result && result.action === 'Browse...') {
+      currentPath = (result.input && result.input.path) || currentPath;
+      const picked = await selectCollectionImportFile(api);
+      if (!isFallout34Active(api)) {
+        return { registered: false, reason: 'inactive' };
+      }
+      if (picked) currentPath = picked;
+      continue;
+    }
+    if (!result || result.action !== 'Import') {
+      return { registered: false, reason: 'cancelled' };
+    }
+    const filePath = result.input && result.input.path;
+    return importUserCollectionFromPath(api, filePath);
+  }
+}
+
+// --- Native Workshop support (v0.7.3) ---
+// Vortex Workshop has no create/add exclusion filter, no
+// fallout34 load-order game support, and no local export/import
+// (Nexus upload only, no fallout34 domain). The pieces below add
+// only those gaps; creation/editing stays native Workshop.
+const workshopStripNotices = new Map();
+function forbiddenWorkshopRuleReason(rule, described, downloads,
+  wizardSettings, prerequisiteMembership) {
+  if (!rule || !['requires', 'recommends'].includes(rule.type)) {
+    return '';
+  }
+  // Creator wizard choices are respected: an exclusion the
+  // creator explicitly turned off is not stripped back out.
+  // A plain native Workshop collection has no wizard settings
+  // and gets every default exclusion.
+  const wizard = normalizeCollectionWizardSettings(wizardSettings);
+  const ref = rule.reference || {};
+  const tag = ref.tag || '';
+  if (tag.startsWith('f34-collection-')
+    || tag.startsWith('fallout34-required-')) {
+    return wizard.excludeBaseAndPrerequisites
+      ? 'universal-prerequisite' : '';
+  }
+  if (tag.startsWith('fallout34-optional-')) {
+    return wizard.excludeOptionalPrerequisites
+      ? 'optional-prerequisite' : '';
+  }
+  const resolved = resolveWorkshopRuleTarget(rule, described, downloads);
+  const desc = resolved.desc;
+  if (desc) {
+    if (desc.id === BASE_MOD_ID) {
+      return wizard.excludeBaseAndPrerequisites ? 'base-mod' : '';
+    }
+    if ((desc.mod && desc.mod.type === 'collection')
+      || desc.id === COLLECTION_MOD_ID) {
+      return wizard.excludeOtherCollections ? 'collection-mod' : '';
+    }
+    const mod = desc.mod || {};
+    const identity = userCollectionIdentity(desc,
+      mod.archiveId ? downloads[mod.archiveId] : null, downloads);
+    if (wizard.excludeBaseAndPrerequisites
+      && isUniversalPrerequisite(desc, identity,
+        prerequisiteMembership
+          || prerequisiteCollectionMembership(described, downloads))) {
+      return 'universal-prerequisite';
+    }
+    if (wizard.excludeOptionalPrerequisites
+      && (optionalPrerequisiteFor(identity)
+        || isOptionalPrerequisiteMembership(desc, identity,
+          prerequisiteMembership
+            || prerequisiteCollectionMembership(described,
+              downloads)))) {
+      return 'optional-prerequisite';
+    }
+    return '';
+  }
+  const identity = ruleReferenceIdentity(rule);
+  if (identity) {
+    if (wizard.excludeBaseAndPrerequisites
+      && isUniversalPrerequisite({ mod: { attributes: {} } },
+        identity, prerequisiteMembership
+          || prerequisiteCollectionMembership(described, downloads))) {
+      return 'universal-prerequisite';
+    }
+    if (wizard.excludeOptionalPrerequisites
+      && (optionalPrerequisiteFor(identity)
+        || isOptionalPrerequisiteMembership(null, identity,
+          prerequisiteMembership
+            || prerequisiteCollectionMembership(described,
+              downloads)))) {
+      return 'optional-prerequisite';
+    }
+  }
+  const label = ref.description || (rule.extra && rule.extra.name) || '';
+  if (label === BASE_MOD_ID) {
+    return wizard.excludeBaseAndPrerequisites ? 'base-mod' : '';
+  }
+  if (label === COLLECTION_NAME) {
+    return wizard.excludeOtherCollections ? 'collection-mod' : '';
+  }
+  return '';
+}
+function sanitizeWorkshopCollections(api, opts) {
+  const o = opts || {};
+  if (!isFallout34Active(api)) return { collections: 0, removed: [], stamped: 0, skipped: 'inactive' };
+  const result = { collections: 0, removed: [], stamped: 0 };
+  if (uninstallCompleted && !fallout34Managed(api)) return result;
+  const collections = workshopCollections(api);
+  if (!collections.length) return result;
+  const profile = activeFallout34Profile(api);
+  const described = o.described
+    || describeMods(api, profile ? profile.id : undefined);
+  const downloads = downloadRecords(api);
+  const prerequisiteMembership =
+    prerequisiteCollectionMembership(described, downloads);
+  collections.forEach((collection) => {
+    result.collections += 1;
+    const wizardSettings = collectionWizardSettings(api, collection);
+    const removedHere = [];
+    ((collection.rules) || []).forEach((rule) => {
+      const reason = forbiddenWorkshopRuleReason(
+        rule, described, downloads, wizardSettings,
+        prerequisiteMembership);
+      if (!reason) return;
+      const name = (rule.reference && rule.reference.description)
+        || (rule.extra && rule.extra.name) || reason;
+      removedHere.push({ collectionId: collection.id, name, reason });
+      if (actions && typeof actions.removeModRule === 'function') {
+        api.store.dispatch(actions.removeModRule(
+          GAME_ID, collection.id, rule));
+      }
+    });
+    result.removed.push(...removedHere);
+    // Stamp assumed-prerequisites instructions + original art
+    // only where absent; creator text/art is never overwritten.
+    // Wizard collections with a custom/blank instructions
+    // template or no art keep that choice.
+    if (actions && typeof actions.setModAttribute === 'function') {
+      const attrs = collection.attributes || {};
+      const instructions = String(attrs.installInstructions || '');
+      const template = wizardSettings
+        ? wizardSettings.instructionsTemplate
+        : 'assumed-prerequisites';
+      const nativeInstructions = String(
+        (attrs.collection || {}).installInstructions || '');
+      const effectiveInstructions = nativeInstructions
+        || instructions;
+      if (template === 'assumed-prerequisites'
+        && !effectiveInstructions.includes(
+          'Prerequisites collection first')) {
+        const wanted = effectiveInstructions.trim()
+          ? `${effectiveInstructions.trim()}\n\n`
+            + userCollectionInstructions()
+          : userCollectionInstructions();
+        api.store.dispatch(actions.setModAttribute(
+          GAME_ID, collection.id, 'installInstructions', wanted));
+        const config = mergeEditableCollectionConfig(
+          attrs.collection,
+          editableCollectionConfig(
+            { info: { installInstructions: wanted } },
+            collection.rules || []),
+          { forceInstallInstructions: true });
+        api.store.dispatch(actions.setModAttribute(
+          GAME_ID, collection.id, 'collection', config));
+        result.stamped += 1;
+      } else if (!nativeInstructions && instructions) {
+        // Repair pre-v0.7.21 editable collections: copy the
+        // recipient/view text into the native edit-tab field,
+        // never overwriting non-empty native creator text.
+        const config = mergeEditableCollectionConfig(
+          attrs.collection,
+          editableCollectionConfig(
+            { info: { installInstructions: instructions } },
+            collection.rules || []));
+        api.store.dispatch(actions.setModAttribute(
+          GAME_ID, collection.id, 'collection', config));
+        result.stamped += 1;
+      }
+      // v0.7.24: default grey/no custom art; never stamp the
+      // bundled original onto a player collection. Creator-set
+      // custom art (staging gameart.jpg / non-bundled png) stays.
+      const stagingDir = stagingPath(api);
+      const customArt = stagingDir
+        ? readCustomCollectionArt(
+          path.join(stagingDir, collection.id)) : null;
+      if (customArt && attrs.pictureUrl !== customArt.path) {
+        api.store.dispatch(actions.setModAttribute(
+          GAME_ID, collection.id, 'pictureUrl', customArt.path));
+        result.stamped += 1;
+      } else if (!customArt && attrs.pictureUrl
+        && /gameart\.(png|jpg)$/.test(String(attrs.pictureUrl))) {
+        api.store.dispatch(actions.setModAttribute(
+          GAME_ID, collection.id, 'pictureUrl', ''));
+        result.stamped += 1;
+      }
+      if (attrs.f34Workshop !== true) {
+        api.store.dispatch(actions.setModAttribute(
+          GAME_ID, collection.id, 'f34Workshop', true));
+        result.stamped += 1;
+      }
+    }
+    const signature = removedHere.map(
+      (e) => `${e.name}:${e.reason}`).sort().join('|');
+    if (signature
+      && workshopStripNotices.get(collection.id) !== signature) {
+      workshopStripNotices.set(collection.id, signature);
+      const cname = (collection.attributes || {}).name
+        || collection.id;
+      api.sendNotification({
+        id: `fallout34-workshop-strip-${collection.id}`,
+        type: 'warning',
+        title: `Fallout 34 removed entries from ${cname}`,
+        message: 'Workshop included '
+          + removedHere.map((e) => `${e.name} (${e.reason})`)
+            .join('; ')
+          + '. The base mod, Fallout 34 Prerequisites and '
+          + 'optional-component prerequisites are assumed '
+          + 'installed first and never belong in a player '
+          + 'collection; nothing is forced onto recipients.',
+      });
+    } else if (!signature) {
+      workshopStripNotices.delete(collection.id);
+    }
+  });
+  return result;
+}
+let workshopSanitizeTimer = null;
+function scheduleWorkshopSanitize(api) {
+  if (workshopSanitizeTimer) clearTimeout(workshopSanitizeTimer);
+  workshopSanitizeTimer = setTimeout(() => {
+    workshopSanitizeTimer = null;
+    try { sanitizeWorkshopCollections(api); }
+    catch (err) {
+      log('warn', 'fallout34: Workshop sanitize failed', err);
+    }
+  }, 400);
+  if (workshopSanitizeTimer
+    && typeof workshopSanitizeTimer.unref === 'function') {
+    workshopSanitizeTimer.unref();
+  }
+}
+// registerCollectionFeature callbacks: Vortex merges generate()
+// output into the exported manifest, calls parse() on install and
+// clone() on Workshop clone. Argument shapes have varied across
+// Vortex versions, so each callback extracts what it needs from
+// any argument position instead of assuming one signature.
+function collectionFeaturePlugins(api, includedIds, wizardSettings) {
+  const wizard = normalizeCollectionWizardSettings(wizardSettings);
+  const profile = activeFallout34Profile(api);
+  const described = describeMods(api, profile ? profile.id : undefined);
+  const downloads = downloadRecords(api);
+  const included = includedIds && includedIds.length
+    ? new Set(includedIds) : null;
+  const prerequisiteMembership =
+    prerequisiteCollectionMembership(described, downloads);
+  const ownerByPlugin = new Map();
+  described.forEach((desc) => {
+    if (!desc || desc.id === BASE_MOD_ID
+      || (desc.mod && desc.mod.type === 'collection')) return;
+    if (included && !included.has(desc.id)) return;
+    const mod = desc.mod || {};
+    const identity = userCollectionIdentity(desc,
+      mod.archiveId ? downloads[mod.archiveId] : null, downloads);
+    if ((wizard.excludeBaseAndPrerequisites
+        && isUniversalPrerequisite(desc, identity,
+          prerequisiteMembership))
+      || (wizard.excludeOptionalPrerequisites
+        && (optionalPrerequisiteFor(identity)
+          || isOptionalPrerequisiteMembership(desc, identity,
+            prerequisiteMembership)))) return;
+    (desc.pluginNames || []).forEach((plugin) => {
+      ownerByPlugin.set(String(plugin).toLowerCase(), desc.id);
+    });
+  });
+  const stored = storedLoadOrderForProfile(
+    getPersistent(api), profile ? profile.id : '');
+  const plugins = [];
+  const seen = new Set();
+  normalizeStoredLoadOrder(stored).forEach((entry) => {
+    const key = String(entry.name).toLowerCase();
+    if (!ownerByPlugin.has(key) || seen.has(key)) return;
+    seen.add(key);
+    plugins.push({ name: entry.name, enabled: entry.enabled !== false });
+  });
+  return plugins;
+}
+function makeCollectionFeature(api) {
+  const findIncludedIds = (args) => {
+    for (const arg of args) {
+      if (Array.isArray(arg)
+        && arg.every((v) => typeof v === 'string')) return arg;
+      if (arg && Array.isArray(arg.mods)) {
+        return arg.mods.map((m) => m && (m.id || m.name))
+          .filter(Boolean);
+      }
+      if (arg && Array.isArray(arg.includedMods)) {
+        return arg.includedMods.filter(
+          (v) => typeof v === 'string');
+      }
+    }
+    return null;
+  };
+  const findManifest = (args) => args.find((arg) => arg
+    && typeof arg === 'object' && !Array.isArray(arg)
+    && (arg.fallout34 || arg.mods || arg.info)) || null;
+  const findCollectionId = (args) => {
+    const mods = (((api.getState().persistent || {}).mods || {})
+      [GAME_ID]) || {};
+    return args.find((arg) => typeof arg === 'string'
+      && mods[arg] && mods[arg].type === 'collection') || '';
+  };
+  return {
+    generate: (...args) => {
+      if (!isFallout34Active(api)) return {};
+      const settings = getSettings(api);
+      const runtime = classifyRuntime(
+        getFo4Version(settings.dedicatedFo4Path));
+      const mods = (((api.getState().persistent || {}).mods || {})
+        [GAME_ID]) || {};
+      const collectionId = findCollectionId(args);
+      const wizardSettings = collectionId
+        ? collectionWizardSettings(api, mods[collectionId]) : null;
+      return {
+        fallout34: {
+          version: 1,
+          runtimeKey: runtime.key,
+          plugins: wizardSettings && !wizardSettings.carryLoadOrder
+            ? [] : collectionFeaturePlugins(
+              api, findIncludedIds(args), wizardSettings),
+          ...(wizardSettings ? { wizard: wizardSettings } : {}),
+        },
+      };
+    },
+    parse: (...args) => {
+      if (!isFallout34Active(api)) return Promise.resolve();
+      const manifest = findManifest(args);
+      const f34 = (manifest && manifest.fallout34) || {};
+      const plugins = Array.isArray(f34.plugins) ? f34.plugins : [];
+      const wizardSettings = f34.wizard
+        ? normalizeCollectionWizardSettings(f34.wizard) : null;
+      if (!plugins.length && !wizardSettings) {
+        return Promise.resolve();
+      }
+      const collectionId = findCollectionId(args)
+        || 'fallout34-collection-feature';
+      const pending = { ...(getPersistent(api).userCollectionPending
+        || {}) };
+      const existing = pending[collectionId] || {};
+      if (existing.loadOrderAppliedFor) return Promise.resolve();
+      pending[collectionId] = {
+        ...existing,
+        name: (manifest.info && manifest.info.name) || collectionId,
+        profileId: (activeFallout34Profile(api) || {}).id || '',
+        optionalComponents: [],
+        plugins,
+        modRules: Array.isArray(manifest.modRules)
+          ? manifest.modRules : (existing.modRules || []),
+        members: existing.members || [],
+        ...(wizardSettings ? { wizardSettings } : {}),
+      };
+      setPersistent(api, 'userCollectionPending', pending);
+      applyPendingUserCollectionState(api, collectionId);
+      return Promise.resolve();
+    },
+    clone: (...args) => {
+      if (!isFallout34Active(api)) return Promise.resolve();
+      const mods = (((api.getState().persistent || {}).mods || {})
+        [GAME_ID]) || {};
+      const ids = args.filter((arg) => typeof arg === 'string'
+        && mods[arg] && mods[arg].type === 'collection');
+      const sourceId = ids[0] || '';
+      const targetId = ids[1] || '';
+      const pending = { ...(getPersistent(api).userCollectionPending
+        || {}) };
+      if (sourceId && targetId && pending[sourceId]
+        && !pending[targetId]) {
+        pending[targetId] = { ...pending[sourceId],
+          loadOrderAppliedFor: undefined, attachedRules: [] };
+        setPersistent(api, 'userCollectionPending', pending);
+      }
+      if (sourceId && targetId) {
+        const wizardSettings = collectionWizardSettings(
+          api, mods[sourceId]);
+        if (wizardSettings) {
+          const byCollection = {
+            ...(getPersistent(api).collectionWizardByCollection
+              || {}),
+            [targetId]: wizardSettings,
+          };
+          setPersistent(api, 'collectionWizardByCollection',
+            byCollection);
+        }
+      }
+      scheduleWorkshopSanitize(api);
+      return Promise.resolve();
+    },
+  };
+}
+function makeWorkshopCollectionEditComponent(api, mode) {
+  const h = React.createElement;
+  class Fallout34CollectionEdit extends React.Component {
+    constructor(props) {
+      super(props);
+      this.state = { status: '', artStatus: '', zoom: 1,
+        offsetX: 0, offsetY: 0, hasImage: false, artVersion: 0,
+        artDragOver: false, artPanning: false };
+      this.canvas = null;
+      this.image = null;
+      this.artFileInput = null;
+      this.artPointers = new Map();
+      this.artPinch = null;
+      this.artWheelCleanup = null;
+    }
+    collectionId() {
+      const props = this.props || {};
+      const mods = (((api.getState().persistent || {}).mods || {})
+        [GAME_ID]) || {};
+      const candidates = [props.collectionId, props.modId, props.id,
+        props.collection && props.collection.id];
+      return candidates.find((id) => id && mods[id]) || '';
+    }
+    drawArt() {
+      const canvas = this.canvas;
+      if (!canvas || typeof canvas.getContext !== 'function') return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      // Default grey placeholder : no custom art unless set.
+      ctx.fillStyle = '#555';
+      ctx.fillRect(0, 0, COLLECTION_ART_WIDTH,
+        COLLECTION_ART_HEIGHT);
+      const img = this.image;
+      if (!img || !img.width || !img.height) return;
+      const crop = clampCollectionArtCrop(img.width, img.height,
+        this.state.zoom, this.state.offsetX, this.state.offsetY);
+      ctx.drawImage(img, crop.offsetX, crop.offsetY,
+        crop.width, crop.height);
+    }
+    componentDidUpdate() { this.drawArt(); }
+    loadArtFile(file) {
+      if (!file) return;
+      try {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+          this.image = img;
+          const fit = fitCollectionArtCrop(img.width, img.height);
+          this.setState({ hasImage: true, zoom: fit.zoom,
+            offsetX: fit.offsetX, offsetY: fit.offsetY,
+            artStatus: 'Drag the image to position it. '
+              + 'Scroll or pinch to zoom, then Save.' },
+          () => this.drawArt());
+        };
+        img.onerror = () => this.setState({
+          artStatus: 'That file could not be read as an image.' });
+        img.src = url;
+      } catch (err) {
+        this.setState({ artStatus: `Art failed: ${err.message || err}` });
+      }
+    }
+    artCrop() {
+      return { zoom: this.state.zoom,
+        offsetX: this.state.offsetX, offsetY: this.state.offsetY };
+    }
+    setArtCrop(crop) {
+      this.setState({ zoom: crop.zoom, offsetX: crop.offsetX,
+        offsetY: crop.offsetY }, () => this.drawArt());
+    }
+    artFramePoint(e) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      return {
+        x: (e.clientX - rect.left) / rect.width
+          * COLLECTION_ART_WIDTH,
+        y: (e.clientY - rect.top) / rect.height
+          * COLLECTION_ART_HEIGHT,
+        rect,
+      };
+    }
+    onArtPointerDown(e) {
+      if (!this.image) return;
+      e.preventDefault();
+      if (e.currentTarget.setPointerCapture) {
+        try { e.currentTarget.setPointerCapture(e.pointerId); }
+        catch (err) { /* capture is best-effort */ }
+      }
+      this.artPointers.set(e.pointerId,
+        { x: e.clientX, y: e.clientY });
+      if (this.artPointers.size === 2) {
+        const pts = [...this.artPointers.values()];
+        const rect = e.currentTarget.getBoundingClientRect();
+        this.artPinch = {
+          distance: Math.hypot(pts[0].x - pts[1].x,
+            pts[0].y - pts[1].y),
+          zoom: this.state.zoom,
+          focalX: ((pts[0].x + pts[1].x) / 2 - rect.left)
+            / rect.width * COLLECTION_ART_WIDTH,
+          focalY: ((pts[0].y + pts[1].y) / 2 - rect.top)
+            / rect.height * COLLECTION_ART_HEIGHT,
+          crop: this.artCrop(),
+        };
+      }
+      this.setState({ artPanning: true });
+    }
+    onArtPointerMove(e) {
+      if (!this.image || !this.artPointers.has(e.pointerId)) return;
+      e.preventDefault();
+      const prev = this.artPointers.get(e.pointerId);
+      this.artPointers.set(e.pointerId,
+        { x: e.clientX, y: e.clientY });
+      if (this.artPointers.size >= 2 && this.artPinch) {
+        const pts = [...this.artPointers.values()];
+        const distance = Math.hypot(pts[0].x - pts[1].x,
+          pts[0].y - pts[1].y);
+        if (this.artPinch.distance > 0) {
+          this.setArtCrop(zoomCollectionArtCropAt(
+            this.image.width, this.image.height,
+            this.artPinch.crop,
+            this.artPinch.zoom * distance / this.artPinch.distance,
+            this.artPinch.focalX, this.artPinch.focalY));
+        }
+        return;
+      }
+      const rect = e.currentTarget.getBoundingClientRect();
+      const dx = (e.clientX - prev.x) / rect.width
+        * COLLECTION_ART_WIDTH;
+      const dy = (e.clientY - prev.y) / rect.height
+        * COLLECTION_ART_HEIGHT;
+      this.setArtCrop(panCollectionArtCrop(
+        this.image.width, this.image.height, this.artCrop(), dx, dy));
+    }
+    onArtPointerEnd(e) {
+      this.artPointers.delete(e.pointerId);
+      if (this.artPointers.size < 2) this.artPinch = null;
+      if (this.artPointers.size === 0
+        && this.state.artPanning) {
+        this.setState({ artPanning: false });
+      }
+    }
+    onArtWheel(e) {
+      if (!this.image) return;
+      e.preventDefault();
+      const point = this.artFramePoint(e);
+      const factor = Math.exp(-(e.deltaY || 0) * 0.0015);
+      this.setArtCrop(zoomCollectionArtCropAt(
+        this.image.width, this.image.height, this.artCrop(),
+        this.state.zoom * factor, point.x, point.y));
+    }
+    bindArtWheel(el) {
+      if (this.artWheelCleanup) {
+        this.artWheelCleanup();
+        this.artWheelCleanup = null;
+      }
+      if (!el || typeof el.addEventListener !== 'function') return;
+      const handler = (e) => this.onArtWheel(e);
+      // Native non-passive listener: React wheel handlers can be
+      // passive, which would let the page scroll instead of zoom.
+      el.addEventListener('wheel', handler, { passive: false });
+      this.artWheelCleanup = () => el.removeEventListener(
+        'wheel', handler);
+    }
+    componentWillUnmount() {
+      if (this.artWheelCleanup) this.artWheelCleanup();
+    }
+    saveArt(collectionId) {
+      if (!this.canvas || !this.image) return;
+      this.drawArt();
+      const finish = (buffer) => {
+        const result = saveCollectionArt(api, collectionId, buffer);
+        this.setState({ artStatus: result.ok
+          ? 'Collection art saved at 464×580. It travels in '
+            + 'the exported collection file.'
+          : `Art could not be saved: ${result.reason}`,
+        artVersion: this.state.artVersion + 1 });
+      };
+      if (typeof this.canvas.toBlob === 'function') {
+        this.canvas.toBlob((blob) => {
+          if (!blob) {
+            this.setState({ artStatus: 'Art encoding failed.' });
+            return;
+          }
+          blob.arrayBuffer().then((ab) => finish(Buffer.from(ab)))
+            .catch((err) => this.setState({
+              artStatus: `Art failed: ${err.message || err}` }));
+        }, 'image/jpeg', 0.85);
+      } else if (typeof this.canvas.toDataURL === 'function') {
+        const data = this.canvas.toDataURL('image/jpeg', 0.85)
+          .split(',')[1] || '';
+        finish(Buffer.from(data, 'base64'));
+      }
+    }
+    render() {
+      if (!isFallout34Active(api)) return h('div', null);
+      const collectionId = this.collectionId();
+      const editable = workshopCollections(api);
+      const exportOne = (id) => {
+        exportWorkshopCollectionInteractive(api, id)
+          .then((result) => this.setState({ status: result.ok
+            ? 'Collection exported.'
+            : result.reason === 'cancelled' ? ''
+              : 'Nothing exported — see the notification.' }))
+          .catch((err) => this.setState({
+            status: `Export failed: ${err.message || err}` }));
+      };
+      const wizardButton = h('button', {
+        className: 'btn btn-default',
+        title: HELP_TEXTS.collectionWizard,
+        onClick: () => {
+          this.setState({ status: '' });
+          runCollectionWizard(api, collectionId
+            ? { collectionId } : {})
+            .then((result) => this.setState({
+              // Cancel is not news: no stale status line.
+              status: result.updated
+                ? 'Collection updated — defaults applied; phases, '
+                  + 'sources, instructions and art preserved.'
+                : result.created
+                  ? 'Collection created in Workshop.'
+                  : '',
+            }))
+            .catch((err) => this.setState({
+              status: `Wizard failed: ${err.message || err}` }));
+        },
+      }, 'Fallout 34 Wizard');
+      const exportButtons = collectionId
+        ? [h('button', {
+          key: 'export',
+          className: 'btn btn-default',
+          title: HELP_TEXTS.collectionCreate,
+          onClick: () => exportOne(collectionId),
+        }, 'Export collection file')]
+        : editable.map((collection) => h('button', {
+          key: collection.id,
+          className: 'btn btn-default',
+          title: HELP_TEXTS.collectionCreate,
+          onClick: () => exportOne(collection.id),
+        }, `Export ${((collection.attributes || {}).name)
+          || collection.id}`));
+      // Art editor (v0.7.24; missing-image UI v0.7.25):
+      // any image in, crop/resize to the 464x580 portrait
+      // frame, export writes exactly that size compressed.
+      // Default is a classic missing-image grey box; the
+      // browse/drop control sits in its centre until an image
+      // is chosen; then the fixed frame itself is the editor:
+      // drag to pan, wheel/pinch to zoom at the cursor.
+      let artSection = null;
+      if (collectionId && mode === 'art') {
+        const staging = stagingPath(api);
+        const existing = staging ? readCustomCollectionArt(
+          path.join(staging, collectionId)) : null;
+        const zoomSlider = h('label', {
+          key: 'zoom', style: { display: 'block', marginTop: '8px',
+            width: '232px' },
+        }, 'Zoom ', h('input', {
+          type: 'range', min: 1, max: 4, step: 0.01,
+          value: this.state.zoom,
+          style: { width: '100%' },
+          onChange: (e) => {
+            if (!this.image) return;
+            this.setArtCrop(zoomCollectionArtCropAt(
+              this.image.width, this.image.height, this.artCrop(),
+              Number(e.target.value),
+              COLLECTION_ART_WIDTH / 2,
+              COLLECTION_ART_HEIGHT / 2));
+          },
+        }));
+        const missingImage = h('svg', {
+          key: 'missing-image',
+          viewBox: '0 0 232 290',
+          width: '232', height: '290',
+          'aria-hidden': 'true',
+          style: { display: 'block', width: '232px',
+            height: '290px' },
+        },
+        h('rect', { x: 1, y: 1, width: 230, height: 288,
+          fill: '#666', stroke: '#999', strokeWidth: 2 }),
+        h('line', { x1: 8, y1: 8, x2: 224, y2: 282,
+          stroke: '#777', strokeWidth: 1 }),
+        h('line', { x1: 224, y1: 8, x2: 8, y2: 282,
+          stroke: '#777', strokeWidth: 1 }),
+        h('circle', { cx: 158, cy: 72, r: 17,
+          fill: 'none', stroke: '#bbb', strokeWidth: 4 }),
+        h('polyline', {
+          points: '38,178 88,112 122,150 148,122 196,178',
+          fill: 'none', stroke: '#bbb', strokeWidth: 5,
+          strokeLinejoin: 'round', strokeLinecap: 'round' }),
+        h('line', { x1: 34, y1: 190, x2: 198, y2: 190,
+          stroke: '#aaa', strokeWidth: 3 }));
+        const browseButton = h('button', {
+          key: 'browse-art',
+          type: 'button',
+          className: 'btn btn-default',
+          title: 'Choose an image for this collection art, '
+            + 'or drag and drop one onto the frame.',
+          onClick: () => {
+            if (this.artFileInput) this.artFileInput.click();
+          },
+          style: { position: 'absolute', left: '50%',
+            top: '58%', transform: 'translate(-50%, -50%)',
+            width: '184px', padding: '10px 12px',
+            whiteSpace: 'normal', lineHeight: '1.35',
+            background: 'rgba(32, 32, 32, 0.88)',
+            border: '1px solid #aaa', color: '#fff' },
+        },
+        h('span', { style: { display: 'block',
+          fontWeight: 'bold' } }, 'Drag and drop'),
+        h('span', { style: { display: 'block' } },
+          'or browse for an image'));
+        artSection = h('div', { style: { marginTop: '20px' } },
+          h('h4', null, 'Collection art'),
+          h('div', {
+            onDragOver: (e) => {
+              e.preventDefault();
+              if (!this.state.artDragOver) {
+                this.setState({ artDragOver: true });
+              }
+            },
+            onDragLeave: () => this.setState(
+              { artDragOver: false }),
+            onDrop: (e) => {
+              e.preventDefault();
+              this.setState({ artDragOver: false });
+              const file = e.dataTransfer && e.dataTransfer.files
+                && e.dataTransfer.files[0];
+              this.loadArtFile(file);
+            },
+            style: { width: '232px' },
+          },
+          h('div', {
+            ref: (el) => this.bindArtWheel(el),
+            onPointerDown: (e) => this.onArtPointerDown(e),
+            onPointerMove: (e) => this.onArtPointerMove(e),
+            onPointerUp: (e) => this.onArtPointerEnd(e),
+            onPointerCancel: (e) => this.onArtPointerEnd(e),
+            title: this.state.hasImage
+              ? 'Drag to position. Scroll or pinch to zoom.'
+              : undefined,
+            style: { position: 'relative', width: '232px',
+              height: '290px', boxSizing: 'border-box',
+              overflow: 'hidden', touchAction: 'none',
+              userSelect: 'none',
+              cursor: this.state.hasImage
+                ? (this.state.artPanning ? 'grabbing' : 'grab')
+                : 'default',
+              outline: this.state.artDragOver
+                ? '3px solid #d98a2b' : 'none',
+              outlineOffset: '2px' },
+          },
+          this.state.hasImage
+            ? h('canvas', {
+              key: 'canvas',
+              ref: (el) => { this.canvas = el; this.drawArt(); },
+              width: COLLECTION_ART_WIDTH,
+              height: COLLECTION_ART_HEIGHT,
+              style: { width: '232px', height: '290px',
+                display: 'block', background: '#555',
+                border: '2px solid #999',
+                boxSizing: 'border-box' },
+            })
+            : (existing
+              ? h('img', {
+                key: `existing-${this.state.artVersion}`,
+                src: `file://${existing.path.replace(/\\/g, '/')}`,
+                style: { width: '232px', height: '290px',
+                  objectFit: 'cover', display: 'block',
+                  background: '#555', border: '2px solid #999',
+                  boxSizing: 'border-box' },
+              })
+              : missingImage),
+          this.state.hasImage ? null : browseButton),
+          h('div', { style: { textAlign: 'center',
+            marginTop: '4px' } }, '464×580')),
+          h('p', { style: { maxWidth: '464px' } },
+            this.state.hasImage
+              ? 'Drag the image to position it inside the '
+                + 'frame. Scroll or pinch to zoom. The saved '
+                + 'art is exactly 464×580.'
+              : existing
+                ? 'Custom art is set. Drag and drop or browse '
+                  + 'to replace it, or reset to the default.'
+                : 'No custom art — the missing-image tile is '
+                  + 'used. Any image is cropped and resized '
+                  + 'to 464×580.'),
+          h('input', {
+            ref: (el) => { this.artFileInput = el; },
+            type: 'file', accept: 'image/*',
+            style: { display: 'none' },
+            onChange: (e) => {
+              this.loadArtFile(
+                e.target && e.target.files && e.target.files[0]);
+              e.target.value = '';
+            },
+          }),
+          this.state.hasImage ? zoomSlider : null,
+          h('div', { style: { display: 'flex', flexWrap: 'wrap',
+            gap: '8px', marginTop: '10px' } },
+          this.state.hasImage ? h('button', {
+            className: 'btn btn-default',
+            title: 'Save this image cropped and resized to '
+              + '464×580 as the collection art.',
+            onClick: () => this.saveArt(collectionId),
+          }, 'Save collection art') : null,
+          this.state.hasImage ? h('button', {
+            className: 'btn btn-default',
+            title: 'Fit the whole crop frame again: minimum '
+              + 'zoom, centred.',
+            onClick: () => {
+              if (this.image) {
+                this.setArtCrop(fitCollectionArtCrop(
+                  this.image.width, this.image.height));
+              }
+            },
+          }, 'Reset fit') : null,
+          this.state.hasImage ? h('button', {
+            className: 'btn btn-default',
+            title: 'Choose a different image.',
+            onClick: () => {
+              if (this.artFileInput) this.artFileInput.click();
+            },
+          }, 'Replace image') : null,
+          existing || this.state.hasImage ? h('button', {
+            className: 'btn btn-default',
+            title: 'Remove custom art and return to the '
+              + 'default missing-image tile.',
+            onClick: () => {
+              const result = resetCollectionArt(api, collectionId);
+              this.image = null;
+              this.setState({ hasImage: false,
+                artVersion: this.state.artVersion + 1,
+                artStatus: result.ok
+                  ? 'Reset to default — no custom art.'
+                  : `Reset failed: ${result.reason}` });
+            },
+          }, 'Reset to default') : null),
+          this.state.artStatus
+            ? h('p', { style: { marginTop: '10px' } },
+              this.state.artStatus)
+            : null);
+      }
+      if (mode === 'art') {
+        return h('div', null,
+          h('h4', { style: { marginTop: 0 } }, 'Collection Art'),
+          collectionId ? artSection
+            : h('p', null, 'Open a collection to set its art.'));
+      }
+      return h('div', null,
+        h('h4', { style: { marginTop: 0 } }, 'Fallout 34'),
+        h('p', { style: { maxWidth: '720px' } },
+          collectionId
+            ? 'Update this collection’s Fallout 34 settings, '
+              + 'or export it as a file to share. Prerequisites '
+              + 'are assumed installed and are never included.'
+            : 'Create a Fallout 34 collection, or export one '
+              + 'as a file to share. Prerequisites are assumed '
+              + 'installed and are never included.'),
+        h('div', {
+          style: { display: 'flex', flexWrap: 'wrap',
+            gap: '8px', marginTop: '12px' },
+        }, wizardButton, ...exportButtons),
+        this.state.status
+          ? h('p', { style: { marginTop: '12px' } },
+            this.state.status)
+          : null);
+    }
+  }
+  return Fallout34CollectionEdit;
+}
+function registerFallout34CollectionFeature(context, api) {
+  // Vortex signature (repo collections/index.ts): title is
+  // (t) => string, condition is (state, gameId) => boolean.
+  // context.optional: a missing non-optional register call can
+  // unload the whole extension; optional is the sanctioned guard.
+  const register = context && context.optional
+    && context.optional.registerCollectionFeature;
+  if (typeof register !== 'function') {
+    log('warn', 'fallout34: registerCollectionFeature unavailable; '
+      + 'Workshop load-order capture falls back to local export');
+    return false;
+  }
+  const feature = makeCollectionFeature(api);
+  const condition = (state, gameId) => gameId === GAME_ID
+    && isFallout34Active(api);
+  try {
+    // No priority argument in registerCollectionFeature
+    // (Vortex collections/index.ts): edit tabs render in
+    // registration order, so Collection Art registers first
+    // to sit left of the Fallout 34 tab (v0.7.24).
+    register.call(context.optional,
+      'fallout34-collection-art',
+      () => Promise.resolve({}),
+      () => Promise.resolve(),
+      () => Promise.resolve(),
+      () => 'Collection Art',
+      condition,
+      makeWorkshopCollectionEditComponent(api, 'art'));
+    register.call(context.optional,
+      'fallout34',
+      feature.generate,
+      feature.parse,
+      feature.clone,
+      () => 'Fallout 34',
+      condition,
+      makeWorkshopCollectionEditComponent(api, 'fallout34'));
+    return true;
+  } catch (err) {
+    log('warn', 'fallout34: registerCollectionFeature failed', err);
+    return false;
+  }
+}
+
+
+// --- Collection setup wizard (v0.7.4) ---
+// Dialog steps only: basics/exclusions, source games/defaults,
+// instructions/art. No source step (v0.7.23): external sources
+// are set in native Workshop Source column, normal Vortex.
+// The last step creates/updates the
+// editable Workshop collection directly; per-mod required/
+// recommended, phase and version policy are then edited on the
+// native Workshop page, where Vortex already does that well.
+function wizardSelectedMap(described, wizardSettings) {
+  const wizard = normalizeCollectionWizardSettings(wizardSettings);
+  const selected = {};
+  (described || []).forEach((desc) => {
+    if (!desc || !desc.id) return;
+    if (desc.id === BASE_MOD_ID
+      && wizard.excludeBaseAndPrerequisites) return;
+    if (((desc.mod && desc.mod.type === 'collection')
+        || desc.id === COLLECTION_MOD_ID)
+      && wizard.excludeOtherCollections) return;
+    if (!desc.enabled && wizard.excludeDisabled) return;
+    selected[desc.id] = {
+      optional: wizard.recommendedDefault,
+      phase: 0,
+      updatePolicy: wizard.exactVersionsOnly ? 'exact' : 'latest',
+    };
+  });
+  return selected;
+}
+function wizardCapture(api, state, opts) {
+  const o = opts || {};
+  const input = o.input || {};
+  const profile = input.profile || activeFallout34Profile(api);
+  const described = input.described
+    || describeMods(api, profile ? profile.id : undefined);
+  const downloads = input.downloads || downloadRecords(api);
+  const selected = wizardSelectedMap(described, state.wizard);
+  const identityEvidenceByLocalId = input.identityEvidenceByLocalId
+    || (o.input ? {} : identityEvidenceForDescribed(
+      api, described, downloads, selected));
+  const capture = captureUserCollection({
+    described,
+    downloads,
+    identityEvidenceByLocalId,
+    records: input.records
+      || getPersistent(api).conversionRecords || {},
+    storedLoadOrder: input.storedLoadOrder
+      || storedLoadOrderForProfile(getPersistent(api),
+        profile ? profile.id : ''),
+    selected,
+    externalEntries: {},
+    wizardSettings: state.wizard,
+    wizardMode: 'create',
+    fo4Version: input.fo4Version
+      || getFo4Version(getSettings(api).dedicatedFo4Path),
+  });
+  return { capture, described, selected };
+}
+
+// v0.7.21: wizard launched from an existing collection's
+// Fallout 34 edit subtab updates that collection in place.
+// Workshop Create (no collectionId) still creates a new one.
+function wizardStateForCollection(api, collectionId) {
+  const mods = (((api.getState().persistent || {}).mods || {})
+    [GAME_ID]) || {};
+  const collection = mods[collectionId];
+  if (!collection || collection.type !== 'collection'
+    || !collection.attributes
+    || collection.attributes.editable !== true) return null;
+  const attrs = collection.attributes || {};
+  const stored = collectionWizardSettings(api, collection);
+  const nativeInstructions = String(
+    (attrs.collection || {}).installInstructions || '');
+  const instructions = nativeInstructions
+    || String(attrs.installInstructions || '');
+  const base = userCollectionInstructions();
+  let wizard = stored
+    ? normalizeCollectionWizardSettings(stored)
+    : normalizeCollectionWizardSettings(null);
+  if (!stored) {
+    wizard = normalizeCollectionWizardSettings({
+      ...wizard,
+      instructionsTemplate: (instructions.includes(base)
+          || instructions.includes('Prerequisites collection first'))
+          ? 'assumed-prerequisites' : 'custom',
+      art: 'none',
+    });
+  }
+  const stagingDir = stagingPath(api);
+  const existingArt = stagingDir
+    ? readCustomCollectionArt(path.join(stagingDir, collectionId))
+    : null;
+  wizard = normalizeCollectionWizardSettings({
+    ...wizard, art: existingArt ? 'custom' : 'none' });
+  let customInstructions = wizard.customInstructions || '';
+  if (!customInstructions) {
+    if (wizard.instructionsTemplate === 'custom') {
+      customInstructions = instructions.trim();
+    } else if (wizard.instructionsTemplate
+      === 'assumed-prerequisites') {
+      customInstructions = instructions.replace(base, '')
+        .trim();
+      // Older combined text may differ only by the exact base
+      // block; if it is just the template, custom stays empty.
+      if (customInstructions === instructions.trim()
+        && instructions.includes('Prerequisites collection first')
+        && instructions.trim().length <= base.length + 2) {
+        customInstructions = '';
+      }
+    }
+  }
+  let description = String(attrs.description
+    || attrs.shortDescription || '');
+  if (instructions && description.endsWith(instructions)) {
+    description = description.slice(
+      0, description.length - instructions.length).trim();
+  } else if (description === instructions) description = '';
+  if (description === 'Fallout 34 player collection') {
+    description = '';
+  }
+  return {
+    mode: 'update',
+    updateCollectionId: collectionId,
+    name: attrs.name || collectionId,
+    author: attrs.author || attrs.uploader || '',
+    description,
+    customInstructions,
+    wizard,
+    unknownMods: [],
+  };
+}
+
+function updateExistingWizardCollection(api, collectionId, state) {
+  const mods = (((api.getState().persistent || {}).mods || {})
+    [GAME_ID]) || {};
+  const collection = mods[collectionId];
+  if (!collection || collection.type !== 'collection'
+    || !collection.attributes
+    || collection.attributes.editable !== true) {
+    return { updated: false, reason: 'collection-not-found' };
+  }
+  if (!actions || typeof actions.setModAttribute !== 'function') {
+    return { updated: false, reason: 'no-actions' };
+  }
+  const attrs = collection.attributes || {};
+  const wizard = normalizeCollectionWizardSettings({
+    ...state.wizard,
+    customInstructions: state.customInstructions || '',
+  });
+  const instructions = collectionInstructionsForWizard(
+    wizard, state.customInstructions);
+  const name = String(state.name || '').trim()
+    || attrs.name || collectionId;
+  const author = String(state.author || '').trim()
+    || attrs.author || attrs.uploader || 'Fallout 34 player';
+  const description = String(state.description || '').trim();
+  const staging = stagingPath(api);
+  const dir = staging ? path.join(staging, collectionId) : '';
+  // v0.7.24: preserve creator-set custom art; otherwise grey /
+  // no art. The wizard no longer offers original art.
+  const customArt = dir ? readCustomCollectionArt(dir) : null;
+  wizard.art = customArt ? 'custom' : 'none';
+  const pictureUrl = customArt ? customArt.path : '';
+  // v0.7.23 : update defaults apply across the existing
+  // collection. Required/recommended and exact/latest change on
+  // every dependency entry; phase, source (including native
+  // Browse/Direct/Manual external entries), download hint and
+  // per-mod instructions are preserved exactly.
+  const optional = wizard.recommendedDefault;
+  const policy = wizard.exactVersionsOnly ? 'exact' : 'latest';
+  const downloads = downloadRecords(api);
+  const versionForRule = (rule) => {
+    const extra = rule.extra || {};
+    const ref = rule.reference || {};
+    const local = ref.id && mods[ref.id];
+    const localAttrs = (local && local.attributes) || {};
+    const download = local && local.archiveId
+      ? downloads[local.archiveId] : null;
+    const info = (download && download.modInfo) || {};
+    const refVersion = String(ref.versionMatch || '')
+      .replace(/^>=/, '').replace(/\+prefer$/, '');
+    return exactVersionString(extra.version)
+      || exactVersionString(localAttrs.version
+        || localAttrs.modVersion)
+      || exactVersionString(info.version || info.fileVersion
+        || (info.meta && (info.meta.fileVersion
+          || info.meta.version))
+        || (info.meta && info.meta.details
+          && (info.meta.details.fileVersion
+            || info.meta.details.version)))
+      || exactVersionString(refVersion);
+  };
+  let defaultsApplied = 0;
+  const finalRules = (collection.rules || []).map((rule) => {
+    if (!rule || !['requires', 'recommends'].includes(rule.type)) {
+      return rule;
+    }
+    defaultsApplied += 1;
+    const version = versionForRule(rule);
+    const versionMatch = versionMatchForPolicy(policy, version);
+    const reference = { ...(rule.reference || {}) };
+    if (versionMatch) reference.versionMatch = versionMatch;
+    else delete reference.versionMatch;
+    const extra = { ...(rule.extra || {}),
+      optional, recommended: optional, updatePolicy: policy,
+      version: version || (policy === 'latest' ? 'latest' : '') };
+    if (extra.source && typeof extra.source === 'object') {
+      extra.source = { ...extra.source, updatePolicy: policy };
+    }
+    if (!extra.version) delete extra.version;
+    return { ...rule,
+      type: optional ? 'recommends' : 'requires',
+      reference, extra };
+  });
+  if (defaultsApplied && (typeof actions.removeModRule !== 'function'
+    || typeof actions.addModRule !== 'function')) {
+    return { updated: false, reason: 'no-rule-actions' };
+  }
+  const originalRules = [...(collection.rules || [])];
+  finalRules.forEach((rule, i) => {
+    if (JSON.stringify(rule) !== JSON.stringify(originalRules[i])) {
+      api.store.dispatch(actions.removeModRule(
+        GAME_ID, collectionId, originalRules[i]));
+      api.store.dispatch(actions.addModRule(GAME_ID, collectionId, rule));
+    }
+  });
+  const defaults = editableCollectionConfig(
+    { info: { installInstructions: instructions },
+      collectionConfig: (attrs.collection || {}).collectionConfig },
+    finalRules);
+  const config = mergeEditableCollectionConfig(
+    attrs.collection, defaults,
+    { forceInstallInstructions: true });
+  // Phase/source/instructions preserved above; only the two
+  // wizard defaults (required/recommended, exact/latest) apply.
+  const wantedAttrs = {
+    name,
+    author,
+    uploader: author,
+    description: [description, instructions].filter(Boolean).join('\n\n'),
+    installInstructions: instructions,
+    pictureUrl,
+    f34Wizard: true,
+    f34WizardSettings: wizard,
+    collection: config,
+  };
+  Object.entries(wantedAttrs).forEach(([key, value]) => {
+    if (JSON.stringify(attrs[key]) !== JSON.stringify(value)) {
+      api.store.dispatch(actions.setModAttribute(
+        GAME_ID, collectionId, key, value));
+    }
+  });
+  const byCollection = {
+    ...(getPersistent(api).collectionWizardByCollection || {}),
+    [collectionId]: wizard,
+  };
+  setPersistent(api, 'collectionWizardByCollection', byCollection);
+  // Keep staging manifest/archive in step: defaults apply to
+  // mods; modRules/plugins and external sources are preserved.
+  if (dir) {
+    try {
+      const manifestPath = path.join(dir, 'collection.json');
+      const manifest = JSON.parse(
+        nodeFs.readFileSync(manifestPath, 'utf8'));
+      manifest.info = {
+        ...(manifest.info || {}),
+        name, author,
+        description: wantedAttrs.description,
+        installInstructions: instructions,
+      };
+      if (Array.isArray(manifest.mods)) {
+        const ruleByLocalId = new Map(finalRules
+          .filter((rule) => rule && rule.reference
+            && rule.reference.id)
+          .map((rule) => [rule.reference.id, rule]));
+        manifest.mods = manifest.mods.map((entry) => {
+          const rule = ruleByLocalId.get(entry.logicalFileName);
+          const version = rule
+            ? exactVersionString((rule.extra || {}).version)
+            : exactVersionString(entry.version);
+          return { ...entry,
+            optional,
+            ...(version ? { version } : {}),
+            source: { ...(entry.source || {}),
+              updatePolicy: policy,
+              // Latest deliberately unpins the file, matching
+              // buildUserCollectionManifest.
+              ...(policy === 'latest'
+                && entry.source && entry.source.type === 'nexus'
+                ? { fileId: undefined } : {}) } };
+        }).map((entry) => {
+          if (entry.source && entry.source.fileId === undefined) {
+            const source = { ...entry.source };
+            delete source.fileId;
+            return { ...entry, source };
+          }
+          return entry;
+        });
+      }
+      manifest.fallout34 = {
+        ...(manifest.fallout34 || {}), wizard,
+      };
+      nodeFs.writeFileSync(manifestPath,
+        `${JSON.stringify(manifest, null, 2)}\n`);
+      const gameart = customArt ? customArt.data : null;
+      ensureUserCollectionArchive(
+        api, collectionId, manifest, gameart);
+    } catch (err) { /* no staging manifest: attributes rule */ }
+  }
+  log('info', 'fallout34: collection updated with wizard',
+    { modId: collectionId, mods: (collection.rules || []).length });
+  return { updated: true, modId: collectionId, wizardSettings: wizard,
+    instructions, defaultsApplied };
+}
+function wizardDialogStep(step, state) {
+  const wizard = normalizeCollectionWizardSettings(state.wizard);
+  const updating = state.mode === 'update'
+    && !!state.updateCollectionId;
+  const verb = updating ? 'Update' : 'Create';
+  const finalLabel = updating
+    ? 'Update collection' : 'Create collection';
+  if (step === 0) {
+    return {
+      title: `${verb} Fallout 34 collection — basics and exclusions`,
+      content: {
+        text: updating
+          ? 'Update this collection\'s Fallout 34 settings. '
+            + 'The defaults on the next step apply across its '
+            + 'mods; phases, sources, instructions and rules '
+            + 'are preserved.'
+          : 'Set up a new editable collection in Vortex '
+            + 'Collections > Workshop. The Workshop create '
+            + 'options stay as they are; this wizard only '
+            + 'pre-configures the collection with Fallout 34 '
+            + 'choices, then you edit individual mods in Workshop.',
+        input: [
+          { id: 'name', value: state.name || '',
+            label: 'Collection name' },
+          { id: 'author', value: state.author || '',
+            label: 'Author (shown on the collection)' },
+          { id: 'description', value: state.description || '',
+            label: 'Description' },
+        ],
+        checkboxes: [
+          { id: 'excludeBaseAndPrerequisites',
+            value: wizard.excludeBaseAndPrerequisites,
+            text: 'Exclude Fallout 34 and its Prerequisites '
+              + '(recipients install these first, so this '
+              + 'collection does not carry them again)' },
+          { id: 'excludeOptionalPrerequisites',
+            value: wizard.excludeOptionalPrerequisites,
+            text: 'Exclude mods needed only by optional '
+              + 'Fallout 34 features (recipients get them '
+              + 'automatically if they tick that feature, so '
+              + 'this collection does not force them)' },
+          { id: 'excludeDisabled', value: wizard.excludeDisabled,
+            text: 'Exclude disabled mods' },
+          { id: 'excludeOtherCollections',
+            value: wizard.excludeOtherCollections,
+            text: 'Exclude other collections' },
+        ],
+        options: { order: ['text', 'input', 'checkboxes'] },
+      },
+      buttons: [{ label: 'Cancel' }, { label: 'Next' }],
+    };
+  }
+  if (step === 1) {
+    return {
+      title: `${verb} Fallout 34 collection — mods and defaults`,
+      content: {
+        text: updating
+          ? 'Defaults apply across every mod already in this '
+            + 'collection when you update: required/recommended '
+            + 'and exact/latest. Phase, source and instructions '
+            + 'stay as set on the Workshop edit page.'
+          : 'Which source games to include, and the defaults '
+            + 'every included mod starts with. Per-mod required/'
+            + 'recommended, phase and version policy can be changed '
+            + 'afterwards on the Workshop edit page.',
+        checkboxes: [
+          { id: 'includeFallout3', value: wizard.includeFallout3,
+            text: 'Include Fallout 3 mods (originals convert on '
+              + 'the recipient machine)' },
+          { id: 'includeNewVegas', value: wizard.includeNewVegas,
+            text: 'Include Fallout New Vegas mods (originals '
+              + 'convert on the recipient machine)' },
+          { id: 'includeFallout4', value: wizard.includeFallout4,
+            text: 'Include Fallout 4 mods' },
+          { id: 'recommendedDefault',
+            value: wizard.recommendedDefault,
+            text: updating
+              ? 'Set every mod to recommended instead of required'
+              : 'Mods start as recommended instead of required' },
+          { id: 'exactVersionsOnly',
+            value: wizard.exactVersionsOnly,
+            text: updating
+              ? 'Set every mod to exact versions only (off sets '
+                + 'every mod to latest)'
+              : 'Exact versions only (pin the exact file where '
+                + 'known; off means latest file)' },
+          { id: 'carryLoadOrder', value: wizard.carryLoadOrder,
+            text: 'Carry the plugin load order' },
+          { id: 'carryModRules', value: wizard.carryModRules,
+            text: 'Carry before/after/conflicts mod rules' },
+        ],
+      },
+      buttons: [{ label: 'Cancel' }, { label: 'Back' },
+        { label: 'Next' }],
+    };
+  }
+  if (step === 2) {
+    return {
+      title: `${verb} Fallout 34 collection — instructions`,
+      content: {
+        text: 'Edit instructions in Collection Instructions tab. '
+          + 'Choose whether the assumed-prerequisites text is '
+          + 'included; your own wording there is preserved. '
+          + 'Collection art is set in the Collection Art tab.',
+        choices: [
+          { id: 'templateAssumed',
+            value: wizard.instructionsTemplate
+              === 'assumed-prerequisites',
+            text: 'Assumed prerequisites (install Fallout 34 + '
+              + 'Prerequisites first, then this collection)' },
+          { id: 'templateCustom',
+            value: wizard.instructionsTemplate === 'custom',
+            text: 'Custom instructions only' },
+        ],
+        options: { order: ['text', 'choices'] },
+      },
+      buttons: [{ label: 'Cancel' }, { label: 'Back' },
+        { label: finalLabel }],
+    };
+  }
+  return wizardDialogStep(2, state);
+}
+function applyWizardDialogResult(step, result, state) {
+  const input = (result && result.input) || {};
+  const wizard = { ...normalizeCollectionWizardSettings(state.wizard) };
+  if (step === 0) {
+    state.name = String(input.name || '').trim();
+    state.author = String(input.author || '').trim();
+    state.description = String(input.description || '').trim();
+    ['excludeBaseAndPrerequisites', 'excludeOptionalPrerequisites',
+      'excludeDisabled', 'excludeOtherCollections']
+      .forEach((key) => { wizard[key] = !!input[key]; });
+  } else if (step === 1) {
+    ['includeFallout3', 'includeNewVegas', 'includeFallout4',
+      'recommendedDefault', 'exactVersionsOnly', 'carryLoadOrder',
+      'carryModRules']
+      .forEach((key) => { wizard[key] = !!input[key]; });
+  } else if (step === 2) {
+    wizard.instructionsTemplate = input.templateCustom
+      ? 'custom' : 'assumed-prerequisites';
+    // No custom field / art checkbox here (v0.7.24): existing
+    // native-tab instructions and custom art are preserved;
+    // art is edited in the Fallout 34 tab.
+  }
+  state.wizard = normalizeCollectionWizardSettings(wizard);
+  return state;
+}
+async function runCollectionWizard(api, opts) {
+  const o = opts || {};
+  if (!isFallout34Active(api)) return { created: false, cancelled: true, reason: 'inactive' };
+  const saved = getPersistent(api).collectionWizardSettings || {};
+  const existingState = o.collectionId
+    ? wizardStateForCollection(api, o.collectionId) : null;
+  if (o.collectionId && !existingState) {
+    return { created: false, updated: false, cancelled: true,
+      reason: 'collection-not-found' };
+  }
+  const state = existingState || {
+    mode: 'create',
+    name: saved.name || '',
+    author: saved.author || '',
+    description: saved.description || '',
+    customInstructions: '',
+    wizard: normalizeCollectionWizardSettings(saved.wizard),
+    unknownMods: [],
+    ...(o.initial || {}),
+  };
+  if (existingState && o.initial) {
+    Object.assign(state, o.initial);
+    state.mode = 'update';
+    state.updateCollectionId = o.collectionId;
+  }
+  state.wizard = normalizeCollectionWizardSettings(state.wizard);
+  let step = 0;
+  for (;;) {
+    const dialog = wizardDialogStep(step, state);
+    let result = null;
+    try {
+      result = await api.showDialog('question', dialog.title,
+        dialog.content, dialog.buttons);
+    } catch (err) { result = null; }
+    const action = result && result.action;
+    if (!action || action === 'Cancel') {
+      return { created: false, cancelled: true, state };
+    }
+    if (!isFallout34Active(api)) return { created: false, cancelled: true, reason: 'inactive', state };
+    applyWizardDialogResult(step, result, state);
+    if (action === 'Back') {
+      step = Math.max(0, step - 1);
+      continue;
+    }
+    if (action === 'Next') {
+      step += 1;
+      continue;
+    }
+    break; // Create / Update collection
+  }
+  const { capture } = state.mode === 'update'
+    ? { capture: { eligible: [], unknown: [] } }
+    : wizardCapture(api, state, o);
+  const persistWizardState = () => {
+    setPersistent(api, 'collectionWizardSettings', {
+      name: state.name,
+      author: state.author,
+      description: state.description,
+      customInstructions: state.customInstructions,
+      wizard: state.wizard,
+    });
+  };
+  persistWizardState();
+  if (state.mode === 'update') {
+    const updated = updateExistingWizardCollection(
+      api, state.updateCollectionId, state);
+    if (!updated.updated) {
+      api.sendNotification({
+        id: 'fallout34-collection-wizard', type: 'warning',
+        title: 'Collection could not be updated',
+        message: updated.reason || 'Unknown error.',
+      });
+      return { created: false, updated: false, state, ...updated };
+    }
+    api.sendNotification({
+      id: 'fallout34-collection-wizard', type: 'success',
+      title: `Collection updated: ${state.name}`,
+      message: 'The existing Workshop collection was updated '
+        + 'in place; wizard defaults applied across its mods, '
+        + 'with phases, sources and instructions preserved.',
+    });
+    return { created: false, updated: true,
+      modId: updated.modId, wizardSettings: state.wizard, state,
+      defaultsApplied: updated.defaultsApplied || 0 };
+  }
+  const leftOutUnknown = capture.unknown.map((e) => e.name);
+  if (!capture.eligible.length) {
+    api.sendNotification({
+      id: 'fallout34-collection-wizard', type: 'warning',
+      title: 'Nothing to put in a collection',
+      message: 'No mods matched the wizard choices.'
+        + (leftOutUnknown.length
+          ? ` Left out with no proven identity: ${
+            leftOutUnknown.join(', ')}.`
+          : ''),
+    });
+    return { created: false, reason: 'no-eligible-mods',
+      capture, state };
+  }
+  const manifest = buildUserCollectionManifest(capture, {
+    name: state.name,
+    author: state.author,
+    description: state.description,
+    instructions: state.customInstructions,
+    wizardSettings: state.wizard,
+  });
+  const registered = await registerUserCollection(api, manifest,
+    { editable: true, forceInstallInstructions: true });
+  if (!registered.registered) {
+    api.sendNotification({
+      id: 'fallout34-collection-wizard', type: 'warning',
+      title: 'Collection could not be created',
+      message: (registered.errors || [registered.reason]).join(' '),
+    });
+    return { created: false, reason: registered.reason,
+      capture, manifest, state };
+  }
+  const externalCount = capture.eligible
+    .filter((entry) => !entry.modId).length;
+  api.sendNotification({
+    id: 'fallout34-collection-wizard', type: 'success',
+    title: `Collection created: ${manifest.info.name}`,
+    message: `${capture.eligible.length} mod(s) in Collections > `
+      + 'Workshop'
+      + (externalCount
+        ? `, including ${externalCount} external download `
+          + 'entr' + (externalCount === 1 ? 'y' : 'ies')
+        : '')
+      + '. Edit required/recommended, phases and version policy '
+      + 'there; share with Export collection file on the '
+      + 'Workshop Fallout 34 tab instead of Upload (there is no '
+      + 'Nexus fallout34 domain).'
+      + (leftOutUnknown.length
+        ? ` Left out with no proven identity (set a native external source in Workshop after adding them there): ${
+          leftOutUnknown.join(', ')}.`
+        : ''),
+  });
+  log('info', 'fallout34: collection created with wizard',
+    { modId: registered.modId, mods: capture.eligible.length,
+      external: externalCount, unknown: leftOutUnknown.length });
+  return { created: true, modId: registered.modId, capture,
+    manifest, wizardSettings: state.wizard, state };
 }
 
 function catalogEvidenceMatch(entry, evidencePlugins) {
@@ -2077,7 +7382,7 @@ function catalogInstalledByModId(api) {
         fallout4: 'fallout4' }[attrs.f34Origin] || '');
     const rec = {
       enabled: !!(modState[mod.id] && modState[mod.id].enabled),
-      version: String(attrs.version || attrs.modVersion || ''),
+      version: exactVersionString(attrs.version || attrs.modVersion),
     };
     if (domain) out[`${domain}:${modId}`] = rec;
     else out[modId] = rec;
@@ -2121,202 +7426,6 @@ function catalogEvidencePluginNames(api) {
     log('warn', 'fallout34: catalog evidence scan failed', err);
   }
   return [...names];
-}
-// Optional / recommended mods (v0.3.39): shown under Prerequisites
-// but NEVER blocking — not in dependencyEntries, the conversion
-// gate, missing-prerequisite notifications, or Play checks.
-// NVSS evidence (installer 0.9.213 community plugin manifest
-// payload/community_plugins/nvss_patch/f34plugin.json): NVSS is a
-// Fallout 4 mod (Classic NV Skill System, Nexus fallout4 89337),
-// not a New Vegas mod and nothing is converted. The Fallout 34
-// patch is a community plugin (Plugin.nvss_patch, default OFF)
-// built by the installer at conversion time into F34_NVSS.esp; it
-// is not present unless that option was selected, and the mod
-// converter never applies it. Adding it later needs no full
-// reconvert: install NVSS + its needs, tick "NVSS patch" under
-// Optional components, then re-apply optional components
-// (installer --options-only, no conversion). Version pinned to
-// exactly 2.25 (installer notice + 0.9.195 release notes: older
-// or newer breaks the game slowly; saves self-repair on 2.25).
-// No file_id is pinned (unverified) — Fix opens the files tab.
-const COMMUNITY_SUPPORTED_MODS = [
-  {
-    key: 'nvss', name: 'Classic NV Skill System (NVSS)',
-    modIds: [89337], domain: 'fallout4', pinnedVersion: '2.25',
-    plugin: 'Classic Skill System.esp', patchPlugin: 'F34_NVSS.esp',
-    optionId: 'Plugin.nvss_patch',
-    needs: [
-      { name: 'Garden of Eden Papyrus Script Extender', modId: 74160 },
-      { name: 'RobCo Patcher', modId: 69798 },
-      { name: 'Runtime Database (RobCo Patcher needs it)', modId: 108394 },
-      { name: 'Perk Conditions Framework', modId: 109515 },
-      { name: 'LevelUpMenuEx (already a prerequisite)', modId: 28822 },
-    ],
-  },
-];
-// Proven Fallout 3 rows from the community conversion spreadsheet
-// (full structured copy: COMMUNITY-MODS.md; source:
-// https://docs.google.com/spreadsheets/d/19KZxvdAAQ-u3bdwpHom1uUzdIMuByr_BqFWrzwG6fIY/export?format=csv&gid=0
-// — the sheet carries no last-updated date). Included ONLY where
-// the sheet records Mod convert = X and Verified in game = X with
-// no warning comment (do-not-install / broken / error / crash /
-// CTD / doesn't-work / unable / visual-bugs / only-works-with-
-// full-convert). Game-convert-only rows are excluded: this
-// extension converts installed mods with the mod converter, so
-// only mod-convert evidence proves that route. 54 of 204 sheet
-// rows qualify; deduped by modId. No file_id is pinned for any
-// row (unverified) — Install opens the Nexus files tab. These
-// render through buildCatalogEntries, merged after the NVSS row
-// above; like NVSS they never block conversion or Play.
-const COMMUNITY_SUPPORTED_FO3_MODS = [
-  { key: 'fo3-19864', name: 'FO3 Flora Overhaul', domain: 'fallout3', modId: 19864, note: 'Fallout 3 · Texture overall · mod-converted, verified in game' },
-  { key: 'fo3-27730', name: 'Vurt\'s Animated Flora Overhaul', domain: 'fallout3', modId: 27730, note: 'Fallout 3 · Texture overall · mod-converted, verified in game' },
-  { key: 'fo3-12056', name: 'NMCs_Texture_Pack_for_FO3', domain: 'fallout3', modId: 12056, note: 'Fallout 3 · Texture overall · mod-converted, verified in game' },
-  { key: 'fo3-18101', name: 'MGs Neat Clutter', domain: 'fallout3', modId: 18101, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-19949', name: 'Precision Collision - Clutter', domain: 'fallout3', modId: 19949, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-23943', name: '4K Capital Wastescape', domain: 'fallout3', modId: 23943, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-19361', name: 'Decorative items', domain: 'fallout3', modId: 19361, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-22323', name: '6IXES Clutter Texture Pack', domain: 'fallout3', modId: 22323, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-21946', name: 'Collision Meshes', domain: 'fallout3', modId: 21946, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-23022', name: 'Zeta Clutter Items', domain: 'fallout3', modId: 23022, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-4157', name: 'Typewritter', domain: 'fallout3', modId: 4157, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-6894', name: 'Retextured Clutter Collection', domain: 'fallout3', modId: 6894, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-11922', name: 'Violin Retextured', domain: 'fallout3', modId: 11922, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-12378', name: 'Bobbleheads Retextured', domain: 'fallout3', modId: 12378, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-13036', name: 'Schematics', domain: 'fallout3', modId: 13036, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-15704', name: 'Detailed Collisions', domain: 'fallout3', modId: 15704, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-22904', name: 'Coffee Maker Retextured and improved', domain: 'fallout3', modId: 22904, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-24550', name: 'The Divine Bomb of Atom', domain: 'fallout3', modId: 24550, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-24551', name: 'High Quality Metal Barrels', domain: 'fallout3', modId: 24551, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-24702', name: 'Vault Meshes Vanilla Improved', domain: 'fallout3', modId: 24702, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-25893', name: 'Fallout 3 Billboards HD', domain: 'fallout3', modId: 25893, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-25907', name: 'Posters HD', domain: 'fallout3', modId: 25907, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-25924', name: 'FO3 Graffiti Redone', domain: 'fallout3', modId: 25924, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-26826', name: 'Suburban Furniture HD Collection', domain: 'fallout3', modId: 26826, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-26968', name: 'Fire Barrels', domain: 'fallout3', modId: 26968, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-27324', name: 'Sandbag', domain: 'fallout3', modId: 27324, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-27330', name: 'Clutter Collection', domain: 'fallout3', modId: 27330, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-27339', name: 'All Fridges', domain: 'fallout3', modId: 27339, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-27344', name: 'Bearly Hurts - HD Bear Traps', domain: 'fallout3', modId: 27344, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-27389', name: 'Improved Paintings', domain: 'fallout3', modId: 27389, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-21210', name: 'Pickable and placeable ashtray with cigar', domain: 'fallout3', modId: 21210, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-20436', name: 'Smaller Holotapes', domain: 'fallout3', modId: 20436, note: 'Fallout 3 · World Textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-24546', name: 'Vanilla Hair Retextured', domain: 'fallout3', modId: 24546, note: 'Fallout 3 · NPCs textures and meshes · mod-converted, verified in game' },
-  { key: 'fo3-27783', name: 'Bounty System', domain: 'fallout3', modId: 27783, evidence: ['Bounty System*_F34.esp'], note: 'Fallout 3 · Content · mod-converted, verified in game' },
-  { key: 'fo3-27527', name: 'Outcasts - Infinitum', domain: 'fallout3', modId: 27527, note: 'Fallout 3 · Content · mod-converted, verified in game' },
-  { key: 'fo3-27530', name: 'Reilly\'s rangers - Infinitum', domain: 'fallout3', modId: 27530, note: 'Fallout 3 · Content · mod-converted, verified in game' },
-  { key: 'fo3-27521', name: 'Brotherhood of Steel - Infinitum', domain: 'fallout3', modId: 27521, note: 'Fallout 3 · Content · mod-converted, verified in game' },
-  { key: 'fo3-27772', name: 'Rivet City Waterfront', domain: 'fallout3', modId: 27772, note: 'Fallout 3 · Content · mod-converted, verified in game' },
-  { key: 'fo3-24352', name: 'Installation 101', domain: 'fallout3', modId: 24352, note: 'Fallout 3 · Content · mod-converted, verified in game' },
-  { key: 'fo3-24351', name: 'Jin\'s Revenge', domain: 'fallout3', modId: 24351, note: 'Fallout 3 · Content · mod-converted, verified in game' },
-  { key: 'fo3-19249', name: 'Early Enclave', domain: 'fallout3', modId: 19249, note: 'Fallout 3 · Content · mod-converted, verified in game' },
-  { key: 'fo3-19253', name: 'Enhanced Enclave Encampments', domain: 'fallout3', modId: 19253, note: 'Fallout 3 · Content · mod-converted, verified in game' },
-  { key: 'fo3-19433', name: 'Vault 691', domain: 'fallout3', modId: 19433, note: 'Fallout 3 · Content · mod-converted, verified in game' },
-  { key: 'fo3-25713', name: 'Mole Rat Raider Race Improved', domain: 'fallout3', modId: 25713, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
-  { key: 'fo3-25746', name: 'Shanty Arefu', domain: 'fallout3', modId: 25746, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
-  { key: 'fo3-24152', name: 'Army Trucks Overhaul', domain: 'fallout3', modId: 24152, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
-  { key: 'fo3-24161', name: 'Megaton - Beyond the Walls', domain: 'fallout3', modId: 24161, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
-  { key: 'fo3-24144', name: 'Floating Fix', domain: 'fallout3', modId: 24144, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
-  { key: 'fo3-24163', name: 'Ships of the sea', domain: 'fallout3', modId: 24163, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
-  { key: 'fo3-5253', name: 'Delay DLC', domain: 'fallout3', modId: 5253, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
-  { key: 'fo3-27060', name: 'Paradise Falls Expanded', domain: 'fallout3', modId: 27060, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
-  { key: 'fo3-27314', name: 'Living Canterburry Commons', domain: 'fallout3', modId: 27314, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
-  { key: 'fo3-27833', name: 'Capital Skyline', domain: 'fallout3', modId: 27833, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
-  { key: 'fo3-25267', name: 'The Megaton Walkway', domain: 'fallout3', modId: 25267, note: 'Fallout 3 · Immersion · mod-converted, verified in game' },
-];
-function nvssGuidance(patchPresent) {
-  return 'Optional — never blocks conversion or Play. Use version '
-    + '2.25 only; older or newer breaks the game slowly (saves '
-    + 'self-repair once 2.25 is installed). Also install its '
-    + 'needs: Garden of Eden Papyrus Script Extender (74160), '
-    + 'RobCo Patcher (69798), Runtime Database (108394), Perk '
-    + 'Conditions Framework (109515); LevelUpMenuEx is already a '
-    + 'prerequisite. The Fallout 34 patch (F34_NVSS.esp) is built '
-    + 'by the installer only — installing NVSS alone does not add '
-    + 'it, and mod conversion does not apply it. '
-    + (patchPresent
-      ? 'Patch plugin detected in the dedicated copy / base mod.'
-      : 'No patch plugin detected: tick "NVSS patch" under '
-        + 'Optional components on this tab (Fix opens it), then '
-        + '"Apply optional '
-        + 'components" — that re-applies installer options '
-        + '(--options-only) with no full reconvert.');
-}
-// Pure optional-row builder. input: { installed, enabled, version,
-// patchPresent } for the NVSS entry. missing is always false.
-function buildOptionalEntries(input) {
-  const o = input || {};
-  return COMMUNITY_SUPPORTED_MODS.map((m) => {
-    const version = String(o.version || '').trim();
-    const wrongVersion = !!o.installed && !!version
-      && version !== m.pinnedVersion;
-    let state; let statusLabel;
-    if (!o.installed) { state = 'not-installed'; statusLabel = 'Optional'; }
-    else if (wrongVersion) { state = 'wrong-version'; statusLabel = 'Wrong version'; }
-    else if (!o.enabled) { state = 'disabled'; statusLabel = 'Disabled'; }
-    else if (!o.patchPresent) { state = 'present-no-patch'; statusLabel = 'Patch not applied'; }
-    else { state = 'present'; statusLabel = 'Present'; }
-    return {
-      key: m.key, name: m.name, kind: 'optional', optional: true,
-      missing: false, state, statusLabel,
-      requiredBy: 'Community Supported Mods',
-      version: `${m.pinnedVersion} only`
-        + (version ? ` (installed: ${version})` : ''),
-      url: `${nexusModUrl(m.domain, m.modIds[0])}?tab=files`,
-      fileHint: `the ${m.pinnedVersion} file on the files tab`,
-      note: '', detail: nvssGuidance(!!o.patchPresent),
-      // v0.6.25: Patch not applied is fixed in Optional
-      // components (installer option), not on the mod page.
-      // Install (not-installed) and wrong-version keep the
-      // Nexus files-tab link.
-      fixTarget: state === 'present-no-patch'
-        ? 'optional-components' : '',
-      patchPresent: !!o.patchPresent, wrongVersion,
-    };
-  });
-}
-function optionalEntries(api) {
-  try {
-    const settings = getSettings(api);
-    const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID]) || {};
-    const profile = activeFallout34Profile(api);
-    const modState = (profile && profile.modState) || {};
-    let installed = false; let enabled = false; let version = '';
-    Object.values(mods).forEach((mod) => {
-      if (!mod || mod.id === BASE_MOD_ID) return;
-      const attrs = mod.attributes || {};
-      if (!COMMUNITY_SUPPORTED_MODS[0].modIds.includes(Number(attrs.modId))) return;
-      if (!Object.prototype.hasOwnProperty.call(modState, mod.id)) return;
-      installed = true;
-      if (modState[mod.id] && modState[mod.id].enabled) enabled = true;
-      version = String(attrs.version || attrs.modVersion || version || '');
-    });
-    if (!installed
-      && catalogEvidenceMatch(
-        { evidence: [COMMUNITY_SUPPORTED_MODS[0].plugin] },
-        catalogEvidencePluginNames(api))) {
-      installed = true; enabled = true;
-    }
-    let patchPresent = false;
-    const candidates = [];
-    if (settings.dedicatedFo4Path) {
-      candidates.push(path.join(settings.dedicatedFo4Path, 'Data', 'F34_NVSS.esp'));
-    }
-    try {
-      const staging = stagingPath(api);
-      if (staging) {
-        candidates.push(path.join(staging, BASE_MOD_ID, 'F34_NVSS.esp'));
-        candidates.push(path.join(staging, 'Fallout 34', 'F34_NVSS.esp'));
-      }
-    } catch (err) { /* evidence only */ }
-    patchPresent = candidates.some((f) => {
-      try { return nodeFs.existsSync(f); } catch (err) { return false; }
-    });
-    return buildOptionalEntries({ installed, enabled, version, patchPresent });
-  } catch (err) {
-    log('warn', 'fallout34: optionalEntries failed', err);
-    return buildOptionalEntries({});
-  }
 }
 // Re-apply installer optional components without reconverting
 // (installer --options-only). This is how a community-plugin
@@ -3050,19 +8159,23 @@ const HELP_TEXTS = {
   back: 'Returns to the tab you were on before conversion started.',
   retryConversion: 'Runs conversion again for everything still '
     + 'awaiting it.',
-  catalogFilter: 'Type part of a mod name to narrow the Community '
-    + 'Supported Mods list.',
-  catalogInstall: 'Opens this mod on Nexus so you can download it. '
-    + 'It then installs like a regular mod and converts on '
-    + 'Deploy/Play/Convert now if needed.',
-  catalogFix: 'Opens this mod on Nexus — the installed copy is '
-    + 'missing or the wrong version/file.',
-  catalogFixOptionalComponents: 'Opens Optional components on '
-    + 'this tab — tick "NVSS patch" there, then Apply optional '
-    + 'components. The patch is built by the Fallout 34 '
-    + 'installer, not downloaded from the mod page.',
   browse: 'Pick the folder with a file dialog instead of typing '
     + 'the path.',
+  collectionCreate: 'Create and edit collections in Vortex\'s '
+    + 'Collections > Workshop. Fallout 34 removes the '
+    + 'base mod, Prerequisites and optional-component '
+    + 'prerequisites from Workshop collections automatically; '
+    + 'export a local collection file from Workshop instead '
+    + 'of Nexus Upload.',
+  collectionWizard: 'Opens the Fallout 34 collection setup '
+    + 'wizard: exclusions, source games, required/recommended '
+    + 'and version defaults, load order and mod rules, '
+    + 'instructions and art. It creates an editable collection in Collections '
+    + '> Workshop; the Workshop create options are '
+    + 'unchanged, and per-mod editing stays in Workshop.',
+  collectionImport: 'Import a collection .zip (or collection.json). '
+    + 'It appears in Collections > Added Collections; install '
+    + 'it there with Resume.',
 };
 
 const ACT_SET_SETTING = 'F34_SET_SETTING';
@@ -3120,14 +8233,17 @@ const persistentReducer = {
     dependencyRulesVersion: 0,
     lastConvertedInstallerVersion: '',
     installerUpdateSignature: '',
-    staleConvertedCheck: null,
+    staleConvertedCheck: {},
     blockedPlugins: [],
     blockedPluginsByProfile: {},
     autoConvertDefaultMigratedV57: false,
     collectionDownloadId: '',
     collectionRegisteredProfiles: {},
     sourceHashCache: {},
-    lastLootSort: null,
+    lastLootSort: {},
+    userCollectionPending: {},
+    collectionWizardSettings: {},
+    collectionWizardByCollection: {},
   },
 };
 
@@ -3149,8 +8265,8 @@ const ACT_SET_PROGRESS = 'F34_SET_PROGRESS';
 function idleProgress() {
   return {
     status: 'idle', // idle | running | waiting | done | error
-    percent: null, phase: '', stageSummary: '', queue: [], warnings: [], logLines: [],
-    startedAt: null, finishedAt: null, error: '', logPath: '', logCandidates: [],
+    percent: -1, phase: '', stageSummary: '', queue: [], warnings: [], logLines: [],
+    startedAt: 0, finishedAt: 0, error: '', logPath: '', logCandidates: [],
     priorPage: '', reason: '', summary: '',
   };
 }
@@ -3235,6 +8351,7 @@ function formatElapsed(ms) {
 let lastProgressNotificationKey = '';
 function sendConversionProgressNotification(api, progress, force) {
   const percent = progress.percent === null || progress.percent === undefined
+    || progress.percent < 0
     ? undefined
     : Math.max(0, Math.min(100, Math.round(progress.percent)));
   const phase = progress.phase || 'Converting…';
@@ -4402,7 +9519,7 @@ function requiredModRepoId(mod, fo4Version) {
   return { modId, fileId };
 }
 function dependencyRules(fo4Version) {
-  return REQUIRED_FO4_MODS.map((m) => {
+  const requiredRules = REQUIRED_FO4_MODS.map((m) => {
     const url = requiredModUrl(m, fo4Version);
     const { modId, fileId } = requiredModRepoId(m, fo4Version);
     const reference = {
@@ -4439,6 +9556,38 @@ function dependencyRules(fo4Version) {
     }
     return rule;
   });
+  // v0.7.33: transitive dependencies of required mods carry
+  // base-mod requires rules too, so Vortex native dependency
+  // install/enable treats PPPL/pbt as prerequisites, not extras.
+  const dependencyRulesForRequired = PREREQUISITE_DEPENDENCY_MODS
+    .map((m) => {
+      const url = prerequisiteDependencyUrl(m);
+      const reference = {
+        description: m.name,
+        logicalFileName: m.name,
+        tag: prerequisiteDependencyTag(m),
+        versionMatch: '*',
+      };
+      if (m.fileId) {
+        reference.repo = {
+          repository: 'nexus', gameId: m.domain,
+          modId: String(m.modId), fileId: String(m.fileId),
+        };
+      }
+      const rule = {
+        type: 'requires', reference,
+        extra: { name: m.name, url },
+      };
+      if (!reference.repo) {
+        rule.downloadHint = {
+          mode: 'browse', url,
+          instructions: `Download ${m.name} for Fallout 34. `
+            + `${m.note || ''}`,
+        };
+      }
+      return rule;
+    });
+  return [...requiredRules, ...dependencyRulesForRequired];
 }
 // Pre-v0.6.31 browse-hint shape, kept only so reset/migration
 // removal lists can still name those rules.
@@ -4915,8 +10064,13 @@ function stampRequiredModTags(api) {
       const attrs = mod.attributes || {};
       const modId = Number(attrs.modId);
       const match = REQUIRED_FO4_MODS.find((m) => m.modIds.includes(modId));
-      if (!match) return;
-      const tag = requiredModTag(match);
+      const dependency = !match && PREREQUISITE_DEPENDENCY_MODS.find(
+        (m) => m.modId === modId
+          && (!attrs.domainName || attrs.domainName === m.domain
+            || attrs.downloadGame === m.domain));
+      if (!match && !dependency) return;
+      const tag = match ? requiredModTag(match)
+        : prerequisiteDependencyTag(dependency);
       const tags = [].concat(attrs.referenceTags || []);
       if (attrs.referenceTag === tag || tags.includes(tag)) return;
       api.store.dispatch(actions.setModAttribute(
@@ -5294,10 +10448,17 @@ function buildDependencyEntries(inputIn) {
                 + 'Do not switch games to install it.',
     });
   });
+  // v0.7.33: dependencies of required mods are required too.
+  // PPPL (via LevelUpMenuEx) and PipboyTabs (via FallUI) stayed
+  // disabled on a fresh profile because no entry/rule/enable plan
+  // named them, even though their required parents were enabled.
+  entries.push(...prerequisiteDependencyEntries(
+    input.dependencyPresence || {}));
   // v0.6.26: ticked/applied optional-component prerequisites are
   // required entries too (Health Check + Check setup surface).
   entries.push(...optionalPrerequisiteEntries(
     input.optionalSelected || [], input.optionalPresence || {}));
+  entries.push(...(input.closureEntries || []));
   return entries;
 }
 function dependencyEntries(api, opts) {
@@ -5381,6 +10542,24 @@ function dependencyEntriesUncached(api) {
   const fnvDataLower = new Set((settings.fnvPath
     ? listDir(path.join(settings.fnvPath, 'Data')) : []).map(
     (f) => String(f).toLowerCase()));
+  const dependencyPresence = {};
+  PREREQUISITE_DEPENDENCY_MODS.forEach((req) => {
+    let installed = false; let enabled = false;
+    Object.values(mods).forEach((mod) => {
+      if (!mod) return;
+      const attrs = mod.attributes || {};
+      if (Number(attrs.modId) === req.modId
+        && (!attrs.domainName || attrs.domainName === req.domain
+          || attrs.downloadGame === req.domain)) {
+        installed = true;
+        if (modState[mod.id] && modState[mod.id].enabled) {
+          enabled = true;
+        }
+      }
+    });
+    dependencyPresence[req.key] = enabled ? 'present'
+      : installed ? 'disabled' : 'missing';
+  });
   const optionalPresence = {};
   Object.values(OPTIONAL_COMPONENT_PREREQUISITES).flat()
     .forEach((req) => {
@@ -5404,7 +10583,12 @@ function dependencyEntriesUncached(api) {
           : dataLower.has(lower) || f4seLower.has(lower)
             || rootLower.has(lower);
       });
-      optionalPresence[req.key] = enabled || evidencePresent
+      // v0.7.33: deployed evidence from another profile must not
+      // mask an installed-but-disabled copy in THIS profile;
+      // otherwise Install required mods reads it present and
+      // never enables it on a fresh profile.
+      optionalPresence[req.key] = enabled
+        || (!installed && evidencePresent)
         ? 'present' : installed ? 'disabled' : 'missing';
     });
   const optionalSelected = [...new Set([
@@ -5413,7 +10597,9 @@ function dependencyEntriesUncached(api) {
   ])];
   return buildDependencyEntries({
     settings, runtime, fo4Version: runtime.version, gateMissingKeys,
-    optionalSelected, optionalPresence,
+    optionalSelected, optionalPresence, dependencyPresence,
+    closureEntries: transitivePrerequisiteEntries(
+      mods, profile, optionalSelected),
     f4sePluginEntries, wsfwIdentifierDll,
     gateApplicable: !!settings.dedicatedFo4Path,
     profileMissingKeys: missingRequiredMods(mods).map((m) => m.key),
@@ -5494,7 +10680,10 @@ function nativeRuleCoveredDependency(entry) {
   if (entry.state === 'wrong-variant' || entry.wrongVariant) {
     return false;
   }
-  return (entry.kind === 'fo4' || entry.kind === 'optional')
+  return (entry.kind === 'fo4' || entry.kind === 'optional'
+    || (entry.kind === 'dependency'
+      && (!entry.key.startsWith('closure-')
+        || String(entry.ruleTag || '').startsWith('fallout34-'))))
     && (entry.state === 'missing' || entry.state === 'disabled');
 }
 
@@ -5516,6 +10705,7 @@ function nativeRuleCoveredDependency(entry) {
 // required mods stays the direct-to-prompts action.
 let nativeRecheckInFlight = false;
 function triggerNativeUnfulfilledRecheck(api) {
+  if (!isFallout34Active(api)) return false;
   if (nativeRecheckInFlight) return false;
   try {
     if (!baseModExists(api)) return false;
@@ -5544,8 +10734,10 @@ function triggerNativeUnfulfilledRecheck(api) {
   return false;
 }
 function handleUnfulfilledRules(api, profileId, modId, rules) {
-  void profileId; void rules;
-  if (modId === BASE_MOD_ID) {
+  void rules;
+  const profile = profileByIdFromState(api, profileId);
+  if (modId === BASE_MOD_ID && isFallout34Active(api)
+    && (!profile || profile.gameId === GAME_ID)) {
     stampRequiredModTags(api);
     stampOptionalPrerequisiteTags(api);
   }
@@ -5727,6 +10919,7 @@ function notifyInstallStillMissing(api, names, reason, retry, title) {
   } catch (err) { return false; }
 }
 function notifyMissingDependencies(api, entries, force) {
+  if (!isFallout34Active(api)) return false;
   // Rule-covered prerequisites: Vortex native unfulfilled
   // notification only (v0.6.32). Ours names only what native
   // cannot see (source mods, Dead Money, wrong variant, or
@@ -7626,6 +12819,75 @@ function openFallout34Page(api) {
   }
 }
 
+// v0.7.34 : Check setup no longer initiates downloads
+// itself. Its button opens the Fallout 34 Prerequisites
+// collection in native Added Collections; the user clicks
+// Resume there and Vortex's native collection flow installs
+// required mods first, then asks about recommended mods.
+// Installed-but-disabled closure mods (dependencies of
+// required mods, ticked optional-component prerequisites and
+// everything they require) are enabled first, base mod
+// excluded, so Resume only has real downloads left to do and
+// enabling cannot trigger a duplicate dependency pass.
+async function openPrerequisitesCollection(api) {
+  if (!isFallout34Active(api)) {
+    return { opened: false, reason: 'inactive', enabled: [] };
+  }
+  let enabled = [];
+  try {
+    syncRequiredDependencyRules(api,
+      getFo4Version(getSettings(api).dedicatedFo4Path));
+    syncOptionalDependencyRules(api);
+    stampRequiredModTags(api);
+    stampOptionalPrerequisiteTags(api);
+  } catch (err) {
+    log('warn', 'fallout34: prerequisite rule sync before '
+      + 'opening collection failed', err);
+  }
+  try {
+    enabled = enablePrerequisitesInProfile(api, null,
+      { excludeBase: true });
+    const disabled = dependencyEntries(api).filter(
+      (e) => e.missing && e.state === 'disabled');
+    enabled = enabled.concat(
+      enableDisabledOptionalPrerequisites(api, disabled));
+  } catch (err) {
+    log('warn', 'fallout34: prerequisite closure enable before '
+      + 'opening collection failed', err);
+  }
+  try {
+    await ensureCollectionRegistration(api);
+  } catch (err) {
+    log('warn', 'fallout34: prerequisites collection '
+      + 'registration before opening failed', err);
+  }
+  if (!isFallout34Active(api)) {
+    return { opened: false, reason: 'inactive', enabled };
+  }
+  try {
+    // v0.7.35: canonical native Resume event (CollectionList
+    // routes its Resume button through resume-collection).
+    // Driver starts even when every Required mod is installed,
+    // reaching collection-complete optional popup.
+    api.events.emit('resume-collection', GAME_ID, COLLECTION_MOD_ID);
+    log('info', 'fallout34: resumed prerequisites collection '
+      + 'through native Resume', { enabled: enabled.length });
+    return { opened: true, resumed: true,
+      modId: COLLECTION_MOD_ID, enabled };
+  } catch (err) {
+    log('warn', 'fallout34: resume-collection failed', err);
+    try {
+      api.sendNotification({
+        id: 'fallout34-open-prerequisites', type: 'warning',
+        title: 'Fallout 34 Prerequisites',
+        message: 'Open Collections > Added Collections, then '
+          + 'click Resume on Fallout 34 Prerequisites.',
+      });
+    } catch (err2) { /* notification best-effort */ }
+    return { opened: false, reason: 'view-failed', enabled };
+  }
+}
+
 // The dependency surface (v0.6.29). Live report 2026-12-16:
 // the old custom required-mods dialog was a wall of orange per-mod
 // buttons over a wall of text. Install required mods now acts the
@@ -7673,6 +12935,7 @@ function requiredModsActionPlan(entries) {
 }
 
 function notifyRequiredModsGuidance(api, guidance) {
+  if (!isFallout34Active(api)) return false;
   if (!guidance || !guidance.length) return false;
   const parts = guidance.map((e) => (e.key === 'opt-dead-money'
     ? 'Dead Money DLC must be installed in your New Vegas folder'
@@ -7700,11 +12963,15 @@ function notifyRequiredModsGuidance(api, guidance) {
 // dependencyRules / optionalDependencyRules.
 function dependencyEntryRuleTag(entry) {
   if (!entry) return '';
+  if (entry.ruleTag) return entry.ruleTag;
   if (entry.kind === 'optional') {
     return `fallout34-optional-${entry.key}`;
   }
   const mod = REQUIRED_FO4_MODS.find((m) => m.key === entry.key);
-  return mod ? requiredModTag(mod) : '';
+  if (mod) return requiredModTag(mod);
+  const dependency = PREREQUISITE_DEPENDENCY_MODS.find(
+    (m) => m.key === entry.key);
+  return dependency ? prerequisiteDependencyTag(dependency) : '';
 }
 
 // One exact-file download through Vortex's native browse prompt
@@ -7754,10 +13021,14 @@ function enableDisabledOptionalPrerequisites(api, disabledEntries) {
   if (!profile) return enabled;
   const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID]) || {};
   const modState = profile.modState || {};
-  const reqs = Object.values(OPTIONAL_COMPONENT_PREREQUISITES).flat();
-  (disabledEntries || []).filter((e) => e.kind === 'optional')
+  const reqs = [...Object.values(OPTIONAL_COMPONENT_PREREQUISITES).flat(),
+    ...PREREQUISITE_DEPENDENCY_MODS];
+  (disabledEntries || []).filter(
+    (e) => e.kind === 'optional' || e.kind === 'dependency')
     .forEach((entry) => {
-      const req = reqs.find((r) => r.key === entry.key);
+      const req = reqs.find((r) => r.key === entry.key)
+        || (entry.modId ? { modId: entry.modId,
+          domain: entry.domain || 'fallout4' } : null);
       if (!req || !req.modId) return;
       Object.values(mods).forEach((mod) => {
         if (!mod || mod.id === BASE_MOD_ID) return;
@@ -7775,6 +13046,7 @@ function enableDisabledOptionalPrerequisites(api, disabledEntries) {
 
 async function installRequiredMods(api, entriesOverride, hooks) {
   const h = hooks || {};
+  if (!isFallout34Active(api)) return { mode: 'inactive', count: 0 };
   const entries = entriesOverride || dependencyEntries(api);
   const plan = requiredModsActionPlan(entries);
   // A collection install owns required downloads while it runs;
@@ -7992,6 +13264,7 @@ const installMissingDependencies = installRequiredMods;
 // queue and re-arms notification; failure surfaces reason+Retry.
 async function installMissingMasters(api, entriesOverride, hooks) {
   const h = hooks || {};
+  if (!isFallout34Active(api)) return { mode: 'inactive', count: 0, stillMissing: [], failures: [], cancelled: false };
   let entries = entriesOverride;
   if (!entries) {
     try { entries = missingMasterEntries(api); }
@@ -8296,7 +13569,7 @@ const ISSUE_CATEGORIES = {
       + 'Inventory, High FPS Physics Fix, LevelUpMenuEx, MCM, SSR Fixes, '
       + 'Workshop Framework) are installed; fix installs the missing '
       + 'ones through Vortex, like a collection install.',
-    fixLabel: 'Install required mods',
+    fixLabel: 'Install required/recommended mods',
   },
   conversions: {
     title: 'Fallout 34: mods waiting to convert',
@@ -8513,13 +13786,15 @@ const SETUP_CHECK_GUIDANCE = {
     action: null,
   },
   dependencies: {
-    instruction: 'Press Install required mods: Vortex installs '
-      + 'the missing mods one by one, like a collection install, '
-      + 'at the right version for your game. Mods already '
-      + 'installed are enabled and deployed instead — if the '
-      + 'problem only says deployment pending, nothing downloads. '
-      + 'Then press Check setup again.',
-    action: 'install-required',
+    instruction: 'Press Install required/recommended mods. '
+      + 'Vortex resumes Fallout 34 Prerequisites, installs '
+      + 'the Required mods first '
+      + 'at the right version for your game, then asks about '
+      + 'the Recommended mods — those are optional extras and '
+      + 'Fallout 34 works without them. If the problem only '
+      + 'says deployment pending, nothing downloads. Then '
+      + 'press Check setup again.',
+    action: 'open-prerequisites',
   },
   conversions: {
     instruction: 'Press Convert now (or Play) and let '
@@ -8583,6 +13858,7 @@ const notifiedSignatures = new Set();
 // deduped by signature; details live in Health Check, and the action
 // starts the native dependency install when dependencies are the problem.
 function sendSetupSummary(api, signature, message, withInstallAction, force) {
+  if (!isFallout34Active(api)) return false;
   if (!force && notifiedSignatures.has(signature)) return false;
   notifiedSignatures.add(signature);
   const notification = {
@@ -8612,6 +13888,7 @@ function sendSetupSummary(api, signature, message, withInstallAction, force) {
 }
 
 function presentSetupIssues(api, issues, force) {
+  if (!isFallout34Active(api)) return;
   const specs = issueNotifications(issues);
   if (specs.length === 0) {
     if (force) {
@@ -8734,6 +14011,7 @@ function makeHealthChecks(api) {
       'settings-changed', 'manual'],
     check: async () => {
       const started = Date.now();
+      if (!isFallout34Active(api)) return { checkId: `fallout34-dependency-${key}`, status: 'passed', severity: 'info', message: 'Fallout 34 is not active.', executionTime: 0, timestamp: new Date() };
       const entry = dependencyEntries(api).find((e) => e.key === key);
       const ts = new Date();
       if (!entry || !entry.missing) {
@@ -8781,6 +14059,7 @@ function makeHealthChecks(api) {
       };
     },
     fix: async () => {
+      if (!isFallout34Active(api)) return;
       const entry = dependencyEntries(api).find((e) => e.key === key);
       if (entry && (entry.kind === 'source' || !entry.url)
         && entry.state !== 'disabled'
@@ -8806,7 +14085,12 @@ function makeHealthChecks(api) {
         + 'nowhere loose, and are baked into the base mod.',
       () => sourceModFileUrl(m)));
   });
-
+  PREREQUISITE_DEPENDENCY_MODS.forEach((m) => {
+    checks.push(depCheck(m.key, m.name,
+      `${m.requiredBy} (required by Fallout 34)`,
+      m.note || 'Fix installs/enables it through Vortex.',
+      () => prerequisiteDependencyUrl(m)));
+  });
   Object.values(OPTIONAL_COMPONENT_PREREQUISITES).flat()
     .forEach((req) => {
       checks.push(depCheck(req.key, req.name,
@@ -8834,6 +14118,7 @@ function makeHealthChecks(api) {
           'settings-changed', 'manual'],
         check: async () => {
           const started = Date.now();
+          if (!isFallout34Active(api)) return { checkId: `fallout34-${category}`, status: 'passed', severity: 'info', message: 'Fallout 34 is not active.', executionTime: 0, timestamp: new Date() };
           const { issues } = await collectSetupIssues(api);
           const list = issues[category] || [];
           const ts = new Date();
@@ -8855,6 +14140,7 @@ function makeHealthChecks(api) {
           };
         },
         fix: async () => {
+          if (!isFallout34Active(api)) return;
           if (category === 'paths' || category === 'version'
             || category === 'knownBad') {
             api.events.emit('show-main-page', 'fallout34-page');
@@ -8898,7 +14184,7 @@ function makeHealthChecks(api) {
       executionTime: 0,
       timestamp: new Date(),
     }),
-    fix: async () => { openFallout34Page(api); },
+    fix: async () => { if (isFallout34Active(api)) openFallout34Page(api); },
   });
   return checks;
 }
@@ -9022,6 +14308,7 @@ function markConversionsStale(api, updateState) {
   return changed;
 }
 function notifyInstallerUpdate(api, settings, force) {
+  if (!isFallout34Active(api)) return installerUpdateState(api, settings);
   const state = installerUpdateState(api, settings);
   if (state.status !== 'update' && state.status !== 'downgrade') {
     if (getPersistent(api).installerUpdateSignature) {
@@ -9323,6 +14610,7 @@ function prerequisiteEnablePlan(modsById, profile, opts) {
   const disabledIds = [];
   const enabledKeys = new Set();
   const installedKeys = new Set();
+  const seedIds = [];
   let stagingRootExists = false;
   if (o.stagingPath && typeof o.exists === 'function') {
     try { stagingRootExists = !!o.exists(o.stagingPath); }
@@ -9336,6 +14624,9 @@ function prerequisiteEnablePlan(modsById, profile, opts) {
       if (!ok) return;
     }
     if (key) installedKeys.add(key);
+    if (id !== COLLECTION_MOD_ID && !seedIds.includes(id)) {
+      seedIds.push(id);
+    }
     if (modState[id] && modState[id].enabled) {
       if (key) enabledKeys.add(key);
     } else if (!disabledIds.includes(id)) {
@@ -9357,18 +14648,72 @@ function prerequisiteEnablePlan(modsById, profile, opts) {
       || (!modId && tags.includes(requiredModTag(m))));
     if (fo4) { consider(id, mod, fo4.key); return; }
     const src = REQUIRED_SOURCE_MODS.find((m) => m.modId === modId);
-    if (src) consider(id, mod, src.key);
+    if (src) { consider(id, mod, src.key); return; }
+    // v0.7.33: dependencies of required mods (PPPL/pbt) and
+    // ticked/applied optional-component prerequisites are
+    // prerequisites of the base mod; a fresh profile enables
+    // them with the required set. Recommended mods are not
+    // included: they remain the user's Install optional choice.
+    const dependency = PREREQUISITE_DEPENDENCY_MODS.find(
+      (m) => m.modId === modId
+        && (!attrs.domainName || attrs.domainName === m.domain
+          || attrs.downloadGame === m.domain));
+    if (dependency) { consider(id, mod, dependency.key); return; }
+    const optionalSelected = new Set(o.optionalSelected || []);
+    const optionalReq = Object.entries(
+      OPTIONAL_COMPONENT_PREREQUISITES)
+      .filter(([compId]) => optionalSelected.has(compId))
+      .flatMap(([, reqs]) => reqs)
+      .find((req) => req.modId && req.modId === modId
+        && (!attrs.domainName || attrs.domainName === req.domain
+          || attrs.downloadGame === req.domain));
+    if (optionalReq) consider(id, mod, optionalReq.key);
   });
+  // Transitive closure: everything a seed prerequisite itself
+  // requires (ticked optional-component prerequisites included)
+  // enables with it on a fresh profile. Recommended mods are
+  // not seeds and recommends rules are not followed, so the
+  // Install optional choice stays the user's.
+  const visited = new Set();
+  const queue = [...seedIds];
+  while (queue.length) {
+    const parentId = queue.shift();
+    if (visited.has(parentId)) continue;
+    visited.add(parentId);
+    const parent = (modsById || {})[parentId]
+      || Object.values(modsById || {}).find(
+        (mod) => mod && mod.id === parentId);
+    if (!parent) continue;
+    (parent.rules || []).filter(
+      (rule) => rule && rule.type === 'requires' && !rule.ignored)
+      .forEach((rule) => {
+        const resolved = resolveRuleInstalledMod(rule, modsById);
+        if (!resolved) return;
+        const [id, mod] = resolved;
+        if (id === COLLECTION_MOD_ID) return;
+        consider(id, mod, `closure:${id}`);
+        if (!visited.has(id)) queue.push(id);
+      });
+  }
   // Base mod last: enabling it first is what triggered the browse flow.
   disabledIds.sort((a, b) => (a === BASE_MOD_ID ? 1 : 0)
     - (b === BASE_MOD_ID ? 1 : 0));
   const allKeys = [...REQUIRED_FO4_MODS, ...REQUIRED_SOURCE_MODS]
     .map((m) => m.key);
+  const optionalSelected = new Set(o.optionalSelected || []);
+  const extraKeys = [
+    ...PREREQUISITE_DEPENDENCY_MODS.map((m) => m.key),
+    ...Object.entries(OPTIONAL_COMPONENT_PREREQUISITES)
+      .filter(([compId]) => optionalSelected.has(compId))
+      .flatMap(([, reqs]) => reqs.map((req) => req.key)),
+  ];
   return {
     disabledIds,
     missingKeys: allKeys.filter((k) => !installedKeys.has(k)),
-    disabledKeys: allKeys.filter((k) => installedKeys.has(k)
-      && !enabledKeys.has(k)),
+    disabledKeys: [...allKeys, ...extraKeys,
+      ...[...installedKeys].filter(
+        (k) => String(k).startsWith('closure:'))].filter(
+      (k) => installedKeys.has(k) && !enabledKeys.has(k)),
   };
 }
 function dispatchSetModEnabled(api, profileId, modId) {
@@ -9383,12 +14728,19 @@ function dispatchSetModEnabled(api, profileId, modId) {
   return true;
 }
 function enablePrerequisitesInProfile(api, profileIn, opts) {
+  if (!isFallout34Active(api)) return [];
+  if (profileIn && profileIn.gameId !== GAME_ID) return [];
   const profile = profileIn || activeFallout34Profile(api);
   if (!profile) return [];
   const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID])
     || {};
+  const settings = getSettings(api);
   const plan = prerequisiteEnablePlan(mods, profile, {
     stagingPath: stagingPath(api),
+    optionalSelected: [...new Set([
+      ...(settings.optionsSelected || []),
+      ...(settings.appliedOptionalComponents || []),
+    ])],
     exists: (f) => {
       try { return nodeFs.existsSync(f); } catch (err) { return false; }
     },
@@ -9416,12 +14768,18 @@ function enablePrerequisitesInProfile(api, profileIn, opts) {
 // too, the missing-prerequisites notification (refresh flow) is the
 // one surface, so nothing is sent from here.
 function reconcilePrerequisiteEnablement(api) {
+  if (!isFallout34Active(api)) return 'inactive';
   const profile = activeFallout34Profile(api);
   if (!profile || !baseModExists(api)) return 'no-profile-or-base';
   const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID])
     || {};
+  const settings = getSettings(api);
   const plan = prerequisiteEnablePlan(mods, profile, {
     stagingPath: stagingPath(api),
+    optionalSelected: [...new Set([
+      ...(settings.optionsSelected || []),
+      ...(settings.appliedOptionalComponents || []),
+    ])],
     exists: (f) => {
       try { return nodeFs.existsSync(f); } catch (err) { return false; }
     },
@@ -9435,14 +14793,25 @@ function reconcilePrerequisiteEnablement(api) {
   }
   if (plan.missingKeys.length) return 'missing-not-enabled';
   const nameByKey = {};
-  [...REQUIRED_FO4_MODS, ...REQUIRED_SOURCE_MODS].forEach((m) => {
+  [...REQUIRED_FO4_MODS, ...REQUIRED_SOURCE_MODS,
+    ...PREREQUISITE_DEPENDENCY_MODS,
+    ...Object.values(OPTIONAL_COMPONENT_PREREQUISITES).flat(),
+  ].forEach((m) => {
     nameByKey[m.key] = m.name;
   });
   const sent = notifyMissingDependencies(api,
-    plan.disabledKeys.map((key) => ({
-      key, name: nameByKey[key] || key, missing: true,
-      state: 'disabled',
-    })), false);
+    plan.disabledKeys.map((key) => {
+      const closureId = String(key).startsWith('closure:')
+        ? String(key).slice('closure:'.length) : '';
+      const closureMod = closureId && mods[closureId];
+      return {
+        key,
+        name: nameByKey[key]
+          || ((closureMod || {}).attributes || {}).name
+          || closureId || key,
+        missing: true, state: 'disabled',
+      };
+    }), false);
   return sent ? 'notified-disabled' : 'already-notified-disabled';
 }
 
@@ -10399,6 +15768,7 @@ function makeMissingMasterHealthCheck(api, entry) {
       'settings-changed', 'manual'],
     check: async () => {
       const started = Date.now();
+      if (!isFallout34Active(api)) return { checkId, status: 'passed', severity: 'info', message: 'Fallout 34 is not active.', executionTime: 0, timestamp: new Date() };
       const current = missingMasterEntries(api)
         .find((e) => e.key === entry.key);
       const ts = new Date();
@@ -10420,6 +15790,7 @@ function makeMissingMasterHealthCheck(api, entry) {
       };
     },
     fix: async () => {
+      if (!isFallout34Active(api)) return;
       // v0.6.30 native install flow, never external download.
       const current = missingMasterEntries(api)
         .find((e) => e.key === entry.key) || entry;
@@ -10464,6 +15835,7 @@ function refreshMissingMasterHealthChecks(api) {
 // recompute entries, re-notify (deduped per session), refresh
 // missing-master checks, log counts. Page rows compute live anyway.
 function refreshPrerequisiteState(api, reason, entriesOverride) {
+  if (!isFallout34Active(api)) return { entries: [], missing: [], masters: [] };
   if (uninstallCompleted && !fallout34Managed(api)) {
     return { entries: [], missing: [], masters: [] };
   }
@@ -10509,6 +15881,7 @@ function refreshPrerequisiteState(api, reason, entriesOverride) {
 // in the handler — deployment must never race it.
 const modOperationRefresh = makeCoalescedScheduler(
   (api, reason, mode) => {
+    if (!isFallout34Active(api)) return;
     try { repairNexusIdentity(api); } catch (err) { /* logged inside */ }
     try { stampCollectionMemberIdentity(api); } catch (err) { /* logged inside */ }
     try { backfillModOrigins(api); } catch (err) { /* logged inside */ }
@@ -10754,9 +16127,9 @@ function reconcileExternalChanges(api, settings, hooks) {
             path.join(targetDir, manifestName), 'utf8'));
         } catch (err) { return; }
         if (!manifest || !Array.isArray(manifest.files)
-          || (manifest.gameId && manifest.gameId !== GAME_ID)
-          || (manifest.stagingPath
-            && norm(manifest.stagingPath) !== norm(staging))
+          || manifest.gameId !== GAME_ID
+          || !manifest.stagingPath
+          || norm(manifest.stagingPath) !== norm(staging)
           || manifest.deploymentMethod === 'move') return;
         manifest.files.forEach((entry) => {
           const relPath = entry && String(entry.relPath || '');
@@ -10816,9 +16189,9 @@ function reconcileExternalChanges(api, settings, hooks) {
       // Another game's manifest, a staging folder we do not own, or
       // move deployment (staging files legitimately absent): leave
       // Vortex's own handling in charge.
-      if ((manifest.gameId && manifest.gameId !== GAME_ID)
-        || (manifest.stagingPath
-          && norm(manifest.stagingPath) !== norm(staging))
+      if (manifest.gameId !== GAME_ID
+        || !manifest.stagingPath
+        || norm(manifest.stagingPath) !== norm(staging)
         || manifest.deploymentMethod === 'move') {
         result.skipped += 1;
         return;
@@ -12574,6 +17947,7 @@ function missingMasterDetail(skipped, blocked) {
   return lines.join('\n');
 }
 function presentMissingMasters(api, reason, opts) {
+  if (!isFallout34Active(api)) return;
   const o = opts || {};
   const entries = o.entries || [];
   const summary = o.summary
@@ -13265,6 +18639,7 @@ function maybeRetryConversionAfterDeploy(api, profileId, hooks) {
     if (outcome.basePending && explicitConversionDeployDepth === 0) {
       return false;
     }
+    if (!isFallout34Active(api)) return false;
     if (resetInProgress) return false;
     if (typeof playFlowRunning !== 'undefined' && playFlowRunning) return false;
     const settings = getSettings(api);
@@ -13288,7 +18663,7 @@ function maybeRetryConversionAfterDeploy(api, profileId, hooks) {
     emit('deploy-mods', () => {
       explicitConversionDeployDepth = Math.max(
         0, explicitConversionDeployDepth - 1);
-    });
+    }, profileId);
     return true;
   } catch (err) {
     log('warn', 'fallout34: conversion retry after deploy failed', err);
@@ -13696,7 +19071,18 @@ function makeOriginTableAttribute(api) {
         // Collection Mods rows (tableId 'collection-mods',
         // CollectionPageView source-checked): attributes are
         // rule.extra spread verbatim; origin stamped there.
-        const attrs = (mod && mod.attributes) || {};
+        const entryRule = mod && mod.rule;
+        const ruleExtra = (entryRule && entryRule.extra) || {};
+        if (ruleExtra.f34OriginLabel) return ruleExtra.f34OriginLabel;
+        const ruleDomain = ruleExtra.domainName
+          || (entryRule && entryRule.reference
+            && entryRule.reference.gameId);
+        if (ruleDomain === 'fallout3') return 'FO3';
+        if (ruleDomain === 'falloutnv'
+          || ruleDomain === 'newvegas') return 'NV';
+        if (ruleDomain === 'fallout4') return 'FO4';
+        const entryMod = (mod && mod.mod) || mod;
+        const attrs = (entryMod && entryMod.attributes) || {};
         if (attrs.f34OriginLabel) return attrs.f34OriginLabel;
         const gid = attrs.gameId
           || (mod && mod.collectionRule
@@ -13705,7 +19091,7 @@ function makeOriginTableAttribute(api) {
         if (gid === 'fallout3') return 'FO3';
         if (gid === 'falloutnv' || gid === 'newvegas') return 'NV';
         if (gid === 'fallout4') return 'FO4';
-        return originShortLabel(modOrigin(api, mod));
+        return originShortLabel(modOrigin(api, entryMod));
       } catch (err) {
         return '';
       }
@@ -14268,12 +19654,14 @@ async function migrateNativeProfileSync(api, hooks) {
 // FBLO functors. Serialize persists user order first (so a queued
 // deploy refresh rebuilds from it), then writes through the funnel.
 async function deserializeLoadOrder(api) {
+  if (!isFallout34Active(api)) return [];
   const profileId = currentFallout34ProfileId(api)
     || (activeFallout34Profile(api) || {}).id || '';
   const entries = await buildCurrentLoadOrderEntries(api, profileId);
   return entries || [];
 }
 async function serializeLoadOrder(api, loadOrder) {
+  if (!isFallout34Active(api)) return;
   const profileId = currentFallout34ProfileId(api)
     || (activeFallout34Profile(api) || {}).id || '';
   if (profileId) migrateLegacyProfileState(api, profileId);
@@ -15144,6 +20532,14 @@ function mergeRulePreservingVortexFields(cur, wanted) {
     ...((cur && cur.extra) || {}),
     ...((wanted && wanted.extra) || {}),
   };
+  // v0.7.20: wanted exact/prefer with no versionMatch means
+  // omit it; do not let a stale pre-fix '*' (Latest) survive.
+  const wantedPolicy = wanted && wanted.extra
+    && wanted.extra.updatePolicy;
+  if ((wantedPolicy === 'exact' || wantedPolicy === 'prefer')
+    && !(wanted.reference && wanted.reference.versionMatch)) {
+    delete merged.reference.versionMatch;
+  }
   return merged;
 }
 function autoDeployDecision(input) {
@@ -15251,6 +20647,9 @@ function resetAutoDeployDedupeForTest() {
   autoDeployTimer = null;
 }
 function deployModsAndWait(api, opts) {
+  if (!isFallout34Active(api)) {
+    return Promise.resolve(new Error('Fallout 34 is not the active game; deployment refused'));
+  }
   const explicit = !!(opts && opts.explicitConversion);
   if (explicit) explicitConversionDeployDepth += 1;
   return new Promise((resolve) => {
@@ -15275,7 +20674,7 @@ function deployModsAndWait(api, opts) {
           && lastPipelineOutcome && lastPipelineOutcome.halted) {
           done(null);
         } else done(err);
-      });
+      }, currentFallout34ProfileId(api) || undefined);
     } catch (err) {
       done(err);
     }
@@ -15450,6 +20849,7 @@ function makeStartHook(api, hooks) {
 // waiting when one deploy fixes it.
 async function convertNow(api, hooks) {
   const h = hooks || {};
+  if (!isFallout34Active(api)) return { started: false, reason: 'inactive' };
   log('info', 'fallout34: Convert now clicked', { version: EXTENSION_VERSION });
   const notify = (title, message) => {
     try {
@@ -15774,6 +21174,7 @@ function buildResetPlan(input) {
   };
 }
 function purgeModsAndWait(api, hooks) {
+  if (!isFallout34Active(api)) return Promise.resolve(new Error('Fallout 34 is not the active game; purge refused'));
   if (hooks && hooks.purge) return hooks.purge(api);
   return new Promise((resolve) => {
     let settled = false;
@@ -15921,7 +21322,7 @@ async function executeResetPlan(api, plan, hooks) {
     setPersistent(api, 'dependencyRulesVersion', 0);
     setPersistent(api, 'lastConvertedInstallerVersion', '');
     setPersistent(api, 'installerUpdateSignature', '');
-    setPersistent(api, 'staleConvertedCheck', null);
+    setPersistent(api, 'staleConvertedCheck', {});
     if (plan.level === 'full') {
       setPersistent(api, 'importedDownloadIds', {});
       setPersistent(api, 'loadOrderRules', []);
@@ -16108,7 +21509,8 @@ const UNINSTALL_PERSISTENT_KEYS = [
   'blockedPluginsByProfile', 'autoConvertDefaultMigratedV57',
   'collectionDownloadId', 'collectionRegisteredProfiles',
   'prerequisiteEnablePromptedProfiles', // legacy v0.6.2 prompt state
-  'sourceHashCache', 'lastLootSort',
+  'sourceHashCache', 'lastLootSort', 'userCollectionPending',
+  'collectionWizardSettings', 'collectionWizardByCollection',
 ];
 function uninstallPersistentResetValue(key) {
   const defaults = persistentReducer.defaults || {};
@@ -17475,6 +22877,7 @@ function emitAsync(api, event, ...args) {
 }
 
 async function importOne(api, candidate) {
+  if (!isFallout34Active(api)) throw new Error('Fallout 34 is not the active game; import refused');
   const { dlId, dl } = candidate;
   try {
     // Primary: reassign download to fallout34, then install from it.
@@ -17967,6 +23370,11 @@ function repairOptionalSelectionAtPopup(api, args) {
 function noteCollectionDependencyPass(api, first, modId,
   recommendations, onCancel) {
   if (modId !== COLLECTION_MOD_ID) return false;
+  if (!isFallout34Active(api)) return false;
+  if (first && first !== GAME_ID) {
+    const prof = profileByIdFromState(api, first);
+    if (!prof || prof.gameId !== GAME_ID) return false;
+  }
   // Vortex emits (gameId, modId, recommendations, onCancel);
   // some listeners name the first arg profileId. Accept either.
   const profileId = first && first !== GAME_ID ? first : '';
@@ -18009,6 +23417,7 @@ function resetOptionalReviewStateForTest() {
 }
 
 function resumePausedSelectedOptionals(api) {
+  if (!isFallout34Active(api)) return [];
   try {
     const state = api.getState() || {};
     const mods = (((state.persistent || {}).mods || {})[GAME_ID]) || {};
@@ -18059,6 +23468,7 @@ function observeDownloads(api, prevFiles, curFiles) {
     // unchanged records (same object reference) need no work.
     if (prev[dlId] && prev[dlId] === cur[dlId]) return;
     if (routedDownloadIds.has(dlId)) {
+      if (activeGameId !== GAME_ID) return;
       // Metadata lookup can rewrite compatible games; re-mark if
       // fallout34 fell out before the download finished.
       const dlNow = cur[dlId];
@@ -18135,7 +23545,7 @@ function handleDidFinishDownload(api, downloadId) {
   const decidedRoute = routedDownloadIds.has(downloadId);
   const decidedIgnore = ignoredDownloadIds.has(downloadId);
   if (decidedIgnore && !decidedRoute) return 'ignored';
-  if (!decidedRoute && activeGameId !== GAME_ID) return 'ignored';
+  if (activeGameId !== GAME_ID) return 'ignored';
   // Synchronous mark BEFORE returning: Vortex emits
   // start-install-download immediately after did-finish-download
   // handlers return (automation install on).
@@ -18468,22 +23878,29 @@ function prerequisiteRows(entries) {
     fixTarget: e.fixTarget || '',
     extraUrl: e.extraUrl || '', extraLabel: e.extraLabel || '',
     runtimeLabel: e.runtimeLabel || '',
+    requirementLabel: e.requirementLabel || '',
+    requirementNote: e.requirementNote || '',
+    noAction: !!e.noAction,
   }));
 }
-// Catalog row button decision (v0.6.25). Pure, harness-tested:
-// Patch not applied (fixTarget optional-components) opens the
-// Optional components subsection on this tab; Install and other
-// Fix states keep the external mod-page link; Present, no button.
-function catalogRowAction(row) {
-  if (!row || row.status === 'Present') return null;
-  if (row.fixTarget === 'optional-components') {
-    return { label: 'Fix', target: 'optional-components', url: '' };
-  }
-  if (!row.url) return null;
-  return {
-    label: row.status === 'Optional' ? 'Install' : 'Fix',
-    target: 'external', url: row.url,
-  };
+// v0.7.34: plain Required/Recommended labels in the Fallout 34
+// tab. Both groups carry the same "Fallout 34 Prerequisites"
+// label in the Mods Collection column, so nothing there tells
+// a new user why Recommended mods stay disabled on a fresh
+// profile while Required mods install/enable themselves.
+function prerequisiteLabelRows(requiredEntries, recommendedEntries) {
+  const required = prerequisiteRows(requiredEntries).map((r) => ({
+    ...r, requirementLabel: 'Required',
+    requirementNote: 'Fallout 34 needs this mod.',
+    noAction: true,
+  }));
+  const recommended = prerequisiteRows(recommendedEntries).map((r) => ({
+    ...r, requirementLabel: 'Recommended',
+    requirementNote: 'Optional extra — Fallout 34 works '
+      + 'without it. It installs only if you choose it.',
+    noAction: true,
+  }));
+  return [...required, ...recommended];
 }
 // Tab organisation (v0.3.41): one home for prerequisites on the
 // Fallout 34 tab, split into collapsible subsections so the page
@@ -18499,6 +23916,7 @@ function catalogCounts(rows) {
 }
 function subsectionDefaultOpen(id, counts) {
   if (id === 'checksetup') return true;
+  if (id === 'prerequisites') return true;
   if (id === 'setup') return true;
   if (id === 'tools') return true;
   return false;
@@ -18532,13 +23950,431 @@ const PAGE_SCROLL_CSS = `
   .f34-scroll::-webkit-scrollbar-thumb {
     background: var(--theme-primary, #d97706); border-radius: 7px;
     border: 3px solid transparent; background-clip: padding-box; }
-  .f34-page-inner, .f34-progress-inner { max-width: 760px;
-    padding: 8px 16px 48px 4px; box-sizing: border-box; }
+  .f34-page, .f34-progress, .f34-browse-scroll {
+    width:100%; flex:1 1 auto; min-width:0; align-self:stretch;
+    box-sizing:border-box; }
+  .f34-page-inner, .f34-progress-inner { width:100%;
+    max-width:none; min-width:0;
+    padding:12px clamp(12px,2vw,32px) 48px clamp(4px,1vw,16px);
+    box-sizing:border-box; }
 `;
+
+// --- Fallout 34 Collections sidebar tab (v0.7.9) ---
+// Design ruling: collection browser + install-from-zip live in a
+// separate sidebar tab; installed collections show only in
+// native Collections, creation stays in Workshop, no hub/dummy
+// tile. This page therefore renders NO installed tiles and NO
+// creation UI — only Discover (registry-ready, honest empty
+// state until a real registry exists) and Import from zip.
+const F34_COLLECTIONS_PAGE_ID = 'fallout34-collections-browser';
+// Registry entries arrive with the future GitHub registry; empty
+// here means the Discover grid shows its honest empty state and
+// never fake collections.
+const F34_COLLECTION_REGISTRY = [];
+const COLLECTION_SORT_OPTIONS = [
+  { key: 'listed', label: 'Recently Listed', defaultDirection: 'desc' },
+  { key: 'name', label: 'Name', defaultDirection: 'asc' },
+  { key: 'mods', label: 'Most Mods', defaultDirection: 'desc' },
+  { key: 'size', label: 'Size', defaultDirection: 'desc' },
+];
+function normalizeCollectionSort(sort) {
+  const option = COLLECTION_SORT_OPTIONS.find(
+    (x) => x.key === (sort && sort.key)) || COLLECTION_SORT_OPTIONS[0];
+  return { key: option.key,
+    direction: sort && sort.direction === 'asc' ? 'asc'
+      : sort && sort.direction === 'desc' ? 'desc'
+        : option.defaultDirection };
+}
+function nextCollectionSort(current, key) {
+  const active = normalizeCollectionSort(current);
+  const option = COLLECTION_SORT_OPTIONS.find((x) => x.key === key)
+    || COLLECTION_SORT_OPTIONS[0];
+  if (active.key === option.key) {
+    return { key: option.key,
+      direction: active.direction === 'asc' ? 'desc' : 'asc' };
+  }
+  return { key: option.key, direction: option.defaultDirection };
+}
+function collectionBrowserModel(entries, query, sort) {
+  const q = String(query || '').trim().toLowerCase();
+  const activeSort = normalizeCollectionSort(sort);
+  const valid = (Array.isArray(entries) ? entries : [])
+    .filter((e) => e && e.name && e.downloadUrl);
+  // The GitHub registry supplies file links and listing metadata,
+  // not popularity or rating data. Every sort therefore uses only
+  // fields carried by the registry itself. Entries without
+  // listedAt keep registry order after dated ones in either
+  // direction, because an unknown date is neither newest nor oldest.
+  const list = valid
+    .map((e, index) => ({
+      name: String(e.name),
+      author: String(e.author || ''),
+      description: String(e.description || ''),
+      downloadUrl: String(e.downloadUrl),
+      imageUrl: String(e.imageUrl || ''),
+      category: String(e.category || 'Collection'),
+      adult: !!e.adult,
+      sizeBytes: Number(e.sizeBytes) || 0,
+      modCount: Number(e.modCount) || 0,
+      version: String(e.version || ''),
+      listedAt: String(e.listedAt || ''),
+      _registryIndex: index,
+    }))
+    .filter((e) => !q || [e.name, e.author, e.description,
+      e.category].join(' ').toLowerCase().includes(q))
+    .sort((a, b) => {
+      const sign = activeSort.direction === 'asc' ? 1 : -1;
+      let compared = 0;
+      if (activeSort.key === 'name') {
+        compared = a.name.localeCompare(b.name,
+          undefined, { sensitivity: 'base', numeric: true });
+      } else if (activeSort.key === 'mods') {
+        compared = a.modCount - b.modCount;
+      } else if (activeSort.key === 'size') {
+        compared = a.sizeBytes - b.sizeBytes;
+      } else {
+        if (!!a.listedAt !== !!b.listedAt) return a.listedAt ? -1 : 1;
+        compared = String(a.listedAt).localeCompare(String(b.listedAt));
+      }
+      return sign * compared || a._registryIndex - b._registryIndex;
+    })
+    .map(({ _registryIndex, ...entry }) => entry);
+  return { entries: list, empty: list.length === 0,
+    total: valid.length };
+}
+function formatCollectionSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (!n) return '';
+  if (n >= 1073741824) return `${(n / 1073741824).toFixed(1)} GB`;
+  if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+function droppedCollectionPath(file) {
+  if (!file) return '';
+  const filePath = file.path || '';
+  if (!/\.(zip|json)$/i.test(filePath)) return '';
+  return filePath;
+}
+function makeCollectionBrowserPageComponent(api) {
+  const h = React.createElement;
+  const css = `
+    .f34-browse-scroll { width:100%; flex:1 1 auto; min-width:0;
+      align-self:stretch; box-sizing:border-box; }
+    .f34-browse { width:100%; max-width:none; min-width:0;
+      box-sizing:border-box; padding:18px clamp(12px,2vw,32px) 48px clamp(4px,1vw,16px); }
+    .f34-browse-head { display:flex; align-items:center; gap:14px;
+      padding: 2px 0 16px; border-bottom:1px solid
+      var(--theme-border, rgba(128,128,128,.25)); }
+    .f34-browse-mark { width:44px; height:44px; flex:0 0 44px;
+      border-radius:8px; display:flex; align-items:center;
+      justify-content:center; color:#fff;
+      background:var(--theme-primary,#d97706); font-size:24px;
+      font-weight:700; }
+    .f34-browse-head h2 { margin:0; font-size:22px; line-height:1.15; }
+    .f34-browse-head p { margin:3px 0 0; opacity:.65; }
+    .f34-browse-tabs { margin-left:auto; display:flex; gap:22px;
+      align-self:flex-start; padding-top:8px; white-space:nowrap; }
+    .f34-browse-tab { opacity:.65; padding-bottom:7px; }
+    .f34-browse-tab.active { opacity:1; font-weight:600;
+      border-bottom:2px solid var(--theme-primary,#d97706); }
+    .f34-browse-count { opacity:.65; font-size:12px; margin-left:5px; }
+    .f34-browse-tools { display:flex; gap:10px; align-items:center;
+      margin:18px 0 14px; flex-wrap:wrap; }
+    .f34-browse-search { width:min(300px,100%); }
+    .f34-browse-results { opacity:.75; margin-right:auto; }
+    .f34-browse-sort { position:relative; margin-left:auto; }
+    .f34-browse-sort-button { min-width:190px; display:flex;
+      align-items:center; justify-content:space-between; gap:12px;
+      color:inherit; background:var(--theme-background-secondary,#24242a);
+      border:1px solid var(--theme-border,rgba(128,128,128,.35)); }
+    .f34-browse-sort-button:hover,.f34-browse-sort-button:focus {
+      color:inherit; background:rgba(128,128,128,.18);
+      border-color:var(--theme-border,rgba(128,128,128,.5)); }
+    .f34-browse-sort-menu { position:absolute; z-index:20; right:0;
+      top:calc(100% + 4px); min-width:190px; padding:4px;
+      border:1px solid var(--theme-border,rgba(128,128,128,.35));
+      border-radius:6px; box-shadow:0 8px 24px rgba(0,0,0,.35);
+      background:var(--theme-background-secondary,#24242a); }
+    .f34-browse-sort-option { width:100%; display:flex;
+      align-items:center; justify-content:space-between; gap:18px;
+      padding:7px 10px; border:0; border-radius:4px; text-align:left;
+      color:inherit; background:transparent; cursor:pointer; }
+    .f34-browse-sort-option:hover,
+    .f34-browse-sort-option.active {
+      background:rgba(128,128,128,.18); }
+    .f34-browse-sort-arrow { min-width:14px; text-align:center;
+      color:var(--theme-primary,#d97706); font-weight:700; }
+    .f34-import-strip { display:flex; gap:10px; align-items:center;
+      flex-wrap:wrap; padding:12px; margin:0 0 18px; border:1px dashed
+      var(--theme-border,rgba(128,128,128,.45)); border-radius:8px;
+      background:var(--theme-background-secondary,rgba(128,128,128,.06)); }
+    .f34-import-strip.drag-over { outline:2px dashed
+      var(--theme-primary,#d97706); outline-offset:-2px; }
+    .f34-import-copy { min-width:190px; }
+    .f34-import-copy strong { display:block; }
+    .f34-import-copy span,.f34-collections-status { opacity:.65; }
+    .f34-import-strip input { flex:1 1 280px; }
+    .f34-browse-grid { display:grid; gap:16px; width:100%;
+      grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr)); }
+    @media (max-width:900px){ .f34-browse-tabs{display:none;}
+      .f34-collection-main{gap:10px;padding:10px;}
+      .f34-collection-art{width:96px;flex-basis:96px;} }
+    .f34-collection-card { display:flex; flex-direction:column;
+      overflow:hidden; border:1px solid
+      var(--theme-border,rgba(128,128,128,.25)); border-radius:8px;
+      background:var(--theme-background-secondary,rgba(128,128,128,.07)); }
+    .f34-collection-main { display:flex; gap:16px; padding:14px;
+      flex:1; min-height:178px; }
+    .f34-collection-art { width:132px; flex:0 0 132px; aspect-ratio:3/4;
+      object-fit:cover; border-radius:4px;
+      background:var(--theme-border,rgba(128,128,128,.2)); }
+    .f34-collection-art-empty { display:flex; align-items:center;
+      justify-content:center; font-size:34px; font-weight:700;
+      color:var(--theme-primary,#d97706); }
+    .f34-collection-body { flex:1 1 auto; min-width:0; display:flex;
+      flex-direction:column; }
+    .f34-collection-body h3 { margin:0 0 5px; font-size:17px;
+      white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .f34-collection-author { opacity:.7; margin-bottom:8px; }
+    .f34-collection-meta { margin-bottom:9px; font-size:12.5px; }
+    .f34-collection-category { color:var(--theme-link,#e08a2e); }
+    .f34-collection-adult { color:var(--theme-warning,#e05252); }
+    .f34-collection-desc { opacity:.72; line-height:1.45;
+      display:-webkit-box; -webkit-line-clamp:3;
+      -webkit-box-orient:vertical; overflow:hidden; }
+    .f34-collection-stats { margin-top:auto; padding-top:12px;
+      display:flex; gap:18px; opacity:.8; font-size:13px; }
+    .f34-collection-actions { display:flex; gap:8px; padding:10px 14px;
+      border-top:1px solid var(--theme-border,rgba(128,128,128,.18));
+      background:rgba(0,0,0,.12); }
+    .f34-browse-empty { grid-column:1/-1; text-align:center;
+      padding:64px 24px; border:1px solid
+      var(--theme-border,rgba(128,128,128,.25)); border-radius:8px;
+      background:var(--theme-background-secondary,rgba(128,128,128,.05)); }
+    .f34-browse-empty-mark { font-size:42px; opacity:.35; }
+    .f34-browse-empty h3 { margin:10px 0 6px; }
+    .f34-browse-empty p { opacity:.65; margin:0; }
+    .f34-placeholder { opacity:.42; pointer-events:none;
+      user-select:none; }
+    .f34-skeleton { border-radius:4px;
+      background:var(--theme-border,rgba(128,128,128,.35)); }
+    .f34-skeleton-title { height:18px; width:72%; margin-bottom:10px; }
+    .f34-skeleton-line { height:12px; width:46%; margin-bottom:12px; }
+    .f34-skeleton-desc { height:11px; width:100%; margin-bottom:8px; }
+    .f34-skeleton-desc.short { width:64%; }
+    .f34-skeleton-stats { height:14px; width:42%; margin-top:auto; }
+    .f34-skeleton-button { height:32px; width:118px; }
+  `;
+  class Fallout34CollectionsBrowser extends React.Component {
+    constructor(props) {
+      super(props);
+      this.state = { importPath: '', status: '', dragOver: false,
+        query: '', sort: { key: 'listed', direction: 'desc' },
+        sortMenuOpen: false };
+    }
+    importFrom(pathValue) {
+      if (!isFallout34Active(api)) return;
+      importUserCollectionFromPath(api, pathValue)
+        .then((result) => this.setState({
+          status: result.registered
+            ? 'Imported. Find it in Collections > Added '
+              + 'Collections and install it there with Resume.'
+            : 'Import failed — see the notification.',
+        }))
+        .catch((err) => this.setState({
+          status: `Import failed: ${err.message || err}` }));
+    }
+    open(url) {
+      if (!isFallout34Active(api) || !url) return;
+      try { require('electron').shell.openExternal(url); }
+      catch (err) { /* registry actions fail closed */ }
+    }
+    card(entry) {
+      const stats = [
+        formatCollectionSize(entry.sizeBytes)
+          ? `▣ ${formatCollectionSize(entry.sizeBytes)}` : '',
+        entry.modCount ? `◆ ${entry.modCount}` : '',
+      ].filter(Boolean);
+      return h('article', { key: entry.name,
+        className: 'f34-collection-card' },
+        h('div', { className: 'f34-collection-main' },
+          entry.imageUrl
+            ? h('img', { className: 'f34-collection-art',
+              src: entry.imageUrl, alt: '' })
+            : h('div', { className: 'f34-collection-art '
+              + 'f34-collection-art-empty' }, '34'),
+          h('div', { className: 'f34-collection-body' },
+            h('h3', { title: entry.name }, entry.name),
+            entry.author ? h('div', {
+              className: 'f34-collection-author' },
+              `◉ ${entry.author}`) : null,
+            h('div', { className: 'f34-collection-meta' },
+              h('span', { className: 'f34-collection-category' },
+                entry.category),
+              entry.adult ? h('span', null, ' · ',
+                h('span', { className: 'f34-collection-adult' },
+                  'Adult')) : null),
+            entry.description ? h('div', {
+              className: 'f34-collection-desc',
+              title: entry.description },
+              entry.description) : null,
+            stats.length ? h('div', {
+              className: 'f34-collection-stats' },
+              stats.map((x) => h('span', { key: x }, x))) : null)),
+        h('div', { className: 'f34-collection-actions' },
+          h('button', { className: 'btn btn-primary',
+            title: 'Download this shared collection.',
+            onClick: () => this.open(entry.downloadUrl) },
+            'Add collection')));
+    }
+    placeholder(key) {
+      return h('article', { key, 'aria-hidden': true,
+        className: 'f34-collection-card f34-placeholder' },
+        h('div', { className: 'f34-collection-main' },
+          h('div', { className: 'f34-collection-art '
+            + 'f34-collection-art-empty f34-skeleton' }),
+          h('div', { className: 'f34-collection-body' },
+            h('div', { className: 'f34-skeleton f34-skeleton-title' }),
+            h('div', { className: 'f34-skeleton f34-skeleton-line' }),
+            h('div', { className: 'f34-skeleton f34-skeleton-desc' }),
+            h('div', { className: 'f34-skeleton f34-skeleton-desc' }),
+            h('div', { className: 'f34-skeleton f34-skeleton-desc short' }),
+            h('div', { className: 'f34-skeleton f34-skeleton-stats' }))),
+        h('div', { className: 'f34-collection-actions' },
+          h('div', { className: 'f34-skeleton f34-skeleton-button' })));
+    }
+    render() {
+      if (!isFallout34Active(api)) return h('div', null);
+      const activeSort = normalizeCollectionSort(this.state.sort);
+      const activeSortOption = COLLECTION_SORT_OPTIONS.find(
+        (x) => x.key === activeSort.key);
+      const sortArrow = activeSort.direction === 'asc' ? '↑' : '↓';
+      const model = collectionBrowserModel(F34_COLLECTION_REGISTRY,
+        this.state.query, activeSort);
+      const hasImportPath = this.state.importPath.trim().length > 0;
+      return h('div', { className: 'f34-scroll f34-browse-scroll',
+          style: PAGE_SCROLL_STYLE },
+        h('style', null, PAGE_SCROLL_CSS + css),
+        h('div', { className: 'f34-browse' },
+          h('header', { className: 'f34-browse-head' },
+            h('div', { className: 'f34-browse-mark' }, '34'),
+            h('div', null,
+              h('h2', null, 'Browse'),
+              h('p', null,
+                'Discover and install collections for Fallout 34.')),
+            h('div', { className: 'f34-browse-tabs' },
+              h('span', { className: 'f34-browse-tab active' },
+                'Collections',
+                h('span', { className: 'f34-browse-count' },
+                  String(model.total))))),
+          h('div', { className: 'f34-browse-tools' },
+            h('input', { className: 'form-control f34-browse-search',
+              type: 'search', value: this.state.query,
+              placeholder: 'Search collections...',
+              title: 'Search shared Fallout 34 collections.',
+              onChange: (e) => this.setState(
+                { query: e.target.value }) }),
+            h('span', { className: 'f34-browse-results' },
+              `⟳  ${model.entries.length} results`),
+            h('div', { className: 'f34-browse-sort' },
+              h('button', { className: 'btn btn-default '
+                  + 'f34-browse-sort-button',
+                type: 'button', 'aria-haspopup': 'menu',
+                'aria-expanded': this.state.sortMenuOpen,
+                title: 'Sort shared collections. Choose the active '
+                  + 'sort again to reverse it.',
+                onClick: () => this.setState(
+                  { sortMenuOpen: !this.state.sortMenuOpen }) },
+                h('span', null, activeSortOption.label),
+                h('span', { className: 'f34-browse-sort-arrow',
+                  'aria-hidden': true }, sortArrow),
+                h('span', { 'aria-hidden': true }, '▾')),
+              this.state.sortMenuOpen
+                ? h('div', { className: 'f34-browse-sort-menu',
+                    role: 'menu' },
+                    COLLECTION_SORT_OPTIONS.map((option) => {
+                      const active = option.key === activeSort.key;
+                      return h('button', { key: option.key,
+                        type: 'button', role: 'menuitemradio',
+                        'aria-checked': active,
+                        className: 'f34-browse-sort-option'
+                          + (active ? ' active' : ''),
+                        title: active
+                          ? 'Click again to reverse this sort.'
+                          : `Sort by ${option.label}.`,
+                        onClick: () => this.setState({
+                          sort: nextCollectionSort(activeSort, option.key),
+                          sortMenuOpen: active }) },
+                        h('span', null, option.label),
+                        h('span', {
+                          className: 'f34-browse-sort-arrow',
+                          'aria-hidden': true },
+                          active ? sortArrow : ''));
+                    }))
+                : null)),
+          h('div', { className: 'f34-import-strip'
+              + (this.state.dragOver ? ' drag-over' : ''),
+            onDragOver: (evt) => { evt.preventDefault();
+              if (!this.state.dragOver) this.setState({ dragOver: true }); },
+            onDragLeave: () => this.setState({ dragOver: false }),
+            onDrop: (evt) => { evt.preventDefault();
+              const file = evt.dataTransfer && evt.dataTransfer.files
+                && evt.dataTransfer.files[0];
+              const filePath = droppedCollectionPath(file);
+              this.setState(filePath
+                ? { dragOver: false, importPath: filePath, status: '' }
+                : { dragOver: false, status: 'Drop a collection '
+                  + '.zip or collection.json file.' }); } },
+            h('div', { className: 'f34-import-copy' },
+              h('strong', null, 'Import from zip'),
+              h('span', null, 'Drop a collection file here.')),
+            h('input', { className: 'form-control', type: 'text',
+              value: this.state.importPath,
+              placeholder: 'Path to a collection .zip or collection.json',
+              title: HELP_TEXTS.collectionImport,
+              onChange: (evt) => this.setState(
+                { importPath: evt.target.value, status: '' }) }),
+            h('button', { className: 'btn btn-default',
+              title: HELP_TEXTS.collectionImport,
+              onClick: () => selectCollectionImportFile(api)
+                .then((picked) => { if (picked
+                  && isFallout34Active(api)) this.setState(
+                  { importPath: picked, status: '' }); }) },
+              'Browse...'),
+            hasImportPath ? h('button', { className: 'btn btn-primary',
+              title: HELP_TEXTS.collectionImport,
+              onClick: () => this.importFrom(
+                this.state.importPath.trim()) }, 'Import') : null,
+            hasImportPath ? h('button', { className: 'btn btn-default',
+              title: 'Clear the selected collection file.',
+              onClick: () => this.setState(
+                { importPath: '', status: '' }) }, 'Clear') : null,
+            this.state.status ? h('span', {
+              className: 'f34-collections-status' },
+              this.state.status) : null),
+          model.empty && !model.total
+            ? h('p', { className: 'f34-collections-status' },
+                'No shared collections listed yet — '
+                + 'shared collections will appear here.')
+            : null,
+          h('div', { className: 'f34-browse-grid' },
+            model.empty
+              ? (model.total
+                ? h('div', { className: 'f34-browse-empty' },
+                    h('div', { className: 'f34-browse-empty-mark' }, '◇'),
+                    h('h3', null, 'No collections match your search'),
+                    h('p', null, 'Try a different search.'))
+                : [0, 1, 2, 3, 4, 5].map((i) => this.placeholder(i)))
+              : model.entries.map((e) => this.card(e)))));
+    }
+  }
+  return Fallout34CollectionsBrowser;
+}
+
 function makeFallout34PageComponent(api) {
   const h = React.createElement;
   const css = `
-    .f34-page { }
+    .f34-page { width:100%; min-width:0; }
     .f34-page h2 { margin: 0 0 4px; font-size: 20px; }
     .f34-page .f34-sub { opacity: .65; margin: 0 0 8px; }
     .f34-section { padding: 12px 0 4px; border-top: 1px solid
@@ -18546,10 +24382,10 @@ function makeFallout34PageComponent(api) {
     .f34-section:first-of-type { border-top: none; margin-top: 6px; }
     .f34-section h3 { margin: 0 0 2px; font-size: 15px; font-weight: 600; }
     .f34-section .f34-desc { opacity: .65; margin: 0 0 14px; font-size: 12.5px; }
-    .f34-row { display: flex; align-items: center; gap: 12px; margin: 0 0 8px; }
-    .f34-row label { flex: 0 0 240px; margin: 0; font-weight: normal; }
-    .f34-row .form-control { flex: 1; }
-    .f34-help { opacity: .6; font-size: 12px; margin: -4px 0 8px 252px; }
+    .f34-row { display:flex; align-items:center; gap:12px; margin:0 0 8px; flex-wrap:wrap; width:100%; }
+    .f34-row label { flex:0 1 240px; min-width:min(240px,100%); margin:0; font-weight:normal; }
+    .f34-row .form-control { flex:1 1 280px; min-width:0; }
+    .f34-help { opacity:.6; font-size:12px; margin:-4px 0 8px clamp(0px,18vw,252px); }
     .f34-help-toggle { opacity: .6; font-size: 12px; margin: -4px 0 8px 46px; }
     .f34-toggle { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; cursor: pointer; }
     .f34-toggle input { display: none; }
@@ -18562,7 +24398,7 @@ function makeFallout34PageComponent(api) {
     .f34-toggle input:checked + .f34-switch {
       background: var(--theme-primary, #d97706); }
     .f34-toggle input:checked + .f34-switch::after { left: 18px; }
-    .f34-checks { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 18px; margin: 6px 0 8px; }
+    .f34-checks { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr)); gap:4px 18px; margin:6px 0 8px; width:100%; }
     .f34-page details { margin: 0 0 8px; }
     .f34-page summary { cursor: pointer; opacity: .85; }
     .f34-checks label { font-weight: normal; margin: 0; cursor: pointer; }
@@ -18577,7 +24413,7 @@ function makeFallout34PageComponent(api) {
     .f34-prereq .st { flex: 0 0 92px; font-size: 12px; font-weight: 600; }
     .f34-prereq .st.missing { color: var(--theme-warning, #d97706); }
     .f34-prereq .st.present { opacity: .55; }
-    .f34-prereq .body { flex: 1; }
+    .f34-prereq .body { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
     .f34-prereq .meta { opacity: .65; font-size: 12.5px; }
     .f34-subhead { display: flex; align-items: center; gap: 8px;
       width: 100%; text-align: left; background: none; border: none;
@@ -18585,7 +24421,7 @@ function makeFallout34PageComponent(api) {
     .f34-subhead h3 { margin: 0; font-size: 15px; font-weight: 600; }
     .f34-subhead .count { opacity: .65; font-size: 12.5px; }
     .f34-subhead .chev { opacity: .65; font-size: 12px; }
-    .f34-filter { margin: 0 0 8px; max-width: 320px; }
+    .f34-filter { margin:0 0 8px; width:min(420px,100%); }
     .f34-setup-status { font-size: 13px; font-weight: 600;
       margin: 0 0 8px; }
     .f34-setup-status.ok { opacity: .65; font-weight: normal; }
@@ -18676,7 +24512,7 @@ function makeFallout34PageComponent(api) {
   class Fallout34Page extends React.Component {
     constructor(props) {
       super(props);
-      this.state = { openSections: {}, catalogFilter: '',
+      this.state = { openSections: {},
         setupCheck: null, setupChecking: false };
       this.setupCheckGeneration = 0;
       this.setupCheckTimer = null;
@@ -18698,8 +24534,10 @@ function makeFallout34PageComponent(api) {
       // after the last event; snapshots invalidated first so a
       // pre-deploy TTL scan is never reused.
       const rerun = () => {
+        if (!isFallout34Active(api)) return;
         if (this.setupCheckTimer) clearTimeout(this.setupCheckTimer);
         this.setupCheckTimer = setTimeout(() => {
+          if (!isFallout34Active(api)) return;
           this.setupCheckTimer = null;
           invalidateHealthSnapshots();
           this.loadSetupCheck(false);
@@ -18709,6 +24547,17 @@ function makeFallout34PageComponent(api) {
           this.setupCheckTimer.unref();
         }
       };
+      this.setupCheckMounted = true;
+      if (typeof api.onStateChange === 'function') {
+        // v0.7.35: disabling Fallsouls in Mods must not leave a
+        // stale all-pass result until Deploy/manual recheck.
+        [['persistent', 'profiles'],
+          ['persistent', 'mods', GAME_ID]].forEach((path) => {
+          try { api.onStateChange(path, () => {
+            if (this.setupCheckMounted) rerun();
+          }); } catch (err) { /* manual button remains */ }
+        });
+      }
       if (api.events && typeof api.events.on === 'function') {
         ['did-deploy', 'gamemode-activated', 'profile-did-change',
           'did-purge', 'did-install-mod',
@@ -18721,6 +24570,7 @@ function makeFallout34PageComponent(api) {
       }
     }
     componentWillUnmount() {
+      this.setupCheckMounted = false;
       this.setupCheckGeneration += 1;
       if (this.setupCheckTimer) {
         clearTimeout(this.setupCheckTimer);
@@ -18785,26 +24635,39 @@ function makeFallout34PageComponent(api) {
         syncOptionalDependencyRules(api, { selectedIds: next });
       };
       const runtime = detectFo4Runtime(s.dedicatedFo4Path);
-      // One scan set for summary + subsections (v0.3.41).
-      // v0.3.45: tab is installer setup/management + community
-      // resource. Required/optional mod lists are not displayed
-      // here (detection/gate/health logic unchanged elsewhere).
-      let nvssRows = []; let communityRows = [];
-      try { nvssRows = prerequisiteRows(optionalEntries(api)); }
-      catch (err) { nvssRows = []; }
+      // v0.7.34: Prerequisites list with plain Required /
+      // Recommended labels (see prerequisiteLabelRows). The
+      // Community Supported Mods section is removed; installed
+      // mods still convert/route exactly as before.
       let installedMap = {};
       try { installedMap = catalogInstalledByModId(api); }
       catch (err) { installedMap = {}; }
       let evidencePlugins = [];
       try { evidencePlugins = catalogEvidencePluginNames(api); }
       catch (err) { evidencePlugins = []; }
+      let prerequisiteLabelList = [];
       try {
-        communityRows = prerequisiteRows(buildCatalogEntries(
-          COMMUNITY_SUPPORTED_FO3_MODS, installedMap,
-          'Community Supported Mods', evidencePlugins));
-      } catch (err) { communityRows = []; }
-      const allCommunityRows = [...nvssRows, ...communityRows];
-      const comCounts = catalogCounts(allCommunityRows);
+        const tickedOptionalIdentities = new Set(
+          Object.entries(OPTIONAL_COMPONENT_PREREQUISITES)
+            .filter(([compId]) => [...(s.optionsSelected || []),
+              ...(s.appliedOptionalComponents || [])]
+              .includes(compId))
+            .flatMap(([, reqs]) => reqs)
+            .filter((req) => req.modId)
+            .map((req) => `${req.domain}:${req.modId}`));
+        prerequisiteLabelList = prerequisiteLabelRows(
+          dependencyEntries(api),
+          buildCatalogEntries(
+            OPTIONAL_BUT_RECOMMENDED_MODS.filter((m) => m.modId
+              && !tickedOptionalIdentities.has(
+                `${m.domain}:${m.modId}`)),
+            installedMap, 'Fallout 34 Prerequisites',
+            evidencePlugins));
+      } catch (err) { prerequisiteLabelList = []; }
+      const requiredCount = prerequisiteLabelList.filter(
+        (r) => r.requirementLabel === 'Required').length;
+      const recommendedCount = prerequisiteLabelList.length
+        - requiredCount;
       let installedComponents = [];
       try {
         installedComponents = detectInstalledOptionalComponents(api, s);
@@ -18813,14 +24676,9 @@ function makeFallout34PageComponent(api) {
       const effectiveSelected = effectiveOptionalSelection(
         selected, installedComponents);
       const setupCheck = this.state.setupCheck;
-      const filter = this.state.catalogFilter;
-      const shownCommunity = filterCatalogRows(allCommunityRows, filter);
       const isOpen = (id, counts) => {
         const chosen = this.state.openSections[id];
         if (chosen !== undefined) return chosen;
-        if (filter && id === 'community') {
-          return true;
-        }
         return subsectionDefaultOpen(id, counts);
       };
       const toggle = (id, counts) => () => this.setState((prev) => ({
@@ -18829,56 +24687,22 @@ function makeFallout34PageComponent(api) {
             ? prev.openSections[id]
             : subsectionDefaultOpen(id, counts)) },
       }));
-      const countLabel = (c, shown) => `${c.present}/${c.total} present`
-        + (filter && shown !== undefined
-          ? ` · ${shown} match filter` : '');
-      const filterInput = () => h('input', {
-        className: 'form-control f34-filter', type: 'text',
-        placeholder: 'Filter mods by name…', value: filter,
-        title: HELP_TEXTS.catalogFilter,
-        onChange: (evt) => this.setState(
-          { catalogFilter: evt.target.value }),
-      });
-      const openOptionalComponents = () => {
-        this.setState((prev) => ({
-          openSections: { ...prev.openSections, components: true },
-        }), () => {
-          try {
-            const el = typeof document !== 'undefined'
-              && document.getElementById('f34-optional-components');
-            if (el && typeof el.scrollIntoView === 'function') {
-              el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }
-          } catch (err) { /* subsection is open regardless */ }
-        });
-      };
-      const catalogRow = (r) => {
-        const action = catalogRowAction(r);
-        return h('div',
-          { className: 'f34-prereq', key: r.key },
-          h('span', {
-            className: `st ${r.status === 'Present' ? 'present' : 'missing'}`,
-          }, r.status),
-          h('div', { className: 'body' },
-            h('div', null, r.name),
-            h('div', { className: 'meta' },
-              `${r.requiredBy} · Version: ${r.version}`
-              + (r.fileHint ? ` · File: ${r.fileHint}` : '')
-              + (r.note ? ` · ${r.note}` : '')),
-            r.detail ? h('div', { className: 'meta' }, r.detail) : null),
-          action
-            ? h('button', {
-              className: 'btn btn-default',
-              title: action.target === 'optional-components'
-                ? HELP_TEXTS.catalogFixOptionalComponents
-                : (action.label === 'Install'
-                  ? HELP_TEXTS.catalogInstall : HELP_TEXTS.catalogFix),
-              onClick: () => (action.target === 'optional-components'
-                ? openOptionalComponents()
-                : openExternal(action.url)),
-            }, action.label)
-            : null);
-      };
+      const catalogRow = (r) => h('div',
+        { className: 'f34-prereq', key: r.key },
+        h('span', {
+          className: `st ${r.status === 'Present' ? 'present' : 'missing'}`,
+        }, r.status),
+        h('div', { className: 'body' },
+          h('div', null, r.name),
+          h('div', { className: 'meta' },
+            (r.requirementLabel
+              ? `${r.requirementLabel} — ${r.requirementNote} `
+              : '')
+            + `${r.requiredBy} · Version: ${r.version}`
+            + (r.fileHint ? ` · File: ${r.fileHint}` : '')
+            + (r.note ? ` · ${r.note}` : '')),
+          r.detail ? h('div', { className: 'meta' }, r.detail) : null));
+
       return h('div', {
         className: 'f34-page f34-scroll', style: PAGE_SCROLL_STYLE,
       }, h('div', { className: 'f34-page-inner' },
@@ -18919,7 +24743,7 @@ function makeFallout34PageComponent(api) {
               }, item)),
               h('p', { className: 'f34-setup-fix' },
                 `Fix: ${cat.instruction}`),
-              cat.action
+              cat.action && cat.action !== 'open-prerequisites'
                 ? h('div', { className: 'f34-actions' },
                   h('button', {
                     className: 'btn btn-default',
@@ -18931,9 +24755,8 @@ function makeFallout34PageComponent(api) {
                             this.loadSetupCheck(false);
                           });
                         } catch (err) { this.loadSetupCheck(false); }
-                      } else if (cat.action === 'install-required') {
-                        installRequiredMods(api)
-                          .finally(() => this.loadSetupCheck(false));
+                      } else if (cat.action === 'open-prerequisites') {
+                        openPrerequisitesCollection(api);
                       } else if (cat.action === 'convert') {
                         convertNow(api);
                       } else if (cat.action === 'install-masters') {
@@ -18958,6 +24781,13 @@ function makeFallout34PageComponent(api) {
               onClick: () => this.loadSetupCheck(true),
             }, this.state.setupChecking
               ? 'Checking…' : 'Check setup'),
+            h('button', {
+              className: 'btn btn-default',
+              title: 'Resume Fallout 34 Prerequisites: Required '
+                + 'mods install first, then Vortex asks about '
+                + 'Recommended mods.',
+              onClick: () => openPrerequisitesCollection(api),
+            }, 'Install required/recommended mods'),
             this.props.progress
               && this.props.progress.status === 'running'
               ? h('button', {
@@ -18966,6 +24796,22 @@ function makeFallout34PageComponent(api) {
                 onClick: () => requestCancelConversion(api),
               }, 'Cancel conversion')
               : null)),
+        h(Subsection, {
+          title: 'Prerequisites', open: isOpen('prerequisites'),
+          onToggle: toggle('prerequisites'),
+          countLabel: `${requiredCount} required · `
+            + `${recommendedCount} recommended`,
+          desc: 'Required mods are needed for Fallout 34 to '
+            + 'work. Recommended mods are optional extras — '
+            + 'Fallout 34 works without them, and they install '
+            + 'only if you choose them. Both are in the Fallout '
+            + '34 Prerequisites collection: open it from Check '
+            + 'setup above and click Resume.',
+        },
+          prerequisiteLabelList.length
+            ? prerequisiteLabelList.map(catalogRow)
+            : h('p', { className: 'f34-desc' },
+              'Prerequisites are not available yet.')),
         h(Subsection, {
           title: 'Setup & paths', open: isOpen('setup'),
           onToggle: toggle('setup'),
@@ -19055,21 +24901,6 @@ function makeFallout34PageComponent(api) {
             'To add a component later: tick it, press Apply, '
             + 'then deploy. Only newly ticked components are '
             + 'added; installed ones are skipped.')),
-        h(Subsection, {
-          title: 'Community Supported Mods',
-          open: isOpen('community', comCounts),
-          onToggle: toggle('community', comCounts),
-          countLabel: countLabel(comCounts, shownCommunity.length),
-          desc: 'Resource list: mods the community has used and '
-            + 'proven in Fallout 34, sourced from Nexus and treated '
-            + 'as regular mods. Never blocks conversion or Play. '
-            + 'Fallout 3 entries install like any Fallout 3 mod '
-            + 'and convert on Deploy/Play/Convert now.',
-        },
-          () => [filterInput(),
-          shownCommunity.length
-            ? shownCommunity.map(catalogRow)
-            : h('p', { className: 'f34-desc' }, 'No matches.')]),
         h(Subsection, {
           title: 'Conversion & deployment',
           open: isOpen('conversion'), onToggle: toggle('conversion'),
@@ -19382,7 +25213,7 @@ function warningDisplay(warnings) {
 function makeConversionProgressComponent(api) {
   const h = React.createElement;
   const css = `
-    .f34-progress { }
+    .f34-progress { width:100%; min-width:0; }
     .f34-progress h2 { margin: 0 0 4px; font-size: 20px; }
     .f34-progress .f34-sub { opacity: .65; margin: 0 0 14px; }
     .f34-bar { height: 14px; border-radius: 7px; overflow: hidden;
@@ -19406,13 +25237,14 @@ function makeConversionProgressComponent(api) {
       border-radius: 6px; padding: 10px 12px; margin: 0 0 14px; }
     .f34-log { font-family: Consolas, monospace; font-size: 11.5px;
       white-space: pre-wrap; word-break: break-all;
-      height: 340px; overflow-y: auto;
+      height:clamp(220px,42vh,520px); overflow:auto; width:100%; box-sizing:border-box;
       border: 1px solid var(--theme-border, rgba(128,128,128,.3));
       border-radius: 6px; padding: 8px 10px; margin: 0 0 14px; }
     .f34-actions { display: flex; gap: 8px; flex-wrap: wrap; }
     .f34-section { margin: 18px 0 6px; font-size: 15px; }
-    .f34-table { width: 100%; border-collapse: collapse;
-      font-size: 12.5px; margin: 0 0 10px; }
+    .f34-table { width:100%; table-layout:auto; border-collapse:collapse;
+      font-size:12.5px; margin:0 0 10px; }
+    .f34-table td { overflow-wrap:anywhere; }
     .f34-table th, .f34-table td { text-align: left;
       padding: 4px 8px 4px 0; vertical-align: top;
       border-bottom: 1px solid var(--theme-border, rgba(128,128,128,.25)); }
@@ -19456,7 +25288,7 @@ function makeConversionProgressComponent(api) {
       const progress = this.props.progress || idleProgress();
       const running = progress.status === 'running';
       const percent = progress.percent === null
-        || progress.percent === undefined
+        || progress.percent === undefined || progress.percent < 0
         ? null : Math.max(0, Math.min(100, progress.percent));
       const elapsed = progress.startedAt
         ? formatElapsed((running ? this.state.now
@@ -19763,7 +25595,19 @@ function vortexUserDataDir() {
 }
 
 function main(context) {
+  // Vortex 2.12 manual extension installs can leave duplicate
+  // app.extensions state entries for one folder (addExtension always
+  // mints a shortid; old-version removal only runs for Nexus modId
+  // installs). The loader then inits this extension twice in one
+  // renderer. Registering reducers/pages twice is never correct, and
+  // duplicate reducer defaults crashed renderer setup in v0.7.26.
+  // One init per renderer, however many state entries point here.
   const api = context.api;
+  if (globalThis.__fallout34SupportInitializedApi === api) {
+    log('warn', 'fallout34: duplicate extension init ignored');
+    return;
+  }
+  globalThis.__fallout34SupportInitializedApi = api;
   // Native profile sync (v0.3.12): register the shared Fallout 4
   // plugin files for Fallout 34 synchronously during init, exactly
   // once each. This must be a non-optional call: during init Vortex's
@@ -19778,7 +25622,6 @@ function main(context) {
   // image (see pruneSpineIconCache). Runs every init, so an
   // updated logo asset (v0.3.28 cap-centred recompose) is picked
   // up on the restart after installing overtop — no 3-day TTL wait.
-  pruneSpineIconCache(vortexUserDataDir());
 
   context.registerReducer(['settings', GAME_ID], settingsReducer);
   context.registerReducer(['persistent', GAME_ID], persistentReducer);
@@ -19797,9 +25640,10 @@ function main(context) {
     }
   };
   if (typeof context.registerMainPage === 'function') {
-    context.registerMainPage('settings', 'Fallout 34',
+    context.registerMainPage('health', 'Fallout 34',
       makeFallout34PageComponent(api), {
         id: F34_PAGE_ID,
+        menuIcon: 'fact_check',
         group: 'per-game',
         visible: fallout34Active,
         priority: 90,
@@ -19812,6 +25656,17 @@ function main(context) {
         group: 'per-game',
         visible: fallout34Active,
         priority: 91,
+      });
+    // Collection browser + import (v0.7.9): priority 11 sits
+    // directly under native Collections (priority 10 in Vortex
+    // collections/index.ts), Fallout 34 active only.
+    context.registerMainPage('download', 'Fallout 34 Collections',
+      makeCollectionBrowserPageComponent(api), {
+        id: F34_COLLECTIONS_PAGE_ID,
+        menuIcon: 'download',
+        group: 'per-game',
+        visible: fallout34Active,
+        priority: 11,
       });
   } else if (typeof context.registerSettings === 'function') {
     context.registerSettings('Fallout 34',
@@ -19886,6 +25741,57 @@ function main(context) {
     }
   }
 
+  // Native Workshop collection creation (v0.7.3) + setup
+  // wizard (v0.7.4): register the Fallout 34 collection
+  // feature (load order + Workshop edit tab for local
+  // export/import and the wizard, the native gaps), an Export
+  // collection file action on editable collections, and a
+  // wizard + import actions in the Collections action groups
+  // where this Vortex exposes them (v0.7.5: no collection entry
+  // points remain on the Fallout 34 tab). Workshop Create itself has no
+  // extension hook for a fourth option, so its three native
+  // options are untouched; editing, required/recommended,
+  // phases, rules and instructions stay in Vortex's Workshop.
+  registerFallout34CollectionFeature(context, api);
+  const editableWorkshopCondition = (modIds) => {
+    try {
+      if (selectors.activeGameId(api.getState()) !== GAME_ID) {
+        return false;
+      }
+      const mods = (((api.getState().persistent || {}).mods || {})
+        [GAME_ID]) || {};
+      return Array.isArray(modIds) && modIds.length === 1
+        && mods[modIds[0]] && mods[modIds[0]].type === 'collection'
+        && mods[modIds[0]].attributes
+        && mods[modIds[0]].attributes.editable === true;
+    } catch (err) { return false; }
+  };
+  ['mods-action-icons', 'collection-actions'].forEach((group) => {
+    try {
+      context.registerAction(group, 95, 'export', {},
+        'Export collection file',
+        (modIds) => {
+          if (modIds && modIds[0]) {
+            exportWorkshopCollectionInteractive(api, modIds[0]);
+          }
+        }, editableWorkshopCondition);
+    } catch (err) { /* group may not exist in this Vortex */ }
+  });
+  ['collection-actions'].forEach((group) => {
+    try {
+      context.registerAction(group, 94, 'tune', {},
+        'Fallout 34 Wizard',
+        () => { runCollectionWizard(api); },
+        (instanceIds) => {
+          try {
+            return collectionCreateCardActionCondition(instanceIds,
+              selectors.activeGameId(api.getState()));
+          } catch (err) { return false; }
+        });
+    } catch (err) { /* group may not exist in this Vortex */ }
+  });
+  // Import collection file lives on the Fallout 34 Collections
+  // sidebar tab (v0.7.9), not on the Workshop Create card.
   context.registerGame({
     id: GAME_ID,
     name: 'Fallout 34',
@@ -20080,7 +25986,7 @@ function main(context) {
   // repoint that entry to Fallout 4 (guarded, restored on switch away)
   // so the dropdown reads exactly Fallout 3 / Fallout New Vegas /
   // Fallout 4 in that order.
-  const f34Only = () => selectors.activeGameId(api.getState()) === GAME_ID;
+  const f34Only = () => isFallout34Active(api);
   context.registerAction('mod-icons', 90, 'nexus', {},
     NEXUS_PAGES.fallout3.label,
     () => { openNexusPage('fallout3'); }, f34Only);
@@ -20115,7 +26021,7 @@ function main(context) {
       const nexus = sources.find((src) => src.id === 'nexus');
       if (!nexus) return;
       if (active && !nexusSourceBackup) {
-        nexusSourceBackup = { name: nexus.name, onBrowse: nexus.onBrowse };
+        nexusSourceBackup = { name: nexus.name, onBrowse: nexus.onBrowse, order: [...sources] };
         nexus.name = NEXUS_PAGES.fallout4.label;
         nexus.onBrowse = () => { openNexusPage('fallout4'); };
         // Order: Fallout 3, Fallout New Vegas, Fallout 4 first.
@@ -20128,6 +26034,7 @@ function main(context) {
       } else if (!active && nexusSourceBackup) {
         nexus.name = nexusSourceBackup.name;
         nexus.onBrowse = nexusSourceBackup.onBrowse;
+        sources.splice(0, sources.length, ...nexusSourceBackup.order);
         nexusSourceBackup = null;
       }
     } catch (err) {
@@ -20176,11 +26083,15 @@ function main(context) {
       // own health checks run at load and must not queue behind our
       // scans. Snapshot caches dedupe with any health check first.
       setTimeout(() => {
+        if (!isFallout34Active(api)) return;
+        pruneSpineIconCache(vortexUserDataDir());
+        migrateAutoConvertDefault(api);
         // v0.6.30: single-owner FallUI.ini + manifest dedupe
         // before any auto/manual deploy can dialogue.
         ensureFallUiFileOverride(api);
         try { reconcileExternalChanges(api, getSettings(api)); }
         catch (err) { /* will-deploy reconcile remains */ }
+        scheduleWorkshopSanitize(api);
         scheduleModOperationRefresh(api, 'startup', 'full');
         // v0.6.29: leftover needToDeploy (extension update,
         // rule refresh) applies itself; no Deploy click on open.
@@ -20193,7 +26104,6 @@ function main(context) {
     // resolves (deployment proceeds); genuine failure throws a
     // controlled ProcessCanceled (deployment halts, no unhandled-error
     // dialog). See makeWillDeployHandler.
-    migrateAutoConvertDefault(api);
     api.onAsync('will-deploy', makeWillDeployHandler(api));
     // Vortex emits 'unfulfilled-rules' per mod and a handler
     // returning true claims it, suppressing Vortex's generic
@@ -20215,6 +26125,7 @@ function main(context) {
     if (api.events && typeof api.events.on === 'function') {
       // Stamp tags as mods land so rules turn green without a restart.
       api.events.on('did-install-mod', (gameId, archiveId) => {
+        if (gameId !== GAME_ID || !isFallout34Active(api)) return;
         // v0.6.26: reconcile before any following deploy's
         // external-change check (mid-conversion downloads too).
         try { reconcileExternalChanges(api, getSettings(api)); }
@@ -20275,6 +26186,7 @@ function main(context) {
         ensureFallUiFileOverride(api);
         try { reconcileExternalChanges(api, getSettings(api)); }
         catch (err) { /* will-deploy reconcile remains */ }
+        scheduleWorkshopSanitize(api);
         scheduleModOperationRefresh(api, 'profile-did-change', 'full');
         // v0.6.29: if Vortex's switch deployment left work
         // pending, apply it; unchanged profile needs nothing.
@@ -20323,6 +26235,8 @@ function main(context) {
         return; // uninstalled: nothing may resurrect
       }
       if (gameId === GAME_ID) {
+        pruneSpineIconCache(vortexUserDataDir());
+        migrateAutoConvertDefault(api);
         uninstallCompleted = false;
         // v0.5.10 migration on activation: existing prerequisite
         // installs nest under Source Files and their old loose
@@ -20343,6 +26257,7 @@ function main(context) {
         }
         ensureFallUiConflictRule(api);
         ensureFallUiFileOverride(api);
+        scheduleWorkshopSanitize(api);
         scheduleModOperationRefresh(api, 'gamemode-activated', 'full');
         scheduleAutoDeployPendingDeployment(api, 'gamemode-activated');
         ensureCollectionRegistration(api).catch((err) => log(
@@ -20376,12 +26291,12 @@ function main(context) {
       // incoming profile's copies; legacy capture/restore is gone.
     });
     api.onAsync('did-deploy', (profileId) => {
-      lastAutoDeployKey = '';
       const profile = profileByIdFromState(api, profileId)
         || selectors.profileById(api.getState(), profileId);
       if (!profile || profile.gameId !== GAME_ID) {
         return Promise.resolve();
       }
+      lastAutoDeployKey = '';
       invalidateHealthSnapshots();
       if (resetInProgress) return Promise.resolve();
       // v0.6.19: setup-phase deployment settles immediately --
@@ -20464,6 +26379,7 @@ function main(context) {
     // reading Present (v0.3.30 gate/prerequisites divergence).
     if (api.events && typeof api.events.on === 'function') {
       api.events.on('will-purge', () => {
+        if (!isFallout34Active(api)) return;
         invalidateHealthSnapshots();
         // Purge also runs external-change check after will-purge.
         try { reconcileExternalChanges(api, getSettings(api)); }
@@ -20493,7 +26409,7 @@ function main(context) {
               && collectionSession(api))) {
             setTimeout(() => {
               try {
-                if (dependencyEntries(api)
+                if (isFallout34Active(api) && dependencyEntries(api)
                   .some(nativeRuleCoveredDependency)) {
                   triggerNativeUnfulfilledRecheck(api);
                 }
@@ -20524,6 +26440,11 @@ function main(context) {
           }
         });
         api.onStateChange(['persistent', 'mods', GAME_ID], () => {
+          try { scheduleWorkshopSanitize(api); }
+          catch (err) {
+            log('warn', 'fallout34: Workshop sanitize observer failed',
+              err);
+          }
           try { resumePausedSelectedOptionals(api); }
           catch (err) {
             log('warn', 'fallout34: optional resume observer failed',
@@ -20543,8 +26464,10 @@ function main(context) {
       }
     }
     api.events.on('did-finish-download', (downloadId) => {
-      try { reconcileExternalChanges(api, getSettings(api)); }
-      catch (err) { /* will-deploy reconcile remains */ }
+      if (isFallout34Active(api)) {
+        try { reconcileExternalChanges(api, getSettings(api)); }
+        catch (err) { /* will-deploy reconcile remains */ }
+      }
       try {
         handleDidFinishDownload(api, downloadId);
       } catch (err) {
@@ -20555,7 +26478,9 @@ function main(context) {
     // Fallout 34 is already active. Vortex startup imports live files
     // into the active profile rather than exporting stored copies, so
     // recomputing here makes extension state authoritative again.
-    migrateNativeProfileSync(api)
+    (isFallout34Active(api)
+      ? migrateNativeProfileSync(api)
+      : Promise.resolve({ wroteLive: false }))
       .then((result) => {
         if (isFallout34Active(api) && !(result && result.wroteLive)) {
           return writeProfileFiles(api, null, {
@@ -20608,6 +26533,57 @@ module.exports = {
     ensureOneCollection,
     LEGACY_TESTING_COLLECTION_MOD_IDS, removeLegacyTestingCollections,
     ensureCollectionRegistration,
+    USER_COLLECTION_TAG_PREFIX, userCollectionSlug,
+    userCollectionTag, userCollectionIdentity,
+    recoverUserCollectionIdentity, parseNexusArchiveFileName,
+    parseIdentityEvidenceText, identityEvidenceInModDir,
+    identityEvidenceInDownloadDirs, associatedDownloadRecords,
+    isUniversalPrerequisite, prerequisiteCollectionMembership,
+    isOptionalPrerequisiteMembership,
+    PREREQUISITE_DEPENDENCY_MODS, prerequisiteDependencyEntries,
+    prerequisiteDependencyTag, prerequisiteDependencyUrl,
+    transitivePrerequisiteEntries, resolveRuleInstalledMod,
+    captureUserCollection,
+    buildUserCollectionManifest, validateUserCollectionManifest,
+    userCollectionInstructions, parseZipEntries,
+    parseUserCollectionImport, buildUserCollectionExport,
+    userCollectionExportFileName, workshopCollections,
+    resolveWorkshopRuleTarget, workshopCollectionSelection,
+    captureWorkshopCollection, stampRecoveredIdentities,
+    exportWorkshopCollection, exportWorkshopCollectionInteractive,
+    openExportedCollectionLocation, forbiddenWorkshopRuleReason,
+    sanitizeWorkshopCollections, scheduleWorkshopSanitize,
+    collectionFeaturePlugins, makeCollectionFeature,
+    makeWorkshopCollectionEditComponent,
+    registerFallout34CollectionFeature, userCollectionRules,
+    matchInstalledCollectionIdentity, syncUserCollectionRuleIdHints,
+    userCollectionRuleKey, editableCollectionConfig,
+    mergeEditableCollectionConfig, authoringRuleFromPortable,
+    makeOriginTableAttribute,
+    COLLECTION_WIZARD_DEFAULTS, normalizeCollectionWizardSettings,
+    normalizeExternalCollectionEntry, externalEntryTag,
+    exactVersionString, versionMatchForPolicy,
+    externalCollectionModEntry, workshopRuleExternalEntry,
+    collectionWizardSettings, wizardSelectedMap, wizardCapture,
+    wizardDialogStep, applyWizardDialogResult, runCollectionWizard,
+    wizardStateForCollection, updateExistingWizardCollection,
+    COLLECTION_ART_WIDTH, COLLECTION_ART_HEIGHT,
+    clampCollectionArtCrop, fitCollectionArtCrop,
+    panCollectionArtCrop, zoomCollectionArtCropAt,
+    collectionArtFileName, isBundledGameart,
+    readCustomCollectionArt, saveCollectionArt, resetCollectionArt,
+    collectionInstructionsForWizard,
+    userCollectionAttributes, userCollectionMembers,
+    ensureUserCollectionArchive,
+    mergeStoredLoadOrder, applyPendingUserCollectionState,
+    registerUserCollection, importUserCollectionFromPath,
+    runCollectionImportDialog, selectCollectionImportFile,
+    F34_COLLECTIONS_PAGE_ID, F34_COLLECTION_REGISTRY,
+    COLLECTION_SORT_OPTIONS, normalizeCollectionSort,
+    nextCollectionSort, collectionBrowserModel, droppedCollectionPath,
+    formatCollectionSize,
+    makeCollectionBrowserPageComponent,
+    COLLECTION_IMPORT_FILE_FILTERS, collectionCreateCardActionCondition,
     OPTIONAL_COMPONENTS,
     SOURCE_GAME_IDS,
     NEXUS_PAGES,
@@ -20678,13 +26654,12 @@ module.exports = {
     removeEmptyBaseMod,
     baseModExists,
     baseModIsEmptyPlaceholder,
-    buildDependencyEntries, buildOptionalEntries, optionalEntries,
-    OPTIONAL_BUT_RECOMMENDED_MODS, COMMUNITY_SUPPORTED_MODS,
-    COMMUNITY_SUPPORTED_FO3_MODS,
+    buildDependencyEntries,
+    OPTIONAL_BUT_RECOMMENDED_MODS,
     buildCatalogEntries, catalogEvidenceMatch,
-    catalogEvidencePluginNames, catalogInstalledByModId, nvssGuidance,
+    catalogEvidencePluginNames, catalogInstalledByModId,
     catalogCounts, subsectionDefaultOpen, filterCatalogRows,
-    catalogRowAction,
+    prerequisiteLabelRows, openPrerequisitesCollection,
     dependencyEntries,
     missingDependencyEntries,
     notifyMissingDependencies, nativeRuleCoveredDependency,
@@ -20916,7 +26891,8 @@ module.exports = {
     backfillModOrigins,
     pluginEvidenceInModDir,
     PAGE_SCROLL_STYLE,
-    refreshPrerequisiteState,
+    refreshPrerequisiteState, presentSetupIssues,
+    resumePausedSelectedOptionals, purgeModsAndWait, importOne,
     emitAsync,
     routedDownloadIds,
     ignoredDownloadIds,

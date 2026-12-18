@@ -101,13 +101,64 @@ Updating works the same way: paste over, restart.
   Fallout 4, Fallout 3 and New Vegas installs, and shared saves/config
   are kept. It asks for confirmation and reports a verification
   result; it cannot be undone. One log file of the uninstall (plan, actions, failures and verification leftovers) is saved to your Downloads folder. If anything cannot be removed, the report lists it and root locations are kept so Uninstall can be run again to finish.
+- **Collections:** create and edit them in Vortex's native
+  **Collections > Workshop** (from profile or empty; required/
+  recommended, phases, version policy, mod rules and
+  instructions there), or start from **Create Fallout 34
+  collection (wizard)** on the Workshop Create a collection
+  card (also **Create with Fallout 34 wizard** on the
+  Workshop Fallout 34 edit tab). All collection features
+  live in the Collections tab. Workshop Create has no hook
+  for a fourth option, so its three native options are
+  untouched; the wizard pre-configures a new editable Workshop
+  collection — exclusions (Fallout 34 and its Prerequisites, which recipients install first;
+  mods needed only by optional Fallout 34 features, which recipients get automatically if they tick that feature; disabled mods, other
+  collections; all excluded by default), source games
+  (Fallout 3 / New Vegas / Fallout 4), required-by-default and
+  exact-versions-only defaults, load order and mod rules,
+  instructions template (Assumed prerequisites or Custom;
+  wording is edited in the Collection Instructions tab) —
+  and then you edit individual
+  mods in Workshop as usual. Fallout 34 automatically removes
+  the base mod, Prerequisites and optional-component
+  prerequisites from plain Workshop collections, with a
+  notification — recipients are assumed to have them installed
+  first, and no mod is forced onto a collection; a wizard
+  choice to include them is stored and respected. Share with
+  **Export collection file** in Workshop instead of Upload
+  (there is no Nexus fallout34 domain; Upload will fail), and
+  import a shared zip with **Import collection file** on the
+  Workshop Create a collection card in the Collections tab
+  (not on a collection tile): its Import window takes a
+  pasted path or **Browse...** in Explorer to select the
+  .zip, then install it there with Resume.
+  Collections carry the original files only — Fallout 3 / New
+  Vegas mods convert on the recipient's machine. Nexus
+  identity is recovered from mod attributes, download records,
+  Source Files meta/FOMOD evidence, matching download archives
+  and unambiguous Nexus archive filenames before any mod is
+  called unknown. External sources work exactly as in normal
+  Vortex: set Browse, Direct or Manual in the Workshop edit
+  page Source column. The wizard asks no source questions.
+  Collection art defaults to a grey missing-image tile; set it
+  in the **Collection Art** tab (left of the Fallout 34 tab)
+  with its centred drag-and-drop-or-browse button, then drag the
+  image inside the fixed frame and scroll/pinch to zoom;
+  export is cropped/resized to 464×580 — export writes exactly that size, compressed.
+  Export asks for a folder (Downloads by default) and the
+  success notification's **Open file location** button reveals
+  the zip. A
+  mod with no proven identity is left out and named in a
+  notification, never guessed and never silently dropped.
 - **Load order:** use the Load Order tab — drag to reorder, or Sort to
   let LOOT handle it. The converted base game stays locked at the top.
 - **Profiles:** each Fallout 34 profile keeps its own mod list and
   plugin list, separate from Fallout 4. A new profile starts with
   everything disabled; a "Prerequisites disabled" notification
   offers to enable the installed prerequisites and base mod in it —
-  nothing needs downloading again, and no popup interrupts startup.
+  including dependencies of required mods and prerequisites of
+  ticked optional components. Recommended mods stay your choice.
+  Nothing needs downloading again, and no popup interrupts startup.
 - **Status:** the Conversion tab shows what's converted, waiting, or
   blocked (and why). **Open log** / **Open log location** open the
   converter log and its folder.
@@ -125,6 +176,10 @@ Updating works the same way: paste over, restart.
   back with an explanation instead of crashing the game
 - Play converts, deploys, sorts, then launches — or explains why not
 - Load Order tab with drag-to-reorder and LOOT sorting
+- Player collections in native Collections > Workshop, with a
+  Fallout 34 setup wizard (exclusions, source games, defaults),
+  load-order capture and local
+  export/import for sharing
 - Origin column showing which game each mod came from
 - Downloads for all three games route into Fallout 34 while it's active
 - Per-profile plugin lists that never leak into Fallout 4 profiles
@@ -181,36 +236,30 @@ Updating works the same way: paste over, restart.
   game-written settings files are confirmed in the background
   (newer file wins); no dialog to answer.
 - **Workshop Framework warning on Next Gen (1.10.984)** — wrong
-  version. Use Install required mods to get the right one.
+  version. Use Check setup > Install required/recommended mods to get the right one.
 - **Version on the Fallout 34 tab doesn't match what you installed** —
   check that `%AppData%\Vortex\plugins\fallout34-support\index.js`
   exists, then restart Vortex.
 
-## Optional and community mods
+## Prerequisites and optional components
 
-The Fallout 34 tab is for setup and management of the installer
-itself: Setup & paths, Optional components, Conversion &
-deployment, Downloads & deployment, and Tools & actions, plus a
-Community Supported Mods resource list. Optional components are
-part of the installer, not Nexus mods — they are placed by the
-initial setup and re-applied from that section. Installed
-components are part of the Fallout 34 base conversion, so they
-apply to every Fallout 34 profile — they are not chosen
-separately for each profile. Installed components are ticked
-automatically; Apply skips them, and unticking cannot remove
-one (disable its plugin in the load order, or reconvert
-without it). Community mods
-are sourced from Nexus and treated as regular mods. The
-community section lists 55 mods: Classic NV Skill System (NVSS)
-plus 54 Fallout 3 mods the community has mod-converted and
-verified in game (source: the community conversion spreadsheet). Install the Fallout 3 entries
-like any Fallout 3 mod — they convert on Deploy/Play/Convert now. Classic NV Skill
-System (NVSS) is listed under Community Supported Mods. Use version **2.25 only** and install its
-listed needs. The Fallout 34 patch for it is built by the
-installer, not by mod conversion: tick **NVSS patch** in the Optional components
-subsection, then **Apply optional
-components**. That re-applies installer options without a full
-reconvert. Deploy afterwards.
+The Fallout 34 tab lists Prerequisites with plain labels:
+**Required** mods are needed for Fallout 34 to work;
+**Recommended** mods are optional extras — Fallout 34 works
+without them and they install only if you choose them. Both
+are in the Fallout 34 Prerequisites collection: from Check
+setup, press **Install required/recommended mods**. Vortex
+resumes the Prerequisites collection and installs the
+Required mods first, then asks about the Recommended mods.
+
+Optional components are part of the installer itself, not
+Nexus mods — they are placed by the initial setup and
+re-applied from that section. Installed components are part
+of the Fallout 34 base conversion, so they apply to every
+Fallout 34 profile — they are not chosen separately for
+each profile. Installed components are ticked automatically;
+Apply skips them, and unticking cannot remove one (disable
+its plugin in the load order, or reconvert without it).
 
 ## Limitations
 
@@ -232,3 +281,12 @@ Fallout 34 and its installer/converter are the work of **Cobalt Mods**;
 this extension only connects Vortex to their tool and includes none of
 it. Fallout is a trademark of Bethesda Softworks. Vortex is by Nexus
 Mods. Load-order sorting uses LOOT and its Fallout 4 masterlist.
+
+
+## Game scoping
+
+Fallout 34 Support only acts while Fallout 34 is Vortex's active
+game. Its pages, actions, collection tools, health checks,
+notifications, download routing, deployment and conversion work
+are all gated on that, including after dialogs and timers. Other
+managed games are left completely alone.

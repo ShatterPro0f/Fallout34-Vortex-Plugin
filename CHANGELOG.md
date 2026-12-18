@@ -6,14 +6,148 @@ feature is pushed to GitHub with a changelog entry, for transparency.
 This extension is AI-written code, directed and live-tested by ShatterPro0f.
 It is a beta prototype: expect rough edges, and please report what breaks.
 
+## v0.7.36 — 2026-12-18
+
+The 0.7 series is the collection-creation release. It was built and
+live-tested through a full create, edit, export and import campaign on
+Vortex 2.12.0.
+
+### Added
+
+- **Player collection creation in Vortex Workshop.** Create a Fallout 34
+  collection from your profile, from empty, or with the Fallout 34 Wizard;
+  then edit required/recommended state, phases, version policy, mod rules,
+  file overrides, instructions and art on Vortex's native collection pages.
+  Collections carry original Fallout 3, New Vegas and Fallout 4 mods only —
+  never converted output or base-game files. Recipients download the
+  originals and convert Fallout 3 / New Vegas mods locally.
+- **Fallout 34 Wizard.** A guided create/update flow for exclusions, source
+  games, required/recommended and exact/latest defaults, plugin load order,
+  before/after/conflicts rules, and assumed-prerequisites instructions.
+  Opening it from an existing collection updates that collection in place
+  instead of creating a duplicate. No mod is forced onto a collection.
+- **Prerequisite-aware exclusions.** Collections can exclude Fallout 34 and
+  its Prerequisites, and separately exclude mods needed only by optional
+  Fallout 34 features. Exclusions read actual Prerequisites membership and
+  the base mod's own dependency rules, following dependencies transitively,
+  so recommended prerequisites, dependency mods and future optional-feature
+  prerequisites do not leak into player collections.
+- **Cross-game and external collection entries.** Fallout 3, New Vegas and
+  Fallout 4 entries keep their originating game, shown in a new Origin
+  column. Nexus entries can be pinned to an exact file or set to latest per
+  mod. Non-Nexus mods use Vortex's native Browse, Direct or Manual source
+  types. Nexus identity is recovered from Vortex records and archive
+  evidence where possible; unknown identity is reported rather than guessed.
+- **Native Workshop editing.** Editable collections use Vortex's authoring
+  shape, so Edit Collection shows real names, categories, sources, versions,
+  instructions and required/recommended state like a normal collection.
+  Native edits persist across restart, wizard defaults apply only when the
+  wizard is explicitly run, and older collections repair in place.
+- **Collection Art tab.** Creators can drag-and-drop or browse for any
+  image, drag to position it, wheel or pinch to zoom, and save exact
+  464×580 portrait art for the collection tile and exported file.
+- **Export and import as a local file.** Export asks where to save, starting
+  in Downloads, then gives a concise notification with Open file location.
+  Import is available from the new Fallout 34 Collections sidebar tab by
+  drag-and-drop, paste-path or Browse. Imported collections land in Added
+  Collections with View and Resume; installed collections remain in the
+  native Collections tab and creation remains in Workshop.
+- **Fallout 34 Collections browser.** A Browse-style sidebar page directly
+  under Collections, visible only while Fallout 34 is active, with search,
+  reversible Recently Listed / Name / Most Mods / Size sorting, responsive
+  collection cards and honest placeholder tiles until shared collections
+  exist. No fake registry entries are shown.
+- **Original project artwork.** Game, collection, icon and tool artwork was
+  generated for this project and replaces previous images.
+- **Plain Required/Recommended prerequisite labels.** The Fallout 34 tab
+  lists prerequisites as Required or Recommended, explaining that
+  Recommended mods are optional and install only if chosen.
+- **One prerequisites action.** Check setup always shows Install
+  required/recommended mods. It resumes Fallout 34 Prerequisites through
+  Vortex's native flow: Required mods first, then the collection-complete
+  popup offers Recommended mods, even when Required is already complete.
+
+### Changed
+
+- **Collection features use native Vortex surfaces wherever possible.**
+  Creation and editing stay in Workshop, installed collections stay in
+  Added Collections, source handling stays in the native Source column, and
+  instructions are edited in the native Collection Instructions tab. The
+  wizard no longer asks for external source links or custom instruction
+  text.
+- **Fresh profiles install the full required closure.** Dependencies of
+  required mods, including PerkPointsPerLevel and PipboyTabs, and
+  prerequisites of ticked optional components plus their dependencies, are
+  treated as required. Recommended prerequisites remain the user's choice.
+- **Community Supported Mods section removed.** The Fallout 34 tab no
+  longer curates or installs community mods; already-installed mods still
+  convert and route normally. Collections are the sharing mechanism.
+- **All Fallout 34 pages are responsive.** Fallout 34, Conversion and
+  Fallout 34 Collections fill and reflow with the space Vortex gives them,
+  like native tabs.
+- **Extension packaging is root-layout with a stable ID**, so versioned
+  zips install through Vortex's Extensions page. Manual updates still
+  require Remove, restart, drop the new zip, then restart; Vortex restarts
+  on extension removal.
+
+### Fixed
+
+- Wizard-created collections showing a mod count but an empty Edit
+  Collection list.
+- Edit Collection showing archive names, blank categories, wrong sources,
+  Latest on exact entries, warning triangles, or Origin as F34 for every
+  row.
+- Collection instructions not appearing in the native Collection
+  Instructions tab.
+- Wizard update creating a duplicate collection or failing to apply its
+  required/recommended and exact/latest defaults.
+- Native version, Required, Source, Install Type, Instructions and Binary
+  Patching edits reverting after restart.
+- Prerequisites and optional-component prerequisites leaking into exported
+  player collections.
+- Imported collections landing editable in Workshop instead of Added
+  Collections with View/Resume, and Import appearing on collection tiles.
+- Fallout 34 UI, actions, timers, downloads or notifications leaking into
+  other managed games. The extension now acts only while Fallout 34 is the
+  active game.
+- Check setup keeping a stale "all checks pass" after a required mod is
+  disabled, and REACTOR reading Ignored after becoming Required through a
+  ticked optional component.
+- Vortex failing to open after a manual Extensions-page update left
+  duplicate extension registrations. Duplicate initialization is ignored
+  and reducer defaults are deep-merge safe.
+
+### Known issues
+
+- **Recipient matching for already-installed collection mods is not yet
+  live-verified.** In testing, importing a collection whose mods were
+  already installed caused some external entries to download duplicates,
+  some existing Nexus entries to read Ignored or Disabled, and one install
+  to hang. A matching fix is included in v0.7.36, but it has not yet passed
+  the live retest; this is the first issue being addressed next. A fresh
+  recipient without those mods already installed may not hit it.
+- **OG (1.10.163) is not yet live-tested end to end.** NG and AE are
+  proven; OG support is built in but still needs a volunteer run.
+- **External mods can read Source: Nexus Mods by default.** Vortex metadata
+  lookup may match a locally imported archive to its Nexus mirror. Creators
+  set Browse, Direct or Manual in the Workshop Source column when a mod came
+  from elsewhere; the wizard deliberately does not interrogate provenance,
+  matching normal Vortex behaviour.
+- **Shared collection browsing is not implemented yet.** Fallout 34
+  Collections shows an honest empty state. The planned GitHub registry is
+  consent-gated by design: a disclosure with Approve/Refuse and a
+  don't-show-again option, absolutely no GitHub querying before approval,
+  and Import from zip available whether browsing is approved or refused.
+- **Some optional-component prerequisite file pins are unverified.** Where
+  an exact Nexus file has not been verified, no file is invented; those
+  entries use a browse hint or manual step until the exact file is recorded.
+- **Custom Vector Maps in the Capital is untested.** The Mojave map fix is
+  known; Capital behaviour still needs a live check.
+
 ## v0.6.37 — 2026-12-16
 
 Built from the first full AE start-to-finish run and live-tested
 before release.
-
-### Upcoming features
-
-- Collection Creation Implementation
 
 ### Fixed / changed
 
