@@ -26,8 +26,8 @@ const { actions, fs, log, selectors, util } = require('vortex-api');
 
 const GAME_ID = 'fallout34';
 // Visible on the Fallout 34 tab + logged on activation so a stale
-// overtop install is provable from a screenshot/log (v0.3.19).
-const EXTENSION_VERSION = '0.7.36';
+// overtop install is provable from a screenshot/log (internal build v0.3.19).
+const EXTENSION_VERSION = '0.7.0'; // public release; internal build v0.7.36
 // Set only when a full uninstall verifies clean (v0.6.10, live
 // leftovers): event handlers must not resurrect collection,
 // notifications or profile files afterwards. Cleared when a
@@ -35,7 +35,7 @@ const EXTENSION_VERSION = '0.7.36';
 let uninstallCompleted = false;
 // collection-actions is shared by the Workshop Create card and
 // collection tiles. Vortex passes no instanceId on the Create
-// card and [collectionId/slug] on tiles (live v0.7.6: Import
+// card and [collectionId/slug] on tiles (live internal build v0.7.6: Import
 // appeared on the Prerequisites tile). Wizard/Import belong only
 // on the Create card while Fallout 34 is active.
 function collectionCreateCardActionCondition(instanceIds, activeGameId) {
@@ -1226,7 +1226,7 @@ function downloadUrlEvidence(download) {
     .flatMap((v) => (Array.isArray(v) ? v : [v]))
     .filter(Boolean).map(String);
 }
-// v0.7.36: external (direct/browse/manual) members have no Nexus
+// internal build v0.7.36: external (direct/browse/manual) members have no Nexus
 // ids to match on. Evidence, strongest first: the creator's local
 // id/logical file name is this mod's id or logicalFileName, the
 // archive stem matches, the download URL is the manifest URL, or
@@ -1420,7 +1420,7 @@ function stampCollectionMemberIdentity(api, descIn, membersIn) {
         if (changed) result.mods.push(mod.id);
       }
       // Tag the archive itself too, and repair its game list.
-      // v0.7.36 root cause (live import 2026-12-18): Vortex
+      // internal build v0.7.36 root cause (live import 2026-12-18): Vortex
       // findDownloadByRef first requires download.game to
       // include reference.gameId (the SOURCE game), and only
       // then tests the tag. Routed downloads were moved under
@@ -4953,7 +4953,7 @@ function syncUserCollectionRuleIdHints(api) {
           }
         }
       }
-      // v0.7.36: a Required member is mandatory; an ignored
+      // internal build v0.7.36: a Required member is mandatory; an ignored
       // flag left by a cancelled/failed Resume filters the
       // rule out of every later Resume (status Ignored
       // forever, live 2026-12-18). Clear it, like the
@@ -4986,7 +4986,7 @@ function syncUserCollectionRuleIdHints(api) {
       }
     }
   });
-  // v0.7.36: repair pre-existing copies for collections
+  // internal build v0.7.36: repair pre-existing copies for collections
   // imported before external/latest stamping existed. Members
   // derive from the rules themselves, so no re-import is
   // needed: tag the installed mod + archive and restore the
@@ -5165,7 +5165,7 @@ function userCollectionRules(manifest, installed, opts) {
 }
 function userCollectionMembers(manifest) {
   const name = ((manifest.info || {}).name) || 'collection';
-  // v0.7.36: EVERY member, not only pinned Nexus ones. Latest
+  // internal build v0.7.36: EVERY member, not only pinned Nexus ones. Latest
   // Nexus and external direct/browse/manual members were never
   // stamped, so Resume treated pre-existing copies as absent
   // and downloaded duplicates (live import 2026-12-18).
@@ -8812,7 +8812,7 @@ function getSettings(api) {
   // nearly every scan/render/event. Skip when nothing is blank and
   // cache suggestions for 60s otherwise.
   try {
-    // v0.6.10: no suggestions while unmanaged. After uninstall the
+    // internal build v0.6.10: no suggestions while unmanaged. After uninstall the
     // stored roots are blank, but rediscovery refilled the tab and
     // looked exactly like remembered locations. Fresh setup
     // creates a profile first (managed), so suggestions return
@@ -10770,7 +10770,7 @@ function handleUnfulfilledRules(api, profileId, modId, rules) {
 // dialog should never paint. Any mismatch/uncertainty: leave
 // the dialog alone (fail safe). Other mods/dialogs untouched.
 // Native notification is never dismissed or replaced.
-// v0.6.37 live mismatch: matcher never fired.
+// internal build v0.6.37 live mismatch: matcher never fired.
 // Vortex InstallManager.showMemoDialog builds bbcode via
 // t('{{modName}} requires...', {replace:{modName:name}}), so
 // dispatched bbcode is ALREADY substituted: 'Fallout 34
@@ -14403,7 +14403,7 @@ function activeFallout34Profile(api) {
   Object.values(profiles).forEach((prof) => {
     if (prof && prof.gameId === GAME_ID) candidates.push(prof);
   });
-  // Strict gameId (v0.3.19): a profile without gameId, or another
+  // Strict gameId (internal build v0.3.19): a profile without gameId, or another
   // game's profile, must never supply modState — Vortex mod ids are
   // archive-derived and can collide across games.
   return candidates.find((prof) => prof && prof.id
@@ -17020,7 +17020,7 @@ function setSourceFilesOverrides(api, desc, relFiles, override) {
     return 1;
   } catch (err) { return 0; }
 }
-// v0.3.59: old-format converted staging can still hold original
+// internal build v0.3.59: old-format converted staging can still hold original
 // archives/plugins beside converted output (duplicate of the
 // Source Files copy). Remove root originals that exist in the
 // preserved source set; never touch converted _F34/_FNV34 output,
@@ -17055,7 +17055,7 @@ function syncSourceFilesForMod(api, desc, settings, hooks) {
   }
   const dest = path.join(desc.dir, SOURCE_FILES_DIR);
   const keep = !settings || settings.keepOriginalFiles !== false;
-  // v0.3.59 cleanup runs regardless of the keep setting: converted
+  // internal build v0.3.59 cleanup runs regardless of the keep setting: converted
   // staging root holds converted output only.
   {
     const records0 = h.records || {};
@@ -22013,7 +22013,7 @@ function sweepDedicatedFolder(dedicated, staging, evidence, fsx) {
 // Uninstall log (v0.6.11): one file in the user's Downloads
 // folder per uninstall attempt, appended synchronously line by
 // line so the log survives even if Vortex crashes mid-uninstall
-// (live v0.6.10: "callback is not a function" after mods were
+// (live internal build v0.6.10: "callback is not a function" after mods were
 // removed, with no record of how far it got). Records the plan,
 // every completed action, every failure, and the verification
 // leftovers.
@@ -22226,7 +22226,7 @@ function stopManagingFallout34(api) {
   const profiles = ((state.persistent || {}).profiles) || {};
   const activeId = (((state.settings || {}).profiles) || {})
     .activeProfileId;
-  // Independent attempts with raw-dispatch fallbacks (v0.6.10):
+  // Independent attempts with raw-dispatch fallbacks (internal build v0.6.10):
   // an action creator this Vortex does not export, or one that
   // throws, must not block forgetting the rest.
   const attempt = (fn) => { try { fn(); } catch (err) { /* next */ } };
@@ -22570,7 +22570,7 @@ async function executeUninstallPlan(api, plan, hooks) {
     } catch (err) {
       recordFailure(`Strip shared plugin lists: ${err.message}`);
     }
-    // Disk pass, run twice (v0.6.10): mod/profile removal and the
+    // Disk pass, run twice (internal build v0.6.10): mod/profile removal and the
     // profile switch it triggers can recreate holding/user-data
     // folders after the first pass, and locked/read-only trees
     // need the robust delete. Second pass is idempotent.
@@ -22636,7 +22636,7 @@ async function executeUninstallPlan(api, plan, hooks) {
     if (logger) logger.log('STEP', 'Disk pass (second)');
     await diskPass('second');
     // Roots/discovery are forgotten only once everything else is
-    // clean (v0.6.10): clearing them on a partial uninstall left
+    // clean (internal build v0.6.10): clearing them on a partial uninstall left
     // no way to re-run and finish the job.
     const stateClearLeftover = (line) => /discovery path|manually set|active managed game|deleted Fallout 34 profile|root location still remembered|last-active-profile|extension record not cleared/
       .test(line);

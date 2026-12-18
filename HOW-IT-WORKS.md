@@ -5,6 +5,8 @@ does it. For installation and everyday use, see `README.md`. For what
 Fallout 34 itself is, see the installer readme:
 https://github.com/cobaltmods/Fallout34_Installer
 
+Current public release: **v0.7.0** (internal build v0.7.36).
+
 ## The problem it solves
 
 Fallout 34 (by Cobalt Mods) converts Fallout 3 and Fallout: New Vegas
@@ -93,7 +95,7 @@ cannot handle natively for Fallout 34, each proven from Vortex
 - Workshop Create has no extension hook for a fourth option
   (its three native options are untouched), so the Fallout 34
   collection setup wizard opens from the closest native
-  surfaces, all inside the Collections tab (v0.7.5: no
+  surfaces, all inside the Collections tab (in v0.7.0: no
   collection entry points on the Fallout 34 tab):
   **Create Fallout 34 collection (wizard)** on the Workshop
   Create a collection card (`collection-actions` with no

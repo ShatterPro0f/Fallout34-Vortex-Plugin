@@ -5,6 +5,8 @@ can set it up, install Fallout 3, New Vegas, and Fallout 4 mods in one
 profile, and play — all from inside Vortex, without touching your
 regular Fallout 4 setup.
 
+**Current public release: v0.7.0** (internal build v0.7.36).
+
 For what Fallout 34 is, how conversion works, and installer options,
 see the installer readme:
 https://github.com/cobaltmods/Fallout34_Installer
