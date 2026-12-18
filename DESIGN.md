@@ -1,9 +1,13 @@
 # Fallout 34 — Vortex Extension Design
 
-Status note 2026-12-18: v0.4.1 built (collection ID stamping +
-wizard collection summary; harness 287/287), awaiting Sam's live
-test before any GitHub push. Registry browsing remains the v0.5.0
-piece.
+Status note 2026-12-18: v0.5.0 built — registry browsing in the
+Fallout 34 Support extension (consent disclosure, refused state,
+cached index/detail fetch with ETag, cards/detail, hash-verified
+Add into the existing import flow, revoke on tab and in settings;
+harness 297/297), awaiting live test before any GitHub push.
+Upload-from-Workshop sign-in (REGISTRY-PLAN.md 8.6 / Phase F) is
+not built; browsing/installing need no account. See
+REGISTRY-PLAN.md sections 8.1-8.5 for the rulings implemented.
 
 Status: design + v0.3.0 implementation (scope jump from live-test feedback items 1–12; version bumped past 0.2.3).  harness 35 checks. **First live test** (design decision, applied changes in Vortex):
 setup validation and the NG warning worked (dedicated exe reported 1.11.240.0 — see §4/§11 Q7);
@@ -5029,3 +5033,12 @@ Resume/install conversion waits like everything else. Non-explicit
 deployment reconciles, nests prerequisites, types pending mods
 f34-pending, proceeds normally, one deduped awaiting notification.
 Auto-convert toggle removed.
+
+## Per-mod file sizes (v0.5.2, Sam 2026-12-18)
+Export manifest mod entries carry `fileSize` (archive bytes from
+the creator's download record; omitted when unknown). Registry
+generator carries per-mod fileSize in detail.json and
+modsSizeBytes/modsSizeKnownCount totals in index+detail; browse
+card shows total (\u2265 floor when partial), detail lists per-mod
+sizes. Collection zip sizeBytes remains only for hash/size
+verification, never displayed as install size.

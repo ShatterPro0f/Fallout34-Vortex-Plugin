@@ -8,6 +8,78 @@ It is a beta prototype: expect rough edges, and please report what breaks.
 
 Public version numbers increase once per GitHub release.
 
+## v0.5.4 — 2026-12-18
+
+Registry browsing release, live-tested on Vortex 2.12.0: browsing,
+detail view, and Add collection proven working. The Resume repair
+below is included and awaiting retest.
+
+- **Resume no longer wedges on stale state.** A stale ignored flag
+  left by a cancelled Resume is now cleared on installed
+  Recommended mods as well as Required, so the native optional
+  popup offers them again instead of showing Ignored forever.
+  Installed-but-disabled Required members of an enabled collection
+  are enabled during preparation. Rule repair never mutates a
+  collection under a live install session, so it cannot restart
+  Vortex's dependency check mid-Resume.
+
+
+- **Description doubling fixed.** Exports no longer append install
+  instructions to the collection description — creator text only,
+  instructions travel separately. Browse detail strips every
+  appended copy from older listings (including whitespace-rewrapped
+  ones), collapses repeated paragraphs, and re-sanitizes cached
+  detail written before the fix.
+
+
+- **Real download sizes.** Exports stamp each mod's archive size
+  (`fileSize`, bytes, from the creator's download record; omitted
+  when unknown, never invented). Browse cards show the total mod
+  download size — as a floor (\u2265) when some sizes are unknown —
+  instead of the tiny collection-file size, and the detail page
+  lists each mod's size with the total in its header.
+- **Detail page redesign.** Native-style header with portrait art,
+  summary and meta chips, prominent Add button, clean
+  Description / Install instructions / Mods sections with compact
+  mod rows, and no repeated text blocks.
+
+
+- **Native-style collection tiles.** Registry browse now populates
+  as portrait 464×580 cards with name/author/revision overlay and
+  hover View/Add actions, like Vortex's own collections browser,
+  instead of wide list rows. Detail instructions no longer repeat.
+- **External mods named properly.** Direct-download mods that
+  arrived named only by file ID (e.g. 223237) now show their real
+  names in exports, detail lists, conversion status and
+  notifications via the display-name fallback chain.
+- Removed the Collection browsing section from the Fallout 34 tab;
+  consent and Turn off browsing live on the Fallout 34
+  Collections tab.
+
+
+- **Collection registry browsing.** The Fallout 34 Collections tab
+  can now browse the public ShatterPro0f/Fallout34-Collections
+  registry on GitHub: collection cards with art, search and the
+  existing sorts, a detail view with the full mod list
+  (required/recommended and origin), and Add collection, which
+  downloads the collection file, verifies its size and SHA-256
+  fingerprint against the registry before importing, and hands it
+  to the same Added Collections Resume flow as Import from zip.
+  A fingerprint mismatch refuses plainly and imports nothing.
+- **Consent first, no sign-in.** Nothing is downloaded from the
+  registry until the disclosure on the tab is approved; refusing
+  leaves only Import from zip and an Enable collection browsing
+  button. Browsing and installing need no GitHub account, sign-in
+  or token, and nothing about the user or their mods is sent.
+  Browsing can be turned off again on the tab, which stops all registry downloads and clears the
+  cached list. The list is cached and refreshed on tab open when
+  over 20 minutes old, or with the Refresh button; offline, the
+  cached list shows with its last-checked time.
+- Collections are community-made and their creators'
+  responsibility alone; listing does not mean a collection was
+  tested or its description verified. That disclaimer is in the
+  disclosure and on listings.
+
 ## v0.4.3 — 2026-12-18
 
 - **Concise notifications.** Wizard create/update, import, and export

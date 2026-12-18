@@ -28,7 +28,7 @@ const { actions, fs, log, selectors, util } = require('vortex-api');
 const GAME_ID = 'fallout34';
 // Visible on the Fallout 34 tab + logged on activation so a stale
 // overtop install is provable from a screenshot/log.
-const EXTENSION_VERSION = '0.4.3';
+const EXTENSION_VERSION = '0.5.4';
 // Set only when a full uninstall verifies clean (an earlier build, live
 // leftovers): event handlers must not resurrect collection,
 // notifications or profile files afterwards. Cleared when a
@@ -716,8 +716,23 @@ function collectionDescriptors(settings, fo4Version) {
   void settings;
   return [collectionDescriptor(fo4Version)];
 }
+// Per-mod archive size (bytes) stamped into exports as fileSize
+// so browse tiles/detail can show real download sizes. Only a
+// proven size from the download record travels; unknown stays
+// omitted, never invented (Sam, 2026-12-18).
+function validModFileSize(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 && n <= 1099511627776
+    ? n : 0;
+}
+function downloadFileSize(download) {
+  if (!download) return 0;
+  return validModFileSize(download.size)
+    || validModFileSize(download.fileSize);
+}
 function collectionModEntry(name, domainName, modId, fileId, optional,
-  phase, exactVersion, author, updatePolicy, logicalFileName) {
+  phase, exactVersion, author, updatePolicy, logicalFileName,
+  fileSize) {
   const entry = {
     name,
     // an earlier build: player collections carry the creator's local mod
@@ -731,6 +746,8 @@ function collectionModEntry(name, domainName, modId, fileId, optional,
     // testModReference decide on repo fileId equality alone.
     version: exactVersion || '',
     ...(author ? { author } : {}),
+    ...(validModFileSize(fileSize)
+      ? { fileSize: validModFileSize(fileSize) } : {}),
     optional: !!optional,
     domainName,
     phase,
@@ -3452,6 +3469,23 @@ function portableModReference(entry) {
 // native Workshop Source column arrive in the selection map and
 // are preserved; the wizard itself asks no source questions
 // (an earlier build, as close to normal Vortex as possible).
+// User-facing mod name: never a bare numeric/local ID when any
+// human name exists. External direct downloads often arrive named
+// only by their file id (223237), so numeric-only candidates are
+// skipped in favour of download-record, archive, selection/rule
+// and plugin names.
+function displayModName(...candidates) {
+  for (const candidate of candidates.flat(2)) {
+    let name = String(candidate || '').trim();
+    if (!name) continue;
+    name = name.split(/[\\/]/).pop()
+      .replace(/\.(zip|7z|rar|esp|esm|esl)$/i, '')
+      .replace(/[_]+/g, ' ').trim();
+    if (!name || /^\d+$/.test(name)) continue;
+    return name;
+  }
+  return '';
+}
 function captureUserCollection(input) {
   const o = input || {};
   const described = o.described || [];
@@ -3477,16 +3511,15 @@ function captureUserCollection(input) {
     const attrs = mod.attributes || {};
     const dl = mod.archiveId ? downloads[mod.archiveId] : null;
     const dlInfo = (dl && dl.modInfo) || {};
-    const name = attrs.name || attrs.logicalFileName
-      || attrs.fileName || dlInfo.name
-      || (dl && dl.localPath
-        ? String(dl.localPath).split(/[\\/]/).pop()
-          .replace(/\.(zip|7z|rar)$/i, '') : '')
-      || (desc.pluginNames && desc.pluginNames[0])
-      || desc.id;
+    const selection = selected ? selected[desc.id] : null;
+    const name = displayModName(
+      selection && selection.name, attrs.customFileName,
+      attrs.name, dlInfo.name,
+      dlInfo.meta && dlInfo.meta.name,
+      dl && dl.localPath, attrs.logicalFileName, attrs.fileName,
+      desc.pluginNames, desc.id) || desc.id;
     const origin = desc.origin || originForDomain(
       normalizeNexusDomain(attrs.domainName)) || 'fo4';
-    const selection = selected ? selected[desc.id] : null;
     if (selected && !selection) return; // not in Workshop collection
     const exclude = (reason, detail, extra) => {
       excluded.push({ localId: desc.id, name, origin, reason,
@@ -3592,6 +3625,7 @@ function captureUserCollection(input) {
           ? selection.instructions : external.instructions,
         installMode: (selection && selection.installMode) || 'fresh',
         saveEdits: !!(selection && selection.saveEdits),
+        fileSize: downloadFileSize(download),
         identityStatus: 'external-link',
         identitySource: 'creator-url',
         identitySourceLabel: 'creator-supplied download link',
@@ -3651,6 +3685,7 @@ function captureUserCollection(input) {
       instructions: (selection && selection.instructions) || '',
       installMode: (selection && selection.installMode) || 'fresh',
       saveEdits: !!(selection && selection.saveEdits),
+      fileSize: downloadFileSize(download),
       identityStatus: identity.fileId
         ? 'exact-file' : 'mod-only-latest',
       identitySource: identity.source || '',
@@ -3782,6 +3817,8 @@ function externalCollectionModEntry(entry) {
     name: entry.name,
     version: entry.version || '',
     ...(entry.author ? { author: entry.author } : {}),
+    ...(validModFileSize(entry.fileSize)
+      ? { fileSize: validModFileSize(entry.fileSize) } : {}),
     optional: !!entry.optional,
     domainName: entry.domainName,
     phase: entry.phase || 0,
@@ -3875,6 +3912,50 @@ function ensureCollectionRegistryId(api, collectionId) {
   }
   return generated;
 }
+// Strip every occurrence of a text block (install instructions)
+// from a description: exact matches first, then whitespace-
+// normalized paragraph sequences, then collapse repeated
+// identical paragraphs. Legacy manifests appended instructions
+// to the description (sometimes twice); descriptions must carry
+// creator text only, instructions live in installInstructions.
+function normalizeTextBlock(value) {
+  return String(value || '').replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n').trim();
+}
+function stripTextBlock(text, block) {
+  let out = String(text || '').replace(/\r\n?/g, '\n').trim();
+  const needle = String(block || '').replace(/\r\n?/g, '\n').trim();
+  if (needle) {
+    while (out.includes(needle)) {
+      out = out.replace(needle, '').replace(/\n{3,}/g, '\n\n').trim();
+    }
+    // Whitespace-normalized: remove the needle's paragraph
+    // sequence wherever it appears, however it was re-wrapped.
+    const needleParas = needle.split(/\n{2,}/)
+      .map((x) => normalizeTextBlock(x)).filter(Boolean);
+    if (needleParas.length) {
+      let paras = out.split(/\n{2,}/);
+      for (let i = 0; i + needleParas.length <= paras.length;) {
+        const window = paras.slice(i, i + needleParas.length)
+          .map((x) => normalizeTextBlock(x));
+        if (window.join('\n\n') === needleParas.join('\n\n')) {
+          paras.splice(i, needleParas.length);
+        } else i += 1;
+      }
+      out = paras.join('\n\n').trim();
+    }
+  }
+  // Collapse repeated identical paragraphs (any block, known or not).
+  const seen = new Set();
+  out = out.split(/\n{2,}/).filter((para) => {
+    const key = normalizeTextBlock(para);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).join('\n\n').trim();
+  return out;
+}
 function buildUserCollectionManifest(capture, meta) {
   const m = meta || {};
   const name = String(m.name || '').trim() || 'My Fallout 34 Collection';
@@ -3897,7 +3978,10 @@ function buildUserCollectionManifest(capture, meta) {
       author,
       authorUrl: '',
       name,
-      description: [description, instructions].filter(Boolean).join('\n\n'),
+      // Creator text only: instructions travel separately in
+      // installInstructions, never appended here (v0.5.3 — the
+      // append doubled/tripled text in browse detail).
+      description: stripTextBlock(description, instructions),
       installInstructions: instructions,
       // Precedent from the Prerequisites collection: there is no
       // nexusmods.com/fallout34, so the manifest domain is
@@ -3912,7 +3996,8 @@ function buildUserCollectionManifest(capture, meta) {
           entry.optional, entry.phase || 0, entry.version,
           entry.author || undefined,
           entry.updatePolicy || undefined,
-          entry.localId || undefined)
+          entry.localId || undefined,
+          entry.fileSize || undefined)
         : externalCollectionModEntry(entry))),
     modRules: (capture && capture.modRules) || [],
     plugins: [],
@@ -4450,7 +4535,7 @@ function workshopCollectionSelection(collection, described, downloads) {
         externalUnresolved.push({
           localId: ref.logicalFileName || extra.name
             || ref.description || 'External mod',
-          name: ref.description || extra.name || 'External mod',
+          name: displayModName(ref.description, extra.name) || 'External mod',
           author: extra.author || extra.uploader || '',
           origin: originForDomain(domainName),
           domainName,
@@ -4473,8 +4558,9 @@ function workshopCollectionSelection(collection, described, downloads) {
         return;
       }
       unresolved.push({
-        name: (rule.reference && rule.reference.description)
-          || (rule.extra && rule.extra.name) || 'Unknown mod',
+        name: displayModName(
+          rule.reference && rule.reference.description,
+          rule.extra && rule.extra.name) || 'Unknown mod',
         reason: resolved.ambiguous
           ? 'ambiguous-local-mod' : 'local-mod-not-found',
         detail: resolved.ambiguous
@@ -4486,6 +4572,9 @@ function workshopCollectionSelection(collection, described, downloads) {
       return;
     }
     selected[resolved.desc.id] = {
+      name: displayModName(
+        rule.reference && rule.reference.description,
+        rule.extra && rule.extra.name),
       optional: rule.type === 'recommends',
       phase,
       updatePolicy: workshopRuleUpdatePolicy(rule),
@@ -4982,9 +5071,21 @@ function syncUserCollectionRuleIdHints(api) {
   const installed = installedCollectionIdentities(api);
   const installedById = Object.fromEntries(
     installed.map((e) => [e.id, e]));
+  const profile = activeFallout34Profile(api);
+  const modState = (profile && profile.modState) || {};
+  const activeSession = (((api.getState() || {}).session || {})
+    .collections || {}).activeSession;
   Object.values(mods).forEach((mod) => {
     if (!mod || mod.type !== 'collection' || !mod.attributes
       || mod.attributes.f34UserCollection !== true) return;
+    // Never mutate rules under a live install session: rule
+    // replacement mid-dependency-check restarts Vortex's
+    // gather and can wedge "Checking Dependencies" forever
+    // (live 2026-12-18). Preparation runs on activation /
+    // import, before Resume, never during it.
+    if (activeSession && activeSession.collectionId === mod.id) {
+      return;
+    }
     result.collections += 1;
     const editable = mod.attributes.editable === true;
     const finalRules = [];
@@ -5050,6 +5151,29 @@ function syncUserCollectionRuleIdHints(api) {
       if (wanted.type === 'requires' && wanted.ignored) {
         wanted = { ...wanted };
         delete wanted.ignored;
+      }
+      // Same stale flag on a Recommended member whose mod is
+      // already installed: ignored:true hides it from the
+      // native optional popup and it never enables (live
+      // 2026-12-18, T51b/Wasteland Novice Ignored). Clear it
+      // so Resume offers/enables it. A not-installed
+      // recommended keeps the user's No Thanks choice.
+      if (wanted.type === 'recommends' && wanted.ignored
+        && matched) {
+        wanted = { ...wanted };
+        delete wanted.ignored;
+      }
+      // Installed-but-disabled Required member of an enabled
+      // collection: enable it in preparation, or Resume's
+      // dependency check waits on a mod nothing enables
+      // (Sewer Lid Remade stayed Disabled, live 2026-12-18).
+      if (wanted.type === 'requires' && matched && profile
+        && modState[mod.id] && modState[mod.id].enabled
+        && !(modState[matched] && modState[matched].enabled)
+        && actions && typeof actions.setModEnabled === 'function') {
+        api.store.dispatch(actions.setModEnabled(
+          profile.id, matched, true));
+        result.repaired += 1;
       }
       finalRules.push(wanted);
       if (JSON.stringify(wanted) !== JSON.stringify(rule)) {
@@ -6948,10 +7072,7 @@ function wizardStateForCollection(api, collectionId) {
     || (attrs.shortDescription
       && normalizeCollectionSummary(attrs.shortDescription)
         !== summary ? attrs.shortDescription : '') || '');
-  if (instructions && description.endsWith(instructions)) {
-    description = description.slice(
-      0, description.length - instructions.length).trim();
-  } else if (description === instructions) description = '';
+  description = stripTextBlock(description, instructions);
   if (description === 'Fallout 34 player collection') {
     description = '';
   }
@@ -7082,7 +7203,7 @@ function updateExistingWizardCollection(api, collectionId, state) {
     name,
     author,
     uploader: author,
-    description: [description, instructions].filter(Boolean).join('\n\n'),
+    description: stripTextBlock(description, instructions),
     installInstructions: instructions,
     pictureUrl,
     shortDescription: summary || 'Fallout 34 player collection',
@@ -8295,6 +8416,12 @@ const HELP_TEXTS = {
   collectionImport: 'Import a collection .zip (or collection.json). '
     + 'It appears in Collections > Added Collections; install '
     + 'it there with Resume.',
+  collectionBrowsing: 'Collection browsing downloads the public '
+    + 'collection list from ShatterPro0f/Fallout34-Collections on '
+    + 'GitHub. No account or sign-in is needed to browse or '
+    + 'install, and nothing about you or your mods is sent. '
+    + 'Turning it off stops all registry downloads and clears '
+    + 'the cached list; Import from zip keeps working.',
 };
 
 const ACT_SET_SETTING = 'F34_SET_SETTING';
@@ -8363,6 +8490,13 @@ const persistentReducer = {
     userCollectionPending: {},
     collectionWizardSettings: {},
     collectionWizardByCollection: {},
+    // Registry browsing consent (v0.5.0): '' = never asked,
+    // 'approved' | 'refused'. No registry network contact exists
+    // until 'approved'; cache holds the last index/detail copies.
+    registryBrowsingConsent: '',
+    registryBrowsingDontShowAgain: false,
+    registryIndexCache: {}, // {} = no cache; defaults stay null-free
+    registryDetailCache: {},
   },
 };
 
@@ -11222,9 +11356,10 @@ function masterGameLabel(game) {
 }
 function modLabel(desc) {
   if (!desc) return '';
-  if (desc.label) return desc.label;
   const attrs = (desc.mod && desc.mod.attributes) || {};
-  return attrs.name || attrs.logicalFileName || attrs.fileName || desc.id;
+  return displayModName(desc.label, attrs.customFileName,
+    attrs.name, desc.downloadName, attrs.logicalFileName,
+    attrs.fileName, desc.pluginNames, desc.id) || desc.id;
 }
 function masterEntryKey(entry) {
   const slug = (s) => String(s || '').toLowerCase()
@@ -15574,8 +15709,20 @@ function describeMods(api, profileId, opts) {
     // check was the startup stall.
     const needsHash = dir && !requiredSource
       && (origin === 'fo3' || origin === 'fnv');
+    const dlRec = mod.archiveId
+      ? ((state.persistent.downloads || {}).files || {})[mod.archiveId]
+      : null;
+    const dlInfo2 = (dlRec && dlRec.modInfo) || {};
     return {
       id, mod, dir, origin,
+      downloadName: displayModName(dlInfo2.name,
+        dlRec && dlRec.localPath),
+      label: displayModName(
+        (mod.attributes || {}).customFileName,
+        (mod.attributes || {}).name, dlInfo2.name,
+        dlRec && dlRec.localPath,
+        (mod.attributes || {}).logicalFileName,
+        (mod.attributes || {}).fileName, evidence.names, id),
       pluginNames: evidence.names,
       archiveNames: evidence.archives || [],
       // an earlier build loose-only state evidence (converted assets with
@@ -24125,9 +24272,9 @@ const PAGE_SCROLL_CSS = `
 // creation UI — only Discover (registry-ready, honest empty
 // state until a real registry exists) and Import from zip.
 const F34_COLLECTIONS_PAGE_ID = 'fallout34-collections-browser';
-// Registry entries arrive with the future GitHub registry; empty
-// here means the Discover grid shows its honest empty state and
-// never fake collections.
+// Kept for harness/back-compat only: live entries come from the
+// consented registry fetch + cache below, never from a baked-in
+// list, so the grid can only show real listings.
 const F34_COLLECTION_REGISTRY = [];
 const COLLECTION_SORT_OPTIONS = [
   { key: 'listed', label: 'Recently Listed', defaultDirection: 'desc' },
@@ -24165,21 +24312,34 @@ function collectionBrowserModel(entries, query, sort) {
   // direction, because an unknown date is neither newest nor oldest.
   const list = valid
     .map((e, index) => ({
+      collectionId: String(e.collectionId || ''),
       name: String(e.name),
       author: String(e.author || ''),
-      description: String(e.description || ''),
+      owner: String(e.owner || ''),
+      summary: String(e.summary || e.description || ''),
+      description: String(e.description || e.summary || ''),
       downloadUrl: String(e.downloadUrl),
+      download: e.download || null,
+      detailPath: String(e.detailPath || ''),
       imageUrl: String(e.imageUrl || ''),
       category: String(e.category || 'Collection'),
       adult: !!e.adult,
       sizeBytes: Number(e.sizeBytes) || 0,
+      modsSizeBytes: Number(e.modsSizeBytes) || 0,
+      modsSizeKnownCount: Number(e.modsSizeKnownCount) || 0,
       modCount: Number(e.modCount) || 0,
+      requiredCount: Number(e.requiredCount) || 0,
+      recommendedCount: Number(e.recommendedCount) || 0,
+      contentNotes: Array.isArray(e.contentNotes)
+        ? e.contentNotes.map(String) : [],
       version: String(e.version || ''),
       listedAt: String(e.listedAt || ''),
+      updatedAt: String(e.updatedAt || ''),
       _registryIndex: index,
     }))
-    .filter((e) => !q || [e.name, e.author, e.description,
-      e.category].join(' ').toLowerCase().includes(q))
+    .filter((e) => !q || [e.name, e.author, e.owner, e.summary,
+      e.description, e.category].join(' ')
+      .toLowerCase().includes(q))
     .sort((a, b) => {
       const sign = activeSort.direction === 'asc' ? 1 : -1;
       let compared = 0;
@@ -24189,7 +24349,7 @@ function collectionBrowserModel(entries, query, sort) {
       } else if (activeSort.key === 'mods') {
         compared = a.modCount - b.modCount;
       } else if (activeSort.key === 'size') {
-        compared = a.sizeBytes - b.sizeBytes;
+        compared = a.modsSizeBytes - b.modsSizeBytes;
       } else {
         if (!!a.listedAt !== !!b.listedAt) return a.listedAt ? -1 : 1;
         compared = String(a.listedAt).localeCompare(String(b.listedAt));
@@ -24199,6 +24359,26 @@ function collectionBrowserModel(entries, query, sort) {
     .map(({ _registryIndex, ...entry }) => entry);
   return { entries: list, empty: list.length === 0,
     total: valid.length };
+}
+// Total download size of a collection's mods. knownCount <
+// modCount means some sizes are unknown: display is a floor
+// ("\u2265 X"), never a misleading exact total.
+function collectionModsSize(mods) {
+  const list = Array.isArray(mods) ? mods : [];
+  let total = 0; let known = 0;
+  list.forEach((m) => {
+    const n = validModFileSize(m && (m.fileSize || m.sizeBytes));
+    if (n) { total += n; known += 1; }
+  });
+  return { totalBytes: total, knownCount: known,
+    modCount: list.length, complete: known === list.length
+      && list.length > 0 };
+}
+function formatModsSize(totalBytes, knownCount, modCount) {
+  const total = Number(totalBytes) || 0;
+  if (!total || !knownCount) return '';
+  const text = formatCollectionSize(total);
+  return knownCount < modCount ? `\u2265 ${text}` : text;
 }
 function formatCollectionSize(bytes) {
   const n = Number(bytes) || 0;
@@ -24213,6 +24393,597 @@ function droppedCollectionPath(file) {
   if (!/\.(zip|json)$/i.test(filePath)) return '';
   return filePath;
 }
+// --- Collection registry browsing (v0.5.0)  ---
+// The registry is one public GitHub repository,
+// ShatterPro0f/Fallout34-Collections, holding a generated index.json,
+// per-collection detail.json + tile.jpg, and release-asset zips.
+// Hard rules (REGISTRY-PLAN.md 8.1-8.5): no network contact of any
+// kind before the user approves the disclosure; browsing and adding
+// never need an account or sign-in; nothing downloaded runs; all
+// registry text renders as plain text; every fetch/add rechecks
+// consent AND that Fallout 34 is the active game, so revoking or
+// switching games stops contact immediately. Refusing leaves Import
+// from zip fully working.
+const REGISTRY_REPO = 'ShatterPro0f/Fallout34-Collections';
+const REGISTRY_RAW_BASE = 'https://raw.githubusercontent.com/'
+  + REGISTRY_REPO + '/main/';
+const REGISTRY_INDEX_URL = REGISTRY_RAW_BASE + 'index.json';
+const REGISTRY_REFRESH_MS = 20 * 60 * 1000;
+const REGISTRY_INDEX_MAX_BYTES = 4 * 1024 * 1024;
+const REGISTRY_DETAIL_MAX_BYTES = 2 * 1024 * 1024;
+const REGISTRY_ZIP_MAX_BYTES = 50 * 1024 * 1024;
+const REGISTRY_LISTING_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const REGISTRY_DOWNLOAD_URL_RE = new RegExp(
+  '^https://github\\.com/ShatterPro0f/Fallout34-Collections'
+  + '/releases/download/[^?\\s]+\\.zip$');
+const REGISTRY_ORIGIN_LABELS = {
+  fallout3: 'Fallout 3', newvegas: 'Fallout: New Vegas',
+  fallout4: 'Fallout 4',
+};
+function normalizeRegistryConsent(value) {
+  return value === 'approved' || value === 'refused' ? value : '';
+}
+function registryConsentState(persistent) {
+  const p = persistent || {};
+  const consent = normalizeRegistryConsent(p.registryBrowsingConsent);
+  return {
+    consent,
+    dontShowAgain: !!p.registryBrowsingDontShowAgain,
+    view: consent === 'approved' ? 'browse'
+      : consent === 'refused' ? 'refused' : 'disclosure',
+  };
+}
+function registryViewFor(persistent, active, showDisclosure) {
+  if (!active) return 'inactive';
+  const state = registryConsentState(persistent);
+  if (showDisclosure && state.consent !== 'approved') {
+    return 'disclosure';
+  }
+  return state.view;
+}
+function registryFetchAllowed(consent, active) {
+  return !!active && normalizeRegistryConsent(consent) === 'approved';
+}
+function registryGate(api) {
+  if (!isFallout34Active(api)) {
+    return { allowed: false, reason: 'inactive' };
+  }
+  const consent = normalizeRegistryConsent(
+    getPersistent(api).registryBrowsingConsent);
+  if (consent !== 'approved') {
+    return { allowed: false, reason: 'no-consent', consent };
+  }
+  return { allowed: true, consent };
+}
+function setRegistryConsent(api, consent, dontShowAgain) {
+  const normalized = normalizeRegistryConsent(consent);
+  setPersistent(api, 'registryBrowsingConsent', normalized);
+  setPersistent(api, 'registryBrowsingDontShowAgain',
+    !!dontShowAgain);
+  if (normalized === 'refused') {
+    // Revoking/refusing drops the cached shelf too: nothing from
+    // the registry stays rendered or refreshable afterwards.
+    setPersistent(api, 'registryIndexCache', {});
+    setPersistent(api, 'registryDetailCache', {});
+  }
+  return registryConsentState({
+    registryBrowsingConsent: normalized,
+    registryBrowsingDontShowAgain: !!dontShowAgain,
+  });
+}
+function revokeRegistryBrowsing(api) {
+  return setRegistryConsent(api, 'refused', true);
+}
+function registryRawUrl(relativePath) {
+  const rel = String(relativePath || '');
+  if (!/^collections\/[a-z0-9-]+\/(?:tile\.jpg|detail\.json)$/
+    .test(rel)) return '';
+  return REGISTRY_RAW_BASE + rel;
+}
+function registryText(value, maxLength) {
+  return String(value == null ? '' : value).slice(0, maxLength);
+}
+function registryStringList(value, maxItems, maxLength) {
+  if (!Array.isArray(value)) return [];
+  return value.filter((x) => typeof x === 'string' && x.trim())
+    .slice(0, maxItems)
+    .map((x) => registryText(x, maxLength));
+}
+function parseRegistryDownload(value) {
+  const d = value || {};
+  const url = String(d.url || '');
+  const sha256 = String(d.sha256 || '').toLowerCase();
+  const sizeBytes = Number(d.sizeBytes) || 0;
+  if (!REGISTRY_DOWNLOAD_URL_RE.test(url)
+    || !/^[a-f0-9]{64}$/.test(sha256)
+    || !Number.isInteger(sizeBytes) || sizeBytes < 1) {
+    return null;
+  }
+  return { url, sha256, sizeBytes };
+}
+function parseRegistryIndexEntry(raw) {
+  const e = raw || {};
+  const collectionId = String(e.collectionId || '');
+  const name = registryText(e.name, 120).trim();
+  const download = parseRegistryDownload(e.download);
+  if (!REGISTRY_LISTING_ID_RE.test(collectionId)
+    || collectionId.length > 80 || !name || !download) {
+    return null;
+  }
+  const tilePath = String(e.tile || '');
+  const detailPath = String(e.detail || '');
+  const summary = registryText(e.summary, 280);
+  return {
+    collectionId,
+    name,
+    author: registryText(e.author, 120),
+    owner: registryText(e.owner, 39),
+    summary,
+    description: summary,
+    version: registryText(e.version, 60),
+    listedAt: registryText(e.listedAt, 40),
+    updatedAt: registryText(e.updatedAt, 40),
+    modCount: Math.max(0, Math.floor(Number(e.modCount) || 0)),
+    requiredCount: Math.max(0,
+      Math.floor(Number(e.requiredCount) || 0)),
+    recommendedCount: Math.max(0,
+      Math.floor(Number(e.recommendedCount) || 0)),
+    sizeBytes: download.sizeBytes,
+    modsSizeBytes: Math.max(0,
+      Math.floor(Number(e.modsSizeBytes) || 0)),
+    modsSizeKnownCount: Math.max(0,
+      Math.floor(Number(e.modsSizeKnownCount) || 0)),
+    contentNotes: registryStringList(e.contentNotes, 8, 120),
+    tilePath: tilePath === `collections/${collectionId}/tile.jpg`
+      ? tilePath : '',
+    imageUrl: tilePath === `collections/${collectionId}/tile.jpg`
+      ? registryRawUrl(tilePath) : '',
+    detailPath:
+      detailPath === `collections/${collectionId}/detail.json`
+        ? detailPath : '',
+    downloadUrl: download.url,
+    download,
+    category: 'Collection',
+    adult: false,
+  };
+}
+function parseRegistryIndex(input) {
+  let data = input;
+  if (typeof input === 'string' || Buffer.isBuffer(input)) {
+    data = JSON.parse(String(input));
+  }
+  if (!data || typeof data !== 'object'
+    || data.formatVersion !== 1
+    || !Array.isArray(data.collections)) {
+    throw new Error('The collection list is in a format this '
+      + 'extension does not understand.');
+  }
+  const entries = [];
+  const seen = new Set();
+  let skipped = 0;
+  data.collections.forEach((raw) => {
+    const entry = parseRegistryIndexEntry(raw);
+    if (!entry || seen.has(entry.collectionId)) {
+      skipped += 1;
+      return;
+    }
+    seen.add(entry.collectionId);
+    entries.push(entry);
+  });
+  return { formatVersion: 1, entries, skipped };
+}
+// Manifests append install instructions to the description, so
+// the detail view must not render them two or three times.
+function registryDetailTexts(description, instructions) {
+  const inst = registryText(instructions, 8000).trim();
+  const desc = stripTextBlock(
+    registryText(description, 8000), inst);
+  return { description: desc, installInstructions: inst };
+}
+function parseRegistryDetail(input, expectedCollectionId) {
+  let data = input;
+  if (typeof input === 'string' || Buffer.isBuffer(input)) {
+    data = JSON.parse(String(input));
+  }
+  if (!data || typeof data !== 'object'
+    || data.formatVersion !== 1) {
+    throw new Error('This collection listing is in a format this '
+      + 'extension does not understand.');
+  }
+  const collectionId = String(data.collectionId || '');
+  if (!REGISTRY_LISTING_ID_RE.test(collectionId)
+    || (expectedCollectionId
+      && collectionId !== expectedCollectionId)) {
+    throw new Error('This collection listing does not match the '
+      + 'collection that was opened.');
+  }
+  const mods = (Array.isArray(data.mods) ? data.mods : [])
+    .slice(0, 1000)
+    .filter((m) => m && registryText(m.name, 300).trim())
+    .map((m) => {
+      const source = (m.source && typeof m.source === 'object')
+        ? m.source : {};
+      const sourceUrl = String(source.url || '');
+      return {
+        name: registryText(m.name, 300),
+        author: registryText(m.author, 120),
+        version: registryText(m.version, 60),
+        optional: !!m.optional,
+        required: !m.optional,
+        domainName: REGISTRY_ORIGIN_LABELS[m.domainName]
+          ? m.domainName : '',
+        originLabel: REGISTRY_ORIGIN_LABELS[m.domainName] || '',
+        phase: Math.max(0, Math.floor(Number(m.phase) || 0)),
+        logicalFileName: registryText(m.logicalFileName, 300),
+        fileSize: validModFileSize(m.fileSize),
+        sourceType: ['nexus', 'direct', 'browse', 'manual']
+          .includes(source.type) ? source.type : '',
+        sourceUrl: /^https:\/\//.test(sourceUrl) ? sourceUrl : '',
+      };
+    });
+  return {
+    formatVersion: 1,
+    collectionId,
+    name: registryText(data.name, 120),
+    author: registryText(data.author, 120),
+    owner: registryText(data.owner, 39),
+    summary: registryText(data.summary, 280),
+    ...registryDetailTexts(data.description,
+      data.installInstructions),
+    version: registryText(data.version, 60),
+    listedAt: registryText(data.listedAt, 40),
+    updatedAt: registryText(data.updatedAt, 40),
+    modCount: Math.max(0, Math.floor(Number(data.modCount) || 0))
+      || mods.length,
+    requiredCount: Math.max(0,
+      Math.floor(Number(data.requiredCount) || 0)),
+    recommendedCount: Math.max(0,
+      Math.floor(Number(data.recommendedCount) || 0)),
+    contentNotes: registryStringList(data.contentNotes, 8, 120),
+    gameVersions: registryStringList(data.gameVersions, 8, 30),
+    download: parseRegistryDownload(data.download),
+    modsSizeBytes: Math.max(0,
+      Math.floor(Number(data.modsSizeBytes) || 0))
+      || collectionModsSize(mods).totalBytes,
+    modsSizeKnownCount: Math.max(0,
+      Math.floor(Number(data.modsSizeKnownCount) || 0))
+      || collectionModsSize(mods).knownCount,
+    mods,
+  };
+}
+function verifyRegistryDownload(bytes, download) {
+  const buffer = Buffer.isBuffer(bytes)
+    ? bytes : Buffer.from(bytes || []);
+  const expected = download || {};
+  const actualSha256 = nodeCrypto.createHash('sha256')
+    .update(buffer).digest('hex');
+  if (!/^[a-f0-9]{64}$/.test(String(expected.sha256 || '')
+    .toLowerCase()) || !(Number(expected.sizeBytes) > 0)) {
+    return { ok: false, reason: 'missing-fingerprint',
+      actualSizeBytes: buffer.length, actualSha256 };
+  }
+  if (buffer.length !== Number(expected.sizeBytes)) {
+    return { ok: false, reason: 'size-mismatch',
+      actualSizeBytes: buffer.length, actualSha256 };
+  }
+  if (actualSha256 !== String(expected.sha256).toLowerCase()) {
+    return { ok: false, reason: 'hash-mismatch',
+      actualSizeBytes: buffer.length, actualSha256 };
+  }
+  return { ok: true, reason: 'verified',
+    actualSizeBytes: buffer.length, actualSha256 };
+}
+function registryCacheFresh(cache, now, maxAgeMs) {
+  const fetchedAt = Number(cache && cache.fetchedAt) || 0;
+  if (!fetchedAt) return false;
+  const age = (Number(now) || Date.now()) - fetchedAt;
+  return age >= 0 && age < (maxAgeMs || REGISTRY_REFRESH_MS);
+}
+// One https GET with redirect following (release assets redirect to
+// storage), a hard size cap and a timeout. Returns
+// { status, headers, body:Buffer }; 304 is returned, other non-200
+// statuses reject. Only https URLs are ever followed.
+function registryHttpsGet(url, opts, redirectsLeft) {
+  const options = opts || {};
+  const maxBytes = options.maxBytes || REGISTRY_INDEX_MAX_BYTES;
+  const redirects = redirectsLeft === undefined ? 5 : redirectsLeft;
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try { parsed = new URL(String(url || '')); } catch (err) {
+      reject(new Error('Invalid registry address.'));
+      return;
+    }
+    if (parsed.protocol !== 'https:') {
+      reject(new Error('Registry downloads must use https.'));
+      return;
+    }
+    const request = https.get(parsed, {
+      headers: {
+        'User-Agent': 'Fallout34-Support-Vortex-Extension/'
+          + EXTENSION_VERSION,
+        Accept: options.accept || '*/*',
+        ...(options.headers || {}),
+      },
+    }, (response) => {
+      const status = response.statusCode || 0;
+      if (status >= 300 && status < 400
+        && response.headers.location) {
+        response.resume();
+        if (redirects <= 0) {
+          reject(new Error('Too many redirects downloading from '
+            + 'the collection registry.'));
+          return;
+        }
+        let next;
+        try {
+          next = new URL(response.headers.location, parsed);
+        } catch (err) {
+          reject(new Error('Invalid redirect from the collection '
+            + 'registry.'));
+          return;
+        }
+        resolve(registryHttpsGet(next.toString(), options,
+          redirects - 1));
+        return;
+      }
+      if (status === 304) {
+        response.resume();
+        resolve({ status, headers: response.headers,
+          body: Buffer.alloc(0) });
+        return;
+      }
+      if (status !== 200) {
+        response.resume();
+        reject(new Error(`The collection registry answered `
+          + `HTTP ${status}.`));
+        return;
+      }
+      const declared = Number(response.headers['content-length'])
+        || 0;
+      if (declared > maxBytes) {
+        response.resume();
+        request.destroy();
+        reject(new Error('Registry download is larger than '
+          + 'expected and was refused.'));
+        return;
+      }
+      const chunks = [];
+      let total = 0;
+      response.on('data', (chunk) => {
+        total += chunk.length;
+        if (total > maxBytes) {
+          request.destroy(new Error('Registry download is larger '
+            + 'than expected and was refused.'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.on('end', () => resolve({
+        status, headers: response.headers,
+        body: Buffer.concat(chunks),
+      }));
+      response.on('error', reject);
+    });
+    request.setTimeout(options.timeoutMs || 20000, () => {
+      request.destroy(new Error('Timed out contacting the '
+        + 'collection registry.'));
+    });
+    request.on('error', reject);
+  });
+}
+function registryIndexCache(api) {
+  const cache = getPersistent(api).registryIndexCache;
+  if (!cache || !Array.isArray(cache.entries)) return null;
+  return cache;
+}
+async function fetchRegistryIndex(api, hooks) {
+  const gate = registryGate(api);
+  if (!gate.allowed) {
+    return { ok: false, reason: gate.reason, entries: [] };
+  }
+  const h = hooks || {};
+  const now = Number(h.now) || Date.now();
+  const cache = registryIndexCache(api);
+  if (!h.force && cache
+    && registryCacheFresh(cache, now, REGISTRY_REFRESH_MS)) {
+    return { ok: true, source: 'cache', stale: false,
+      entries: cache.entries, fetchedAt: cache.fetchedAt };
+  }
+  const fetcher = h.fetcher || registryHttpsGet;
+  try {
+    const response = await fetcher(REGISTRY_INDEX_URL, {
+      maxBytes: REGISTRY_INDEX_MAX_BYTES,
+      accept: 'application/json',
+      headers: cache && cache.etag
+        ? { 'If-None-Match': cache.etag } : {},
+    });
+    // Consent or the active game may have changed mid-flight:
+    // a late answer is dropped, never cached or shown.
+    const recheck = registryGate(api);
+    if (!recheck.allowed) {
+      return { ok: false, reason: recheck.reason, entries: [] };
+    }
+    if (response && response.status === 304 && cache) {
+      const updated = { ...cache, fetchedAt: now };
+      setPersistent(api, 'registryIndexCache', updated);
+      return { ok: true, source: 'cache', stale: false,
+        entries: cache.entries, fetchedAt: now };
+    }
+    if (!response || response.status !== 200) {
+      throw new Error('The collection registry could not be '
+        + 'reached.');
+    }
+    const parsed = parseRegistryIndex(response.body);
+    const etag = String((response.headers || {}).etag || '');
+    setPersistent(api, 'registryIndexCache', {
+      fetchedAt: now, etag, entries: parsed.entries,
+    });
+    return { ok: true, source: 'network', stale: false,
+      entries: parsed.entries, fetchedAt: now,
+      skipped: parsed.skipped };
+  } catch (err) {
+    const message = String(err && err.message || err);
+    if (cache) {
+      return { ok: true, source: 'cache', stale: true,
+        entries: cache.entries, fetchedAt: cache.fetchedAt,
+        error: message };
+    }
+    return { ok: false, reason: 'fetch-failed', entries: [],
+      error: message };
+  }
+}
+async function fetchRegistryDetail(api, entry, hooks) {
+  const gate = registryGate(api);
+  if (!gate.allowed) return { ok: false, reason: gate.reason };
+  const collectionId = String((entry && entry.collectionId) || '');
+  const detailUrl = registryRawUrl(entry && entry.detailPath);
+  if (!collectionId || !detailUrl) {
+    return { ok: false, reason: 'no-detail',
+      error: 'This listing has no detail file.' };
+  }
+  const h = hooks || {};
+  const now = Number(h.now) || Date.now();
+  const cacheMap = getPersistent(api).registryDetailCache || {};
+  const cached = cacheMap[collectionId];
+  if (!h.force && cached && cached.detail
+    && cached.detail.version === String(entry.version || '')) {
+    // Re-sanitize cached detail: caches written before the
+    // dedupe fix carry doubled description text and are keyed
+    // only by version, so they would otherwise live forever.
+    const detail = { ...cached.detail,
+      ...registryDetailTexts(cached.detail.description,
+        cached.detail.installInstructions) };
+    return { ok: true, source: 'cache', detail,
+      fetchedAt: cached.fetchedAt };
+  }
+  const fetcher = h.fetcher || registryHttpsGet;
+  try {
+    const response = await fetcher(detailUrl, {
+      maxBytes: REGISTRY_DETAIL_MAX_BYTES,
+      accept: 'application/json',
+      headers: {},
+    });
+    const recheck = registryGate(api);
+    if (!recheck.allowed) {
+      return { ok: false, reason: recheck.reason };
+    }
+    if (!response || response.status !== 200) {
+      throw new Error('The collection listing could not be '
+        + 'reached.');
+    }
+    const detail = parseRegistryDetail(response.body, collectionId);
+    const nextCache = {
+      ...cacheMap,
+      [collectionId]: { fetchedAt: now, detail },
+    };
+    // Keep the persisted detail cache bounded: newest 50 listings.
+    Object.keys(nextCache)
+      .sort((a, b) => (nextCache[b].fetchedAt || 0)
+        - (nextCache[a].fetchedAt || 0))
+      .slice(50)
+      .forEach((id) => { delete nextCache[id]; });
+    setPersistent(api, 'registryDetailCache', nextCache);
+    return { ok: true, source: 'network', detail, fetchedAt: now };
+  } catch (err) {
+    const message = String(err && err.message || err);
+    if (cached && cached.detail) {
+      return { ok: true, source: 'cache', stale: true,
+        detail: { ...cached.detail,
+          ...registryDetailTexts(cached.detail.description,
+            cached.detail.installInstructions) },
+        fetchedAt: cached.fetchedAt, error: message };
+    }
+    return { ok: false, reason: 'fetch-failed', error: message };
+  }
+}
+async function addRegistryCollection(api, entry, hooks) {
+  const gate = registryGate(api);
+  if (!gate.allowed) return { ok: false, reason: gate.reason };
+  const download = parseRegistryDownload(entry && entry.download);
+  const name = registryText(entry && entry.name, 120)
+    || 'collection';
+  if (!download) {
+    return { ok: false, reason: 'bad-download',
+      error: 'This listing has no valid download.' };
+  }
+  if (download.sizeBytes > REGISTRY_ZIP_MAX_BYTES) {
+    return { ok: false, reason: 'too-large',
+      error: 'This collection file is larger than expected and '
+        + 'was refused.' };
+  }
+  const h = hooks || {};
+  const fetcher = h.fetcher || registryHttpsGet;
+  let response;
+  try {
+    response = await fetcher(download.url, {
+      maxBytes: REGISTRY_ZIP_MAX_BYTES,
+      accept: 'application/zip',
+      timeoutMs: 60000,
+      headers: {},
+    });
+  } catch (err) {
+    return { ok: false, reason: 'fetch-failed',
+      error: String(err && err.message || err) };
+  }
+  const recheck = registryGate(api);
+  if (!recheck.allowed) {
+    return { ok: false, reason: recheck.reason };
+  }
+  if (!response || response.status !== 200) {
+    return { ok: false, reason: 'fetch-failed',
+      error: 'The collection file could not be downloaded.' };
+  }
+  const bytes = Buffer.isBuffer(response.body)
+    ? response.body : Buffer.from(response.body || '');
+  const verdict = verifyRegistryDownload(bytes, download);
+  if (!verdict.ok) {
+    // Plain refusal, nothing imported, download discarded.
+    if (api && typeof api.sendNotification === 'function') {
+      api.sendNotification({
+        id: 'fallout34-registry-add', type: 'warning',
+        title: 'Collection not added',
+        message: `The downloaded file for ${name} did not match `
+          + 'the registry fingerprint, so nothing was imported.',
+      });
+    }
+    return { ok: false, reason: verdict.reason,
+      error: 'The downloaded file did not match the registry '
+        + 'fingerprint, so nothing was imported.' };
+  }
+  const tempPath = path.join(h.tempDir || os.tmpdir(),
+    `fallout34-registry-${entry.collectionId}-`
+    + `${Number(h.now) || Date.now()}.zip`);
+  const writeTemp = h.writeTemp
+    || ((p, data) => nodeFs.writeFileSync(p, data));
+  const removeTemp = h.removeTemp
+    || ((p) => { try { nodeFs.unlinkSync(p); } catch (err) { /* gone */ } });
+  const importFn = h.importFn || importUserCollectionFromPath;
+  try {
+    writeTemp(tempPath, bytes);
+    const result = await importFn(api, tempPath);
+    if (!result || !result.registered) {
+      return { ok: false, reason: (result && result.reason)
+        || 'import-failed',
+        error: 'Import failed — see the notification.' };
+    }
+    return { ok: true, registered: true, modId: result.modId,
+      message: 'Added. Find it in Collections > Added '
+        + 'Collections and install it there with Resume.' };
+  } catch (err) {
+    return { ok: false, reason: 'import-failed',
+      error: String(err && err.message || err) };
+  } finally {
+    removeTemp(tempPath);
+  }
+}
+function formatRegistryCheckedAt(fetchedAt) {
+  const at = Number(fetchedAt) || 0;
+  if (!at) return '';
+  try {
+    return new Date(at).toLocaleString();
+  } catch (err) { return ''; }
+}
+
 function makeCollectionBrowserPageComponent(api) {
   const h = React.createElement;
   const css = `
@@ -24272,39 +25043,43 @@ function makeCollectionBrowserPageComponent(api) {
     .f34-import-copy strong { display:block; }
     .f34-import-copy span,.f34-collections-status { opacity:.65; }
     .f34-import-strip input { flex:1 1 280px; }
-    .f34-browse-grid { display:grid; gap:16px; width:100%;
-      grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr)); }
-    @media (max-width:900px){ .f34-browse-tabs{display:none;}
-      .f34-collection-main{gap:10px;padding:10px;}
-      .f34-collection-art{width:96px;flex-basis:96px;} }
-    .f34-collection-card { display:flex; flex-direction:column;
-      overflow:hidden; border:1px solid
-      var(--theme-border,rgba(128,128,128,.25)); border-radius:8px;
-      background:var(--theme-background-secondary,rgba(128,128,128,.07)); }
-    .f34-collection-main { display:flex; gap:16px; padding:14px;
-      flex:1; min-height:178px; }
-    .f34-collection-art { width:132px; flex:0 0 132px; aspect-ratio:3/4;
-      object-fit:cover; border-radius:4px;
+    .f34-browse-grid { display:grid; gap:18px; width:100%;
+      grid-template-columns:repeat(auto-fill,minmax(210px,240px));
+      justify-content:start; }
+    .f34-collection-card { position:relative; overflow:hidden;
+      aspect-ratio:464/580; border-radius:6px; cursor:pointer;
+      border:1px solid var(--theme-border,rgba(128,128,128,.3));
+      background:var(--theme-background-secondary,#24242a);
+      box-shadow:0 2px 10px rgba(0,0,0,.35); }
+    .f34-collection-card:hover,.f34-collection-card:focus-within {
+      border-color:var(--theme-primary,#d97706); }
+    .f34-collection-art { position:absolute; inset:0; width:100%;
+      height:100%; object-fit:cover; display:block;
       background:var(--theme-border,rgba(128,128,128,.2)); }
     .f34-collection-art-empty { display:flex; align-items:center;
-      justify-content:center; font-size:34px; font-weight:700;
+      justify-content:center; font-size:54px; font-weight:700;
       color:var(--theme-primary,#d97706); }
-    .f34-collection-body { flex:1 1 auto; min-width:0; display:flex;
-      flex-direction:column; }
-    .f34-collection-body h3 { margin:0 0 5px; font-size:17px;
+    .f34-collection-overlay { position:absolute; left:0; right:0;
+      bottom:0; padding:44px 12px 10px; color:#fff;
+      background:linear-gradient(transparent,rgba(0,0,0,.55) 35%,
+        rgba(0,0,0,.92)); }
+    .f34-collection-overlay h3 { margin:0; font-size:16px;
+      line-height:1.25; white-space:nowrap; overflow:hidden;
+      text-overflow:ellipsis; text-shadow:0 1px 3px rgba(0,0,0,.8); }
+    .f34-collection-author { opacity:.85; font-size:12.5px;
       white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .f34-collection-author { opacity:.7; margin-bottom:8px; }
-    .f34-collection-meta { margin-bottom:9px; font-size:12.5px; }
-    .f34-collection-category { color:var(--theme-link,#e08a2e); }
-    .f34-collection-adult { color:var(--theme-warning,#e05252); }
-    .f34-collection-desc { opacity:.72; line-height:1.45;
-      display:-webkit-box; -webkit-line-clamp:3;
-      -webkit-box-orient:vertical; overflow:hidden; }
-    .f34-collection-stats { margin-top:auto; padding-top:12px;
-      display:flex; gap:18px; opacity:.8; font-size:13px; }
-    .f34-collection-actions { display:flex; gap:8px; padding:10px 14px;
-      border-top:1px solid var(--theme-border,rgba(128,128,128,.18));
-      background:rgba(0,0,0,.12); }
+    .f34-collection-meta { opacity:.8; font-size:12px; margin-top:2px; }
+    .f34-collection-notes { color:#ff9d9d; }
+    .f34-collection-desc { opacity:.85; font-size:12.5px;
+      line-height:1.4; margin-top:5px; display:-webkit-box;
+      -webkit-line-clamp:2; -webkit-box-orient:vertical;
+      overflow:hidden; }
+    .f34-collection-actions { position:absolute; top:8px; right:8px;
+      display:flex; gap:6px; opacity:0; transition:opacity .15s; }
+    .f34-collection-card:hover .f34-collection-actions,
+    .f34-collection-card:focus-within .f34-collection-actions {
+      opacity:1; }
+    .f34-collection-actions .btn { box-shadow:0 2px 8px rgba(0,0,0,.5); }
     .f34-browse-empty { grid-column:1/-1; text-align:center;
       padding:64px 24px; border:1px solid
       var(--theme-border,rgba(128,128,128,.25)); border-radius:8px;
@@ -24312,23 +25087,199 @@ function makeCollectionBrowserPageComponent(api) {
     .f34-browse-empty-mark { font-size:42px; opacity:.35; }
     .f34-browse-empty h3 { margin:10px 0 6px; }
     .f34-browse-empty p { opacity:.65; margin:0; }
-    .f34-placeholder { opacity:.42; pointer-events:none;
-      user-select:none; }
-    .f34-skeleton { border-radius:4px;
-      background:var(--theme-border,rgba(128,128,128,.35)); }
-    .f34-skeleton-title { height:18px; width:72%; margin-bottom:10px; }
-    .f34-skeleton-line { height:12px; width:46%; margin-bottom:12px; }
-    .f34-skeleton-desc { height:11px; width:100%; margin-bottom:8px; }
-    .f34-skeleton-desc.short { width:64%; }
-    .f34-skeleton-stats { height:14px; width:42%; margin-top:auto; }
-    .f34-skeleton-button { height:32px; width:118px; }
+    .f34-registry-card { max-width:760px; padding:18px 20px;
+      margin:18px 0; border:1px solid
+      var(--theme-border,rgba(128,128,128,.3)); border-radius:8px;
+      background:var(--theme-background-secondary,rgba(128,128,128,.06)); }
+    .f34-registry-card h3 { margin:0 0 10px; font-size:17px; }
+    .f34-registry-card ul { margin:0 0 14px; padding-left:20px;
+      line-height:1.55; }
+    .f34-registry-card li { margin-bottom:7px; }
+    .f34-registry-actions { display:flex; gap:10px;
+      align-items:center; flex-wrap:wrap; margin-top:14px; }
+    .f34-registry-check { display:flex; gap:8px;
+      align-items:center; font-weight:normal; cursor:pointer;
+      margin-right:auto; }
+    .f34-registry-bar { display:flex; gap:10px; align-items:center;
+      flex-wrap:wrap; margin:0 0 14px; }
+    .f34-registry-bar .spacer { margin-left:auto; }
+    .f34-registry-banner { padding:10px 12px; margin:0 0 14px;
+      border:1px solid var(--theme-border,rgba(128,128,128,.35));
+      border-radius:8px; line-height:1.5;
+      background:var(--theme-background-secondary,rgba(128,128,128,.06)); }
+    .f34-detail { max-width:980px; }
+    .f34-detail-head { display:flex; gap:22px; margin:6px 0 20px;
+      padding:18px; border-radius:8px; flex-wrap:wrap;
+      border:1px solid var(--theme-border,rgba(128,128,128,.3));
+      background:var(--theme-background-secondary,rgba(128,128,128,.06)); }
+    .f34-detail-art { width:232px; aspect-ratio:464/580; flex:0 0 auto;
+      object-fit:cover; border-radius:6px; display:block;
+      box-shadow:0 2px 10px rgba(0,0,0,.35);
+      background:var(--theme-border,rgba(128,128,128,.2)); }
+    .f34-detail-art-empty { display:flex; align-items:center;
+      justify-content:center; font-size:54px; font-weight:700;
+      color:var(--theme-primary,#d97706); }
+    .f34-detail-main { flex:1 1 320px; min-width:280px; }
+    .f34-detail-main h3 { margin:2px 0 4px; font-size:26px;
+      line-height:1.2; }
+    .f34-detail-author { opacity:.8; font-size:14px; margin:0 0 10px; }
+    .f34-detail-summary { font-size:15px; line-height:1.5;
+      margin:0 0 14px; max-width:640px; }
+    .f34-detail-meta { display:flex; flex-wrap:wrap; gap:6px;
+      margin:0 0 16px; }
+    .f34-detail-chip { padding:3px 10px; border-radius:999px;
+      font-size:12.5px; border:1px solid
+      var(--theme-border,rgba(128,128,128,.4));
+      background:var(--theme-background,rgba(128,128,128,.08)); }
+    .f34-detail-add { font-size:15px; padding:8px 22px; }
+    .f34-detail-section { margin:0 0 20px; padding:16px 18px;
+      border-radius:8px; border:1px solid
+      var(--theme-border,rgba(128,128,128,.25));
+      background:var(--theme-background-secondary,rgba(128,128,128,.04)); }
+    .f34-detail-section h4 { margin:0 0 10px; font-size:16px;
+      padding-bottom:8px; border-bottom:1px solid
+      var(--theme-border,rgba(128,128,128,.25)); }
+    .f34-detail-text { white-space:pre-wrap; line-height:1.6;
+      margin:0; overflow-wrap:anywhere; max-width:760px; }
+    .f34-detail-section details summary { cursor:pointer;
+      opacity:.85; margin-bottom:8px; }
+    .f34-detail-mod { display:flex; gap:10px; align-items:baseline;
+      padding:7px 2px; border-top:1px solid
+      var(--theme-border,rgba(128,128,128,.18)); }
+    .f34-detail-mod:first-of-type { border-top:0; }
+    .f34-detail-mod-name { flex:1 1 auto; min-width:0;
+      overflow-wrap:anywhere; }
+    .f34-detail-mod-name .by { opacity:.6; font-size:12px;
+      margin-left:8px; }
+    .f34-detail-mod-tag { flex:0 0 auto; font-size:12px;
+      padding:2px 8px; border-radius:999px; border:1px solid
+      var(--theme-border,rgba(128,128,128,.4)); opacity:.9; }
+    .f34-detail-mod-tag.rec { opacity:.65; }
+    .f34-detail-mod-meta { flex:0 0 auto; opacity:.7;
+      font-size:12.5px; white-space:nowrap; }
   `;
   class Fallout34CollectionsBrowser extends React.Component {
     constructor(props) {
       super(props);
       this.state = { importPath: '', status: '', dragOver: false,
         query: '', sort: { key: 'listed', direction: 'desc' },
-        sortMenuOpen: false };
+        sortMenuOpen: false, dontShowAgain: false,
+        showDisclosure: false, registryEntries: null,
+        registryFetchedAt: 0, registryLoading: false,
+        registryError: '', registryStale: false,
+        selectedEntry: null, detail: null, detailLoading: false,
+        detailError: '', addingId: '', addStatus: '' };
+      this.registryMounted = false;
+    }
+    componentDidMount() {
+      this.registryMounted = true;
+      // Tab open: refresh only when already approved, Fallout 34
+      // is active, and the cache is missing or over 20 minutes
+      // old. fetchRegistryIndex rechecks both gates itself.
+      if (registryViewFor(getPersistent(api),
+        isFallout34Active(api), false) === 'browse') {
+        this.refreshRegistry(false);
+      }
+    }
+    componentWillUnmount() {
+      this.registryMounted = false;
+    }
+    setRegistryState(patch) {
+      if (this.registryMounted) this.setState(patch);
+      else this.state = { ...this.state, ...patch };
+    }
+    refreshRegistry(force) {
+      if (!isFallout34Active(api)) return Promise.resolve(null);
+      this.setRegistryState({ registryLoading: true });
+      return fetchRegistryIndex(api, { force: !!force })
+        .then((result) => {
+          if (result.ok) {
+            this.setRegistryState({
+              registryEntries: result.entries,
+              registryFetchedAt: result.fetchedAt || 0,
+              registryLoading: false,
+              registryStale: !!result.stale,
+              registryError: result.stale
+                ? 'Could not reach the collection registry; '
+                  + 'showing the last downloaded list.'
+                : '',
+            });
+          } else if (result.reason === 'fetch-failed') {
+            this.setRegistryState({
+              registryLoading: false, registryStale: false,
+              registryError: 'Could not reach the collection '
+                + 'registry, and no downloaded list is saved yet. '
+                + 'Check your connection and press Refresh.',
+            });
+          } else {
+            this.setRegistryState({ registryLoading: false });
+          }
+          return result;
+        })
+        .catch(() => {
+          this.setRegistryState({ registryLoading: false });
+          return null;
+        });
+    }
+    approveBrowsing() {
+      if (!isFallout34Active(api)) return;
+      setRegistryConsent(api, 'approved',
+        this.state.dontShowAgain);
+      this.setState({ showDisclosure: false, status: '' });
+      this.refreshRegistry(false);
+    }
+    refuseBrowsing() {
+      if (!isFallout34Active(api)) return;
+      setRegistryConsent(api, 'refused',
+        this.state.dontShowAgain);
+      this.setState({ showDisclosure: false, registryEntries: null,
+        registryFetchedAt: 0, selectedEntry: null, detail: null,
+        registryError: '', addStatus: '' });
+    }
+    revokeBrowsing() {
+      if (!isFallout34Active(api)) return;
+      revokeRegistryBrowsing(api);
+      this.setState({ showDisclosure: false, registryEntries: null,
+        registryFetchedAt: 0, selectedEntry: null, detail: null,
+        registryError: '', registryStale: false, addStatus: '',
+        status: 'Collection browsing is off. Nothing will be '
+          + 'downloaded from the registry.' });
+    }
+    openDetail(entry) {
+      if (!isFallout34Active(api) || !entry) return;
+      this.setState({ selectedEntry: entry, detail: null,
+        detailLoading: true, detailError: '', addStatus: '' });
+      fetchRegistryDetail(api, entry, {})
+        .then((result) => {
+          if (result.ok) {
+            this.setRegistryState({ detail: result.detail,
+              detailLoading: false,
+              detailError: result.stale
+                ? 'Could not refresh this listing; showing the '
+                  + 'last downloaded copy.' : '' });
+          } else {
+            this.setRegistryState({ detailLoading: false,
+              detailError: result.error
+                || 'This listing could not be loaded.' });
+          }
+        })
+        .catch((err) => this.setRegistryState({
+          detailLoading: false,
+          detailError: String(err && err.message || err) }));
+    }
+    addCollection(entry) {
+      if (!isFallout34Active(api) || !entry
+        || this.state.addingId) return;
+      this.setState({ addingId: entry.collectionId,
+        addStatus: `Downloading ${entry.name}…` });
+      addRegistryCollection(api, entry, {})
+        .then((result) => {
+          this.setRegistryState({ addingId: '',
+            addStatus: result.ok ? result.message
+              : (result.error || 'The collection was not added.') });
+        })
+        .catch((err) => this.setRegistryState({ addingId: '',
+          addStatus: String(err && err.message || err) }));
     }
     importFrom(pathValue) {
       if (!isFallout34Active(api)) return;
@@ -24342,188 +25293,414 @@ function makeCollectionBrowserPageComponent(api) {
         .catch((err) => this.setState({
           status: `Import failed: ${err.message || err}` }));
     }
-    open(url) {
-      if (!isFallout34Active(api) || !url) return;
-      try { require('electron').shell.openExternal(url); }
-      catch (err) { /* registry actions fail closed */ }
+    header(total) {
+      return h('header', { key: 'head', className: 'f34-browse-head' },
+        h('div', { className: 'f34-browse-mark' }, '34'),
+        h('div', null,
+          h('h2', null, 'Browse'),
+          h('p', null,
+            'Discover and install collections for Fallout 34.')),
+        h('div', { className: 'f34-browse-tabs' },
+          h('span', { className: 'f34-browse-tab active' },
+            'Collections',
+            total === null || total === undefined ? null
+              : h('span', { className: 'f34-browse-count' },
+                String(total)))));
+    }
+    importStrip() {
+      const hasImportPath = this.state.importPath.trim().length > 0;
+      return h('div', { key: 'import', className: 'f34-import-strip'
+          + (this.state.dragOver ? ' drag-over' : ''),
+        onDragOver: (evt) => { evt.preventDefault();
+          if (!this.state.dragOver) this.setState({ dragOver: true }); },
+        onDragLeave: () => this.setState({ dragOver: false }),
+        onDrop: (evt) => { evt.preventDefault();
+          const file = evt.dataTransfer && evt.dataTransfer.files
+            && evt.dataTransfer.files[0];
+          const filePath = droppedCollectionPath(file);
+          this.setState(filePath
+            ? { dragOver: false, importPath: filePath, status: '' }
+            : { dragOver: false, status: 'Drop a collection '
+              + '.zip or collection.json file.' }); } },
+        h('div', { className: 'f34-import-copy' },
+          h('strong', null, 'Import from zip'),
+          h('span', null, 'Drop a collection file here.')),
+        h('input', { className: 'form-control', type: 'text',
+          value: this.state.importPath,
+          placeholder: 'Path to a collection .zip or collection.json',
+          title: HELP_TEXTS.collectionImport,
+          onChange: (evt) => this.setState(
+            { importPath: evt.target.value, status: '' }) }),
+        h('button', { className: 'btn btn-default',
+          title: HELP_TEXTS.collectionImport,
+          onClick: () => selectCollectionImportFile(api)
+            .then((picked) => { if (picked
+              && isFallout34Active(api)) this.setState(
+              { importPath: picked, status: '' }); }) },
+          'Browse...'),
+        hasImportPath ? h('button', { className: 'btn btn-primary',
+          title: HELP_TEXTS.collectionImport,
+          onClick: () => this.importFrom(
+            this.state.importPath.trim()) }, 'Import') : null,
+        hasImportPath ? h('button', { className: 'btn btn-default',
+          title: 'Clear the selected collection file.',
+          onClick: () => this.setState(
+            { importPath: '', status: '' }) }, 'Clear') : null,
+        this.state.status ? h('span', {
+          className: 'f34-collections-status' },
+          this.state.status) : null);
+    }
+    disclosure() {
+      return h('div', { key: 'disclosure', className: 'f34-registry-card' },
+        h('h3', null, 'Browse community collections?'),
+        h('ul', null,
+          h('li', null, 'Browsing contacts one public GitHub '
+            + 'repository, ShatterPro0f/Fallout34-Collections, and '
+            + 'downloads a list of collections and their card '
+            + 'pictures. Opening a collection downloads its '
+            + 'listing; a collection file downloads only when you '
+            + 'click Add collection.'),
+          h('li', null, 'No GitHub account or sign-in is needed '
+            + 'to browse or install collections — not now, not '
+            + 'later. No login, no token, no telemetry: nothing '
+            + 'about you, your profile or your mods is sent. '
+            + 'GitHub sees an ordinary web request, the same as '
+            + 'visiting a web page.'),
+          h('li', null, 'Nothing downloaded from the registry '
+            + 'runs as code. Collection files are lists and '
+            + 'instructions; the mods themselves still come from '
+            + 'Nexus or the sources the creator chose, through '
+            + 'Vortex\u2019s normal flow, and nothing installs '
+            + 'until you press Resume.'),
+          h('li', null, 'Collections are made by community '
+            + 'creators and are their responsibility alone. '
+            + 'Listing does not mean a collection was tested or '
+            + 'its description verified.'),
+          h('li', null, 'The list is cached on this machine and '
+            + 'refreshed when you open this tab if it is over 20 '
+            + 'minutes old, or when you press Refresh.'),
+          h('li', null, 'You can turn browsing off again at any '
+            + 'time with the button on this tab or in the '
+            + 'Fallout 34 settings. Import from zip below works '
+            + 'whether browsing is on or off.')),
+        h('label', { className: 'f34-registry-check' },
+          h('input', { type: 'checkbox',
+            checked: !!this.state.dontShowAgain,
+            onChange: (evt) => this.setState(
+              { dontShowAgain: evt.target.checked }) }),
+          'Don\u2019t show this again'),
+        h('div', { className: 'f34-registry-actions' },
+          h('button', { className: 'btn btn-primary',
+            title: 'Allow this extension to download the '
+              + 'collection list from '
+              + 'ShatterPro0f/Fallout34-Collections.',
+            onClick: () => this.approveBrowsing() }, 'Approve'),
+          h('button', { className: 'btn btn-default',
+            title: 'Keep collection browsing off. Import from '
+              + 'zip keeps working.',
+            onClick: () => this.refuseBrowsing() }, 'Refuse')));
     }
     card(entry) {
-      const stats = [
-        formatCollectionSize(entry.sizeBytes)
-          ? `▣ ${formatCollectionSize(entry.sizeBytes)}` : '',
-        entry.modCount ? `◆ ${entry.modCount}` : '',
+      const adding = this.state.addingId === entry.collectionId;
+      const meta = [
+        entry.modCount ? `${entry.modCount} mods` : '',
+        entry.version ? `Revision ${entry.version}` : '',
+        formatModsSize(entry.modsSizeBytes,
+          entry.modsSizeKnownCount, entry.modCount),
+      ].filter(Boolean).join(' · ');
+      return h('article', { key: entry.collectionId || entry.name,
+        className: 'f34-collection-card', tabIndex: 0,
+        title: `Open ${entry.name}`,
+        onClick: () => this.openDetail(entry),
+        onKeyDown: (evt) => {
+          if (evt.key === 'Enter') this.openDetail(entry);
+        } },
+        entry.imageUrl
+          ? h('img', { className: 'f34-collection-art',
+            src: entry.imageUrl, alt: '', loading: 'lazy' })
+          : h('div', { className: 'f34-collection-art '
+            + 'f34-collection-art-empty' }, '34'),
+        h('div', { className: 'f34-collection-actions' },
+          h('button', { className: 'btn btn-default btn-sm',
+            title: 'See the full mod list before adding.',
+            onClick: (evt) => { evt.stopPropagation();
+              this.openDetail(entry); } }, 'View'),
+          h('button', { className: 'btn btn-primary btn-sm',
+            disabled: !!this.state.addingId,
+            title: 'Download this collection file, check it '
+              + 'against the registry fingerprint, and import it.',
+            onClick: (evt) => { evt.stopPropagation();
+              this.addCollection(entry); } },
+            adding ? 'Adding…' : 'Add')),
+        h('div', { className: 'f34-collection-overlay' },
+          h('h3', { title: entry.name }, entry.name),
+          entry.author ? h('div', {
+            className: 'f34-collection-author' },
+            `by ${entry.author}`) : null,
+          meta ? h('div', { className: 'f34-collection-meta' },
+            meta,
+            entry.contentNotes && entry.contentNotes.length
+              ? h('span', { className: 'f34-collection-notes' },
+                ` · ${entry.contentNotes.join(', ')}`) : null) : null,
+          entry.description ? h('div', {
+            className: 'f34-collection-desc',
+            title: entry.description }, entry.description) : null));
+    }
+    detailView(entry) {
+      const detail = this.state.detail;
+      const adding = this.state.addingId === entry.collectionId;
+      const summary = (detail && detail.summary) || entry.summary || '';
+      // No repeated blocks: summary shows once in the header;
+      // description drops a leading copy of it, instructions were
+      // already deduped at parse time.
+      let description = detail ? detail.description : '';
+      if (summary && description.startsWith(summary)) {
+        description = description.slice(summary.length).trim();
+      }
+      if (description === summary) description = '';
+      const instructions = detail ? detail.installInstructions : '';
+      const totalSize = detail ? formatModsSize(
+        detail.modsSizeBytes, detail.modsSizeKnownCount,
+        detail.modCount) : '';
+      const chips = [
+        detail && detail.version ? `Version ${detail.version}` : '',
+        detail ? `${detail.modCount} mods` : '',
+        detail ? `${detail.requiredCount} required` : '',
+        detail && detail.recommendedCount
+          ? `${detail.recommendedCount} recommended` : '',
+        totalSize ? `Total download ${totalSize}` : '',
+        detail && detail.updatedAt
+          ? `Updated ${detail.updatedAt}` : '',
+        detail && detail.listedAt && detail.listedAt !== detail.updatedAt
+          ? `Listed ${detail.listedAt}` : '',
+        detail && detail.owner ? `Listed by ${detail.owner}` : '',
+        detail && detail.gameVersions.length
+          ? `Game ${detail.gameVersions.join(', ')}` : '',
       ].filter(Boolean);
-      return h('article', { key: entry.name,
-        className: 'f34-collection-card' },
-        h('div', { className: 'f34-collection-main' },
+      const addButton = h('button', {
+        className: 'btn btn-primary f34-detail-add',
+        disabled: !!this.state.addingId,
+        title: 'Download this collection file, check it '
+          + 'against the registry fingerprint, and import it.',
+        onClick: () => this.addCollection(entry) },
+        adding ? 'Adding\u2026' : 'Add collection');
+      return h('div', { key: 'detail', className: 'f34-detail' },
+        h('div', { className: 'f34-registry-bar' },
+          h('button', { className: 'btn btn-default',
+            title: 'Back to the collection list. Your search and '
+              + 'sort are kept.',
+            onClick: () => this.setState({ selectedEntry: null,
+              detail: null, detailError: '' }) },
+            '\u2190 Back to collections'),
+          h('button', { className: 'btn btn-default spacer',
+            title: 'Turn collection browsing off and stop all '
+              + 'registry downloads.',
+            onClick: () => this.revokeBrowsing() },
+            'Turn off browsing')),
+        this.state.addStatus ? h('p', {
+          className: 'f34-registry-banner' },
+          this.state.addStatus) : null,
+        h('div', { className: 'f34-detail-head' },
           entry.imageUrl
-            ? h('img', { className: 'f34-collection-art',
+            ? h('img', { className: 'f34-detail-art',
               src: entry.imageUrl, alt: '' })
-            : h('div', { className: 'f34-collection-art '
-              + 'f34-collection-art-empty' }, '34'),
-          h('div', { className: 'f34-collection-body' },
-            h('h3', { title: entry.name }, entry.name),
-            entry.author ? h('div', {
-              className: 'f34-collection-author' },
-              `◉ ${entry.author}`) : null,
-            h('div', { className: 'f34-collection-meta' },
-              h('span', { className: 'f34-collection-category' },
-                entry.category),
-              entry.adult ? h('span', null, ' · ',
-                h('span', { className: 'f34-collection-adult' },
-                  'Adult')) : null),
-            entry.description ? h('div', {
-              className: 'f34-collection-desc',
-              title: entry.description },
-              entry.description) : null,
-            stats.length ? h('div', {
-              className: 'f34-collection-stats' },
-              stats.map((x) => h('span', { key: x }, x))) : null)),
-        h('div', { className: 'f34-collection-actions' },
-          h('button', { className: 'btn btn-primary',
-            title: 'Download this shared collection.',
-            onClick: () => this.open(entry.downloadUrl) },
-            'Add collection')));
+            : h('div', { className: 'f34-detail-art '
+              + 'f34-detail-art-empty' }, '34'),
+          h('div', { className: 'f34-detail-main' },
+            h('h3', null, entry.name),
+            (detail && detail.author) || entry.author
+              ? h('p', { className: 'f34-detail-author' },
+                `by ${(detail && detail.author) || entry.author}`)
+              : null,
+            summary ? h('p', { className: 'f34-detail-summary' },
+              summary) : null,
+            chips.length ? h('div', { className: 'f34-detail-meta' },
+              chips.map((chip) => h('span', { key: chip,
+                className: 'f34-detail-chip' }, chip))) : null,
+            addButton)),
+        this.state.detailLoading
+          ? h('p', { className: 'f34-collections-status' },
+            'Loading collection listing\u2026') : null,
+        this.state.detailError
+          ? h('p', { className: 'f34-registry-banner' },
+            this.state.detailError) : null,
+        detail && detail.contentNotes.length
+          ? h('p', { className: 'f34-registry-banner' },
+            `Content notes: ${detail.contentNotes.join(', ')}`)
+          : null,
+        description
+          ? h('section', { className: 'f34-detail-section' },
+            h('h4', null, 'Description'),
+            h('p', { className: 'f34-detail-text' }, description))
+          : null,
+        instructions
+          ? h('section', { className: 'f34-detail-section' },
+            h('h4', null, 'Install instructions'),
+            instructions.length > 600
+              ? h('details', null,
+                h('summary', null, 'Show instructions'),
+                h('p', { className: 'f34-detail-text' },
+                  instructions))
+              : h('p', { className: 'f34-detail-text' },
+                instructions))
+          : null,
+        detail && detail.mods.length
+          ? h('section', { className: 'f34-detail-section' },
+            h('h4', null, `Mods (${detail.mods.length})`
+              + (totalSize ? ` \u00b7 ${totalSize} total` : '')),
+            detail.mods.map((mod, i) => h('div', {
+              key: `${mod.name}-${i}`,
+              className: 'f34-detail-mod' },
+              h('span', { className: 'f34-detail-mod-name' },
+                mod.name,
+                mod.author ? h('span', { className: 'by' },
+                  `by ${mod.author}`) : null),
+              h('span', { className: 'f34-detail-mod-tag'
+                + (mod.required ? '' : ' rec') },
+                mod.required ? 'Required' : 'Recommended'),
+              h('span', { className: 'f34-detail-mod-meta' },
+                [mod.originLabel || mod.domainName,
+                  mod.version ? `v${mod.version}` : '',
+                  mod.fileSize
+                    ? formatCollectionSize(mod.fileSize) : '',
+                  mod.sourceType].filter(Boolean).join(' \u00b7 ')))))
+          : null,
+        h('p', { className: 'f34-collections-status' },
+          'Collections are made by community creators and are '
+          + 'their responsibility alone. Listing does not mean '
+          + 'this collection was tested or its description '
+          + 'verified.'));
     }
-    placeholder(key) {
-      return h('article', { key, 'aria-hidden': true,
-        className: 'f34-collection-card f34-placeholder' },
-        h('div', { className: 'f34-collection-main' },
-          h('div', { className: 'f34-collection-art '
-            + 'f34-collection-art-empty f34-skeleton' }),
-          h('div', { className: 'f34-collection-body' },
-            h('div', { className: 'f34-skeleton f34-skeleton-title' }),
-            h('div', { className: 'f34-skeleton f34-skeleton-line' }),
-            h('div', { className: 'f34-skeleton f34-skeleton-desc' }),
-            h('div', { className: 'f34-skeleton f34-skeleton-desc' }),
-            h('div', { className: 'f34-skeleton f34-skeleton-desc short' }),
-            h('div', { className: 'f34-skeleton f34-skeleton-stats' }))),
-        h('div', { className: 'f34-collection-actions' },
-          h('div', { className: 'f34-skeleton f34-skeleton-button' })));
-    }
-    render() {
-      if (!isFallout34Active(api)) return h('div', null);
+    browseView() {
+      const cache = registryIndexCache(api);
+      const entries = this.state.registryEntries
+        || (cache ? cache.entries : []);
+      const fetchedAt = this.state.registryFetchedAt
+        || (cache ? cache.fetchedAt : 0);
       const activeSort = normalizeCollectionSort(this.state.sort);
       const activeSortOption = COLLECTION_SORT_OPTIONS.find(
         (x) => x.key === activeSort.key);
       const sortArrow = activeSort.direction === 'asc' ? '↑' : '↓';
-      const model = collectionBrowserModel(F34_COLLECTION_REGISTRY,
+      const model = collectionBrowserModel(entries,
         this.state.query, activeSort);
-      const hasImportPath = this.state.importPath.trim().length > 0;
+      if (this.state.selectedEntry) {
+        return [this.header(model.total),
+          this.detailView(this.state.selectedEntry)];
+      }
+      return [this.header(model.total),
+        h('div', { key: 'tools', className: 'f34-browse-tools' },
+          h('input', { className: 'form-control f34-browse-search',
+            type: 'search', value: this.state.query,
+            placeholder: 'Search collections...',
+            title: 'Search shared Fallout 34 collections.',
+            onChange: (e) => this.setState(
+              { query: e.target.value }) }),
+          h('span', { className: 'f34-browse-results' },
+            `${model.entries.length} results`),
+          h('button', { className: 'btn btn-default',
+            disabled: !!this.state.registryLoading,
+            title: 'Check the registry for a newer collection '
+              + 'list now.',
+            onClick: () => this.refreshRegistry(true) },
+            this.state.registryLoading ? 'Refreshing…' : 'Refresh'),
+          h('div', { className: 'f34-browse-sort' },
+            h('button', { className: 'btn btn-default '
+                + 'f34-browse-sort-button',
+              type: 'button', 'aria-haspopup': 'menu',
+              'aria-expanded': this.state.sortMenuOpen,
+              title: 'Sort shared collections. Choose the active '
+                + 'sort again to reverse it.',
+              onClick: () => this.setState(
+                { sortMenuOpen: !this.state.sortMenuOpen }) },
+              h('span', null, activeSortOption.label),
+              h('span', { className: 'f34-browse-sort-arrow',
+                'aria-hidden': true }, sortArrow),
+              h('span', { 'aria-hidden': true }, '▾')),
+            this.state.sortMenuOpen
+              ? h('div', { className: 'f34-browse-sort-menu',
+                  role: 'menu' },
+                  COLLECTION_SORT_OPTIONS.map((option) => {
+                    const active = option.key === activeSort.key;
+                    return h('button', { key: option.key,
+                      type: 'button', role: 'menuitemradio',
+                      'aria-checked': active,
+                      className: 'f34-browse-sort-option'
+                        + (active ? ' active' : ''),
+                      title: active
+                        ? 'Click again to reverse this sort.'
+                        : `Sort by ${option.label}.`,
+                      onClick: () => this.setState({
+                        sort: nextCollectionSort(activeSort, option.key),
+                        sortMenuOpen: active }) },
+                      h('span', null, option.label),
+                      h('span', {
+                        className: 'f34-browse-sort-arrow',
+                        'aria-hidden': true },
+                        active ? sortArrow : ''));
+                  }))
+              : null)),
+        h('div', { key: 'bar', className: 'f34-registry-bar' },
+          h('span', { className: 'f34-collections-status' },
+            fetchedAt
+              ? `Last checked ${formatRegistryCheckedAt(fetchedAt)}`
+              : 'Collection list not downloaded yet.'),
+          h('button', { className: 'btn btn-default spacer',
+            title: 'Turn collection browsing off and stop all '
+              + 'registry downloads. Import from zip keeps '
+              + 'working.',
+            onClick: () => this.revokeBrowsing() },
+            'Turn off browsing')),
+        this.state.registryError
+          ? h('p', { className: 'f34-registry-banner' },
+            this.state.registryError) : null,
+        this.state.addStatus
+          ? h('p', { className: 'f34-registry-banner' },
+            this.state.addStatus) : null,
+        this.importStrip(),
+        h('div', { key: 'grid', className: 'f34-browse-grid' },
+          model.empty
+            ? h('div', { className: 'f34-browse-empty' },
+                h('div', { className: 'f34-browse-empty-mark' }, '◇'),
+                h('h3', null, model.total
+                  ? 'No collections match your search'
+                  : this.state.registryLoading
+                    ? 'Loading collections…'
+                    : 'No collections listed yet'),
+                h('p', null, model.total
+                  ? 'Try a different search.'
+                  : 'Shared collections will appear here once '
+                    + 'creators list them. Import from zip works '
+                    + 'in the meantime.'))
+            : model.entries.map((e) => this.card(e))),
+        h('p', { className: 'f34-collections-status' },
+          'Collections are made by community creators and are '
+          + 'their responsibility alone. Listing does not mean a '
+          + 'collection was tested or its description verified.')];
+    }
+    render() {
+      if (!isFallout34Active(api)) return h('div', null);
+      const view = registryViewFor(getPersistent(api), true,
+        this.state.showDisclosure);
+      let body;
+      if (view === 'disclosure') {
+        body = [this.header(null), this.disclosure(),
+          this.importStrip()];
+      } else if (view === 'refused') {
+        body = [this.header(null), this.importStrip(),
+          h('div', { className: 'f34-registry-actions' },
+            h('button', { className: 'btn btn-primary',
+              title: 'Read what collection browsing contacts and '
+                + 'choose whether to enable it.',
+              onClick: () => this.setState(
+                { showDisclosure: true, dontShowAgain: false }) },
+              'Enable collection browsing'))];
+      } else {
+        body = this.browseView();
+      }
       return h('div', { className: 'f34-scroll f34-browse-scroll',
           style: PAGE_SCROLL_STYLE },
         h('style', null, PAGE_SCROLL_CSS + css),
-        h('div', { className: 'f34-browse' },
-          h('header', { className: 'f34-browse-head' },
-            h('div', { className: 'f34-browse-mark' }, '34'),
-            h('div', null,
-              h('h2', null, 'Browse'),
-              h('p', null,
-                'Discover and install collections for Fallout 34.')),
-            h('div', { className: 'f34-browse-tabs' },
-              h('span', { className: 'f34-browse-tab active' },
-                'Collections',
-                h('span', { className: 'f34-browse-count' },
-                  String(model.total))))),
-          h('div', { className: 'f34-browse-tools' },
-            h('input', { className: 'form-control f34-browse-search',
-              type: 'search', value: this.state.query,
-              placeholder: 'Search collections...',
-              title: 'Search shared Fallout 34 collections.',
-              onChange: (e) => this.setState(
-                { query: e.target.value }) }),
-            h('span', { className: 'f34-browse-results' },
-              `⟳  ${model.entries.length} results`),
-            h('div', { className: 'f34-browse-sort' },
-              h('button', { className: 'btn btn-default '
-                  + 'f34-browse-sort-button',
-                type: 'button', 'aria-haspopup': 'menu',
-                'aria-expanded': this.state.sortMenuOpen,
-                title: 'Sort shared collections. Choose the active '
-                  + 'sort again to reverse it.',
-                onClick: () => this.setState(
-                  { sortMenuOpen: !this.state.sortMenuOpen }) },
-                h('span', null, activeSortOption.label),
-                h('span', { className: 'f34-browse-sort-arrow',
-                  'aria-hidden': true }, sortArrow),
-                h('span', { 'aria-hidden': true }, '▾')),
-              this.state.sortMenuOpen
-                ? h('div', { className: 'f34-browse-sort-menu',
-                    role: 'menu' },
-                    COLLECTION_SORT_OPTIONS.map((option) => {
-                      const active = option.key === activeSort.key;
-                      return h('button', { key: option.key,
-                        type: 'button', role: 'menuitemradio',
-                        'aria-checked': active,
-                        className: 'f34-browse-sort-option'
-                          + (active ? ' active' : ''),
-                        title: active
-                          ? 'Click again to reverse this sort.'
-                          : `Sort by ${option.label}.`,
-                        onClick: () => this.setState({
-                          sort: nextCollectionSort(activeSort, option.key),
-                          sortMenuOpen: active }) },
-                        h('span', null, option.label),
-                        h('span', {
-                          className: 'f34-browse-sort-arrow',
-                          'aria-hidden': true },
-                          active ? sortArrow : ''));
-                    }))
-                : null)),
-          h('div', { className: 'f34-import-strip'
-              + (this.state.dragOver ? ' drag-over' : ''),
-            onDragOver: (evt) => { evt.preventDefault();
-              if (!this.state.dragOver) this.setState({ dragOver: true }); },
-            onDragLeave: () => this.setState({ dragOver: false }),
-            onDrop: (evt) => { evt.preventDefault();
-              const file = evt.dataTransfer && evt.dataTransfer.files
-                && evt.dataTransfer.files[0];
-              const filePath = droppedCollectionPath(file);
-              this.setState(filePath
-                ? { dragOver: false, importPath: filePath, status: '' }
-                : { dragOver: false, status: 'Drop a collection '
-                  + '.zip or collection.json file.' }); } },
-            h('div', { className: 'f34-import-copy' },
-              h('strong', null, 'Import from zip'),
-              h('span', null, 'Drop a collection file here.')),
-            h('input', { className: 'form-control', type: 'text',
-              value: this.state.importPath,
-              placeholder: 'Path to a collection .zip or collection.json',
-              title: HELP_TEXTS.collectionImport,
-              onChange: (evt) => this.setState(
-                { importPath: evt.target.value, status: '' }) }),
-            h('button', { className: 'btn btn-default',
-              title: HELP_TEXTS.collectionImport,
-              onClick: () => selectCollectionImportFile(api)
-                .then((picked) => { if (picked
-                  && isFallout34Active(api)) this.setState(
-                  { importPath: picked, status: '' }); }) },
-              'Browse...'),
-            hasImportPath ? h('button', { className: 'btn btn-primary',
-              title: HELP_TEXTS.collectionImport,
-              onClick: () => this.importFrom(
-                this.state.importPath.trim()) }, 'Import') : null,
-            hasImportPath ? h('button', { className: 'btn btn-default',
-              title: 'Clear the selected collection file.',
-              onClick: () => this.setState(
-                { importPath: '', status: '' }) }, 'Clear') : null,
-            this.state.status ? h('span', {
-              className: 'f34-collections-status' },
-              this.state.status) : null),
-          model.empty && !model.total
-            ? h('p', { className: 'f34-collections-status' },
-                'No shared collections listed yet — '
-                + 'shared collections will appear here.')
-            : null,
-          h('div', { className: 'f34-browse-grid' },
-            model.empty
-              ? (model.total
-                ? h('div', { className: 'f34-browse-empty' },
-                    h('div', { className: 'f34-browse-empty-mark' }, '◇'),
-                    h('h3', null, 'No collections match your search'),
-                    h('p', null, 'Try a different search.'))
-                : [0, 1, 2, 3, 4, 5].map((i) => this.placeholder(i)))
-              : model.entries.map((e) => this.card(e)))));
+        h('div', { className: 'f34-browse' }, body));
     }
   }
   return Fallout34CollectionsBrowser;
@@ -26690,7 +27867,7 @@ module.exports = {
     PREREQUISITE_DEPENDENCY_MODS, prerequisiteDependencyEntries,
     prerequisiteDependencyTag, prerequisiteDependencyUrl,
     transitivePrerequisiteEntries, resolveRuleInstalledMod,
-    captureUserCollection,
+    captureUserCollection, displayModName, modLabel,
     buildUserCollectionManifest, validateUserCollectionManifest,
     validRegistryCollectionId, generateRegistryCollectionId,
     normalizeCollectionSummary, collectionSummaryFromAttributes,
@@ -26731,7 +27908,18 @@ module.exports = {
     F34_COLLECTIONS_PAGE_ID, F34_COLLECTION_REGISTRY,
     COLLECTION_SORT_OPTIONS, normalizeCollectionSort,
     nextCollectionSort, collectionBrowserModel, droppedCollectionPath,
-    formatCollectionSize,
+    formatCollectionSize, collectionModsSize,
+    formatModsSize, validModFileSize, downloadFileSize,
+    REGISTRY_REPO, REGISTRY_INDEX_URL, REGISTRY_REFRESH_MS,
+    REGISTRY_ZIP_MAX_BYTES, normalizeRegistryConsent,
+    registryConsentState, registryViewFor, registryFetchAllowed,
+    registryGate, setRegistryConsent, revokeRegistryBrowsing,
+    registryRawUrl, parseRegistryDownload, parseRegistryIndex,
+    parseRegistryDetail, registryDetailTexts, stripTextBlock,
+    verifyRegistryDownload,
+    registryCacheFresh, registryHttpsGet, fetchRegistryIndex,
+    fetchRegistryDetail, addRegistryCollection,
+    formatRegistryCheckedAt,
     makeCollectionBrowserPageComponent,
     COLLECTION_IMPORT_FILE_FILTERS, collectionCreateCardActionCondition,
     OPTIONAL_COMPONENTS,

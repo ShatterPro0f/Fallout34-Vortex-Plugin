@@ -5,7 +5,7 @@ can set it up, install Fallout 3, New Vegas, and Fallout 4 mods in one
 profile, and play — all from inside Vortex, without touching your
 regular Fallout 4 setup.
 
-**Current public release: v0.4.0**.
+**Current public release: v0.5.4**.
 
 For what Fallout 34 is, how conversion works, and installer options,
 see the installer readme:
@@ -30,15 +30,15 @@ https://github.com/cobaltmods/Fallout34_Installer
 - Fallout 34 gets a **dedicated copy of Fallout 4** and its own Vortex
   profiles. Your main Fallout 4 game is never touched.
 - Fallout 3, New Vegas, and Fallout 4 mods live in **one mod list**.
-  Fallout 3 / New Vegas mods convert on Deploy, Play, or Convert
-  now — or right after install if you turn on automatic conversion.
+  Fallout 3 / New Vegas mods convert only when you press Play or
+  Convert now — never on deploy, install, or remove.
 - **Play does the right thing**: it converts anything new, deploys,
   sorts your load order, then launches. If something can't convert, it
   tells you why instead of launching without your mods.
 
 ## What you need
 
-- **Vortex** (tested with 2.10.1)
+- **Vortex** (tested with 2.12.0)
 - **Fallout 4** — a separate copy just for Fallout 34 (1.10.163,
   1.10.984, or 1.11.x)
 - **Fallout 3** and **Fallout: New Vegas**, installed normally
@@ -164,6 +164,29 @@ Updating works the same way: paste over, restart.
 - **Status:** the Conversion tab shows what's converted, waiting, or
   blocked (and why). **Open log** / **Open log location** open the
   converter log and its folder.
+
+## Collection registry browsing
+
+The **Fallout 34 Collections** tab can browse community collections
+from the public registry at
+https://github.com/ShatterPro0f/Fallout34-Collections — portrait
+cards with art, search and sorts, a detail page with the full mod
+list, per-mod download sizes and total, and **Add collection**,
+which verifies the downloaded file's size and SHA-256 fingerprint
+against the registry before importing it into Added Collections.
+
+- **Consent first.** Nothing is downloaded from the registry until
+  you approve the disclosure on the tab. Refusing leaves Import
+  from zip and an Enable button; browsing can be turned off again
+  at any time, which clears the cached list.
+- **No sign-in.** Browsing and installing need no GitHub account,
+  sign-in, or token, and nothing about you or your mods is sent.
+- **Creators' responsibility.** Collections are community-made;
+  listing does not mean a collection was tested or its description
+  verified. Contents are the original creators' responsibility.
+- **Publish yours:** export your collection in Workshop, then
+  submit the zip through the registry's Submit a collection form —
+  checking and publishing are automatic, nothing runs on your PC.
 
 ## Features
 
