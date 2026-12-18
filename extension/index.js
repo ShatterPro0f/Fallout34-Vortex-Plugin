@@ -19,6 +19,7 @@ const nodeFs = require('fs');
 const os = require('os');
 const childProcess = require('child_process');
 const https = require('https');
+const nodeCrypto = require('crypto');
 const zlib = require('zlib');
 const React = require('react');
 const { connect } = require('react-redux');
@@ -27,7 +28,7 @@ const { actions, fs, log, selectors, util } = require('vortex-api');
 const GAME_ID = 'fallout34';
 // Visible on the Fallout 34 tab + logged on activation so a stale
 // overtop install is provable from a screenshot/log.
-const EXTENSION_VERSION = '0.4.0';
+const EXTENSION_VERSION = '0.4.3';
 // Set only when a full uninstall verifies clean (an earlier build, live
 // leftovers): event handlers must not resurrect collection,
 // notifications or profile files afterwards. Cleared when a
@@ -3474,8 +3475,15 @@ function captureUserCollection(input) {
     if (!desc || !desc.id) return;
     const mod = desc.mod || {};
     const attrs = mod.attributes || {};
+    const dl = mod.archiveId ? downloads[mod.archiveId] : null;
+    const dlInfo = (dl && dl.modInfo) || {};
     const name = attrs.name || attrs.logicalFileName
-      || attrs.fileName || desc.id;
+      || attrs.fileName || dlInfo.name
+      || (dl && dl.localPath
+        ? String(dl.localPath).split(/[\\/]/).pop()
+          .replace(/\.(zip|7z|rar)$/i, '') : '')
+      || (desc.pluginNames && desc.pluginNames[0])
+      || desc.id;
     const origin = desc.origin || originForDomain(
       normalizeNexusDomain(attrs.domainName)) || 'fo4';
     const selection = selected ? selected[desc.id] : null;
@@ -3811,6 +3819,62 @@ function collectionInstructionsForWizard(wizardSettings,
   }
   return `${custom}\n\n${base}`;
 }
+// v0.4.1 registry identity: a random collection ID generated
+// once per collection, stored on its attributes, and stamped
+// into every export as fallout34.registry.collectionId. It
+// survives renames and re-exports; creators never track it.
+// The collection summary is the short browse-tile text (at
+// most 280 characters), stamped as fallout34.summary.
+const REGISTRY_COLLECTION_ID_RE = /^f34-[a-z0-9]{12}$/;
+function validRegistryCollectionId(value) {
+  return typeof value === 'string'
+    && REGISTRY_COLLECTION_ID_RE.test(value) ? value : '';
+}
+function generateRegistryCollectionId() {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  let suffix = '';
+  try {
+    const bytes = nodeCrypto.randomBytes(12);
+    for (let i = 0; i < 12; i += 1) {
+      suffix += alphabet[bytes[i] % alphabet.length];
+    }
+  } catch (err) {
+    for (let i = 0; i < 12; i += 1) {
+      suffix += alphabet[Math.floor(
+        Math.random() * alphabet.length)];
+    }
+  }
+  return `f34-${suffix}`;
+}
+function normalizeCollectionSummary(value) {
+  return String(value || '').trim().slice(0, 280);
+}
+function collectionSummaryFromAttributes(attrs) {
+  const a = attrs || {};
+  const stored = normalizeCollectionSummary(a.f34CollectionSummary);
+  if (stored) return stored;
+  const short = normalizeCollectionSummary(a.shortDescription);
+  return short === 'Fallout 34 player collection' ? '' : short;
+}
+// Assign+persist a collection ID on a collection that lacks a
+// valid one (existing collections, native Workshop creation).
+// Returns the stable ID either way.
+function ensureCollectionRegistryId(api, collectionId) {
+  const mods = (((api.getState().persistent || {}).mods || {})
+    [GAME_ID]) || {};
+  const collection = mods[collectionId];
+  const existing = validRegistryCollectionId(
+    collection && collection.attributes
+      && collection.attributes.f34RegistryCollectionId);
+  if (existing) return existing;
+  const generated = generateRegistryCollectionId();
+  if (collection && actions
+    && typeof actions.setModAttribute === 'function') {
+    api.store.dispatch(actions.setModAttribute(
+      GAME_ID, collectionId, 'f34RegistryCollectionId', generated));
+  }
+  return generated;
+}
 function buildUserCollectionManifest(capture, meta) {
   const m = meta || {};
   const name = String(m.name || '').trim() || 'My Fallout 34 Collection';
@@ -3825,6 +3889,9 @@ function buildUserCollectionManifest(capture, meta) {
     : null;
   const instructions = collectionInstructionsForWizard(
     wizard, m.instructions);
+  const registryCollectionId = validRegistryCollectionId(
+    m.registryCollectionId) || generateRegistryCollectionId();
+  const summary = normalizeCollectionSummary(m.summary);
   return {
     info: {
       author,
@@ -3857,6 +3924,8 @@ function buildUserCollectionManifest(capture, meta) {
     fallout34: {
       version: 1,
       runtimeKey: runtime.key,
+      registry: { collectionId: registryCollectionId },
+      ...(summary ? { summary } : {}),
       plugins: (capture && capture.plugins) || [],
       // Creator wizard choices travel with the collection so an
       // import/export round trip preserves them.
@@ -3929,6 +3998,19 @@ function validateUserCollectionManifest(manifest) {
         && (!f34.wizard || typeof f34.wizard !== 'object'
           || Array.isArray(f34.wizard))) {
         errors.push('fallout34.wizard is not an object.');
+      }
+      if (f34.registry !== undefined
+        && (!f34.registry || typeof f34.registry !== 'object'
+          || !validRegistryCollectionId(
+            f34.registry.collectionId))) {
+        errors.push('fallout34.registry.collectionId is not a '
+          + 'valid collection ID.');
+      }
+      if (f34.summary !== undefined
+        && (typeof f34.summary !== 'string'
+          || f34.summary.length > 280)) {
+        errors.push('fallout34.summary is not a summary of at '
+          + 'most 280 characters.');
       }
     }
   }
@@ -4510,10 +4592,17 @@ function captureWorkshopCollection(api, collectionId) {
   const effectiveWizard = wizardSettings
     ? normalizeCollectionWizardSettings({ ...wizardSettings,
       art: hasCustomArt ? 'custom' : 'none' }) : wizardSettings;
+  const summary = collectionSummaryFromAttributes(attrs);
   const meta = {
     name: attrs.name || collection.id,
     author: attrs.author || attrs.uploader || '',
-    description: attrs.description || attrs.shortDescription || '',
+    registryCollectionId: validRegistryCollectionId(
+      attrs.f34RegistryCollectionId),
+    summary,
+    description: attrs.description
+      || (attrs.shortDescription
+        && normalizeCollectionSummary(attrs.shortDescription)
+          !== summary ? attrs.shortDescription : '') || '',
     instructions: ((attrs.collection || {}).installInstructions
       || attrs.installInstructions || ''),
     wizardSettings: effectiveWizard,
@@ -4634,25 +4723,24 @@ function exportWorkshopCollection(api, collectionId, opts) {
     return { ok: false, reason: prepared.reason };
   }
   const { capture, meta } = prepared;
+  // Existing collections without an ID get one assigned and
+  // persisted on export, then stamped into the manifest.
+  meta.registryCollectionId = ensureCollectionRegistryId(
+    api, collectionId);
   stampRecoveredIdentities(api, capture);
   if (capture.excluded.length) {
     api.sendNotification({
       id: 'fallout34-collection-export-excluded', type: 'warning',
       title: 'Some Workshop entries were left out',
-      message: capture.excluded.map(
-        (e) => `${e.name} (${e.reason})`).join('; ')
-        + '. Nothing was guessed or forced.',
+      message: `Left out: ${capture.excluded.map(
+        (e) => e.name).join(', ')}.`,
     });
   }
   if (!capture.eligible.length) {
     api.sendNotification({
       id: 'fallout34-collection-export', type: 'warning',
       title: 'Nothing to put in a collection',
-      message: 'No Workshop entries could be carried. '
-        + 'Prerequisites, the base mod and other collections are '
-        + 'excluded by default, and a mod without Nexus identity '
-        + 'needs a creator-supplied download link (collection '
-        + 'setup wizard) to travel as an external entry.',
+      message: 'No Workshop entries could be carried.',
     });
     return { ok: false, reason: 'no-eligible-mods', capture };
   }
@@ -5206,6 +5294,11 @@ function userCollectionAttributes(manifest, dir, editable, collectionConfig) {
   const wizard = manifest.fallout34 && manifest.fallout34.wizard
     ? normalizeCollectionWizardSettings(manifest.fallout34.wizard)
     : null;
+  const summary = normalizeCollectionSummary(
+    manifest.fallout34 && manifest.fallout34.summary);
+  const registryCollectionId = validRegistryCollectionId(
+    manifest.fallout34 && manifest.fallout34.registry
+      && manifest.fallout34.registry.collectionId);
   return {
     name: info.name,
     author: info.author || 'Fallout 34 player',
@@ -5218,7 +5311,10 @@ function userCollectionAttributes(manifest, dir, editable, collectionConfig) {
         path.join(dir, 'gameart.png'))
         && !nodeFs.existsSync(path.join(dir, 'gameart.jpg'))
         ? 'gameart.png' : 'gameart.jpg') : '',
-    shortDescription: 'Fallout 34 player collection',
+    shortDescription: summary || 'Fallout 34 player collection',
+    ...(summary ? { f34CollectionSummary: summary } : {}),
+    ...(registryCollectionId
+      ? { f34RegistryCollectionId: registryCollectionId } : {}),
     description: info.description || '',
     installInstructions: info.installInstructions || '',
     f34UserCollection: true,
@@ -5746,12 +5842,7 @@ async function importUserCollectionFromPath(api, filePath) {
   api.sendNotification({
     id: 'fallout34-collection-import', type: 'success',
     title: `Collection imported: ${parsed.manifest.info.name}`,
-      message: 'It is in Collections > Added Collections; '
-      + 'install it there with Resume (clone it into Workshop '
-      + 'to edit). '
-      + 'Fallout 34 + Prerequisites are assumed '
-      + 'installed first; Fallout 3 / New Vegas mods convert '
-      + 'on this machine after download.',
+      message: 'In Collections > Added Collections — install with Resume.',
   });
   // Land the user on the imported collection in native Added
   // Collections; install stays Vortex Resume there.
@@ -6015,6 +6106,13 @@ function sanitizeWorkshopCollections(api, opts) {
           GAME_ID, collection.id, 'pictureUrl', ''));
         result.stamped += 1;
       }
+      if (!validRegistryCollectionId(
+        attrs.f34RegistryCollectionId)) {
+        api.store.dispatch(actions.setModAttribute(
+          GAME_ID, collection.id, 'f34RegistryCollectionId',
+          generateRegistryCollectionId()));
+        result.stamped += 1;
+      }
       if (attrs.f34Workshop !== true) {
         api.store.dispatch(actions.setModAttribute(
           GAME_ID, collection.id, 'f34Workshop', true));
@@ -6142,10 +6240,17 @@ function makeCollectionFeature(api) {
       const collectionId = findCollectionId(args);
       const wizardSettings = collectionId
         ? collectionWizardSettings(api, mods[collectionId]) : null;
+      const summary = collectionId
+        ? collectionSummaryFromAttributes(
+          (mods[collectionId] || {}).attributes) : '';
       return {
         fallout34: {
           version: 1,
           runtimeKey: runtime.key,
+          ...(collectionId ? { registry: { collectionId:
+            ensureCollectionRegistryId(api, collectionId) } }
+            : {}),
+          ...(summary ? { summary } : {}),
           plugins: wizardSettings && !wizardSettings.carryLoadOrder
             ? [] : collectionFeaturePlugins(
               api, findIncludedIds(args), wizardSettings),
@@ -6838,8 +6943,11 @@ function wizardStateForCollection(api, collectionId) {
       }
     }
   }
+  const summary = collectionSummaryFromAttributes(attrs);
   let description = String(attrs.description
-    || attrs.shortDescription || '');
+    || (attrs.shortDescription
+      && normalizeCollectionSummary(attrs.shortDescription)
+        !== summary ? attrs.shortDescription : '') || '');
   if (instructions && description.endsWith(instructions)) {
     description = description.slice(
       0, description.length - instructions.length).trim();
@@ -6852,6 +6960,9 @@ function wizardStateForCollection(api, collectionId) {
     updateCollectionId: collectionId,
     name: attrs.name || collectionId,
     author: attrs.author || attrs.uploader || '',
+    registryCollectionId: validRegistryCollectionId(
+      attrs.f34RegistryCollectionId),
+    summary,
     description,
     customInstructions,
     wizard,
@@ -6883,6 +6994,11 @@ function updateExistingWizardCollection(api, collectionId, state) {
   const author = String(state.author || '').trim()
     || attrs.author || attrs.uploader || 'Fallout 34 player';
   const description = String(state.description || '').trim();
+  const summary = normalizeCollectionSummary(state.summary);
+  const registryCollectionId = validRegistryCollectionId(
+    state.registryCollectionId)
+    || validRegistryCollectionId(attrs.f34RegistryCollectionId)
+    || generateRegistryCollectionId();
   const staging = stagingPath(api);
   const dir = staging ? path.join(staging, collectionId) : '';
   // an earlier build: preserve creator-set custom art; otherwise grey /
@@ -6969,6 +7085,9 @@ function updateExistingWizardCollection(api, collectionId, state) {
     description: [description, instructions].filter(Boolean).join('\n\n'),
     installInstructions: instructions,
     pictureUrl,
+    shortDescription: summary || 'Fallout 34 player collection',
+    f34CollectionSummary: summary,
+    f34RegistryCollectionId: registryCollectionId,
     f34Wizard: true,
     f34WizardSettings: wizard,
     collection: config,
@@ -7028,7 +7147,10 @@ function updateExistingWizardCollection(api, collectionId, state) {
       }
       manifest.fallout34 = {
         ...(manifest.fallout34 || {}), wizard,
+        registry: { collectionId: registryCollectionId },
+        ...(summary ? { summary } : {}),
       };
+      if (!summary) delete manifest.fallout34.summary;
       nodeFs.writeFileSync(manifestPath,
         `${JSON.stringify(manifest, null, 2)}\n`);
       const gameart = customArt ? customArt.data : null;
@@ -7039,7 +7161,7 @@ function updateExistingWizardCollection(api, collectionId, state) {
   log('info', 'fallout34: collection updated with wizard',
     { modId: collectionId, mods: (collection.rules || []).length });
   return { updated: true, modId: collectionId, wizardSettings: wizard,
-    instructions, defaultsApplied };
+    instructions, defaultsApplied, registryCollectionId, summary };
 }
 function wizardDialogStep(step, state) {
   const wizard = normalizeCollectionWizardSettings(state.wizard);
@@ -7067,6 +7189,9 @@ function wizardDialogStep(step, state) {
             label: 'Collection name' },
           { id: 'author', value: state.author || '',
             label: 'Author (shown on the collection)' },
+          { id: 'summary', value: state.summary || '',
+            label: 'Collection summary (optional, up to 280 '
+              + 'characters; the short text on the browse tile)' },
           { id: 'description', value: state.description || '',
             label: 'Description' },
         ],
@@ -7169,6 +7294,7 @@ function applyWizardDialogResult(step, result, state) {
   if (step === 0) {
     state.name = String(input.name || '').trim();
     state.author = String(input.author || '').trim();
+    state.summary = normalizeCollectionSummary(input.summary);
     state.description = String(input.description || '').trim();
     ['excludeBaseAndPrerequisites', 'excludeOptionalPrerequisites',
       'excludeDisabled', 'excludeOtherCollections']
@@ -7202,6 +7328,7 @@ async function runCollectionWizard(api, opts) {
     mode: 'create',
     name: saved.name || '',
     author: saved.author || '',
+    summary: saved.summary || '',
     description: saved.description || '',
     customInstructions: '',
     wizard: normalizeCollectionWizardSettings(saved.wizard),
@@ -7245,6 +7372,7 @@ async function runCollectionWizard(api, opts) {
     setPersistent(api, 'collectionWizardSettings', {
       name: state.name,
       author: state.author,
+      summary: state.summary || '',
       description: state.description,
       customInstructions: state.customInstructions,
       wizard: state.wizard,
@@ -7265,9 +7393,7 @@ async function runCollectionWizard(api, opts) {
     api.sendNotification({
       id: 'fallout34-collection-wizard', type: 'success',
       title: `Collection updated: ${state.name}`,
-      message: 'The existing Workshop collection was updated '
-        + 'in place; wizard defaults applied across its mods, '
-        + 'with phases, sources and instructions preserved.',
+      message: 'Updated in place in Collections > Workshop.',
     });
     return { created: false, updated: true,
       modId: updated.modId, wizardSettings: state.wizard, state,
@@ -7287,9 +7413,13 @@ async function runCollectionWizard(api, opts) {
     return { created: false, reason: 'no-eligible-mods',
       capture, state };
   }
+  state.registryCollectionId = validRegistryCollectionId(
+    state.registryCollectionId) || generateRegistryCollectionId();
   const manifest = buildUserCollectionManifest(capture, {
     name: state.name,
     author: state.author,
+    registryCollectionId: state.registryCollectionId,
+    summary: state.summary,
     description: state.description,
     instructions: state.customInstructions,
     wizardSettings: state.wizard,
@@ -7310,18 +7440,9 @@ async function runCollectionWizard(api, opts) {
   api.sendNotification({
     id: 'fallout34-collection-wizard', type: 'success',
     title: `Collection created: ${manifest.info.name}`,
-    message: `${capture.eligible.length} mod(s) in Collections > `
-      + 'Workshop'
-      + (externalCount
-        ? `, including ${externalCount} external download `
-          + 'entr' + (externalCount === 1 ? 'y' : 'ies')
-        : '')
-      + '. Edit required/recommended, phases and version policy '
-      + 'there; share with Export collection file on the '
-      + 'Workshop Fallout 34 tab instead of Upload (there is no '
-      + 'Nexus fallout34 domain).'
+    message: `${capture.eligible.length} mods in Collections > Workshop.`
       + (leftOutUnknown.length
-        ? ` Left out with no proven identity (set a native external source in Workshop after adding them there): ${
+        ? ` Left out (no proven identity): ${
           leftOutUnknown.join(', ')}.`
         : ''),
   });
@@ -8065,13 +8186,11 @@ const HELP_TEXTS = {
   workFolder: WORK_FOLDER_HINT + ' It can grow large during '
     + 'conversion, so only set it if the default drive is short on '
     + 'space.',
-  autoConvert: 'Off (default): build your mod list first — installing, '
-    + 'reinstalling, or enabling mods does not start conversion. '
-    + 'The first base conversion never starts from deploying: '
-    + 'finish setup and your mod list, then Convert now (or Play). '
-    + 'After the base games are converted, Deploy, Play, or '
-    + 'Convert now converts awaiting mods. On: mod conversion also '
-    + 'starts automatically after install/reinstall/enable.',
+  autoConvert: 'Conversion starts only when you press Play or '
+    + 'Convert now. Deploying — including the automatic deployment '
+    + 'after installing, enabling, removing, or resuming a '
+    + 'collection — never starts conversion; awaiting mods stay '
+    + 'in the holding folder until you convert them.',
   keepOriginalFiles: 'Converted Fallout 3 / New Vegas mods keep their '
     + 'original files in a Source Files subfolder, excluded from '
     + 'deployment and the load order. Turn off to remove them; '
@@ -13058,10 +13177,7 @@ async function installRequiredMods(api, entriesOverride, hooks) {
       api.sendNotification({
         id: 'fallout34-required-collection-active', type: 'info',
         title: 'Fallout 34: collection install in progress',
-        message: 'Finish the Prerequisites collection install '
-          + 'first — it installs the required mods. Then press '
-          + 'Install required mods again if anything is still '
-          + 'missing.',
+        message: 'Finish the Prerequisites install first.',
       });
     } catch (err) { /* notification is best-effort */ }
     return { mode: 'collection-active', count: plan.install.length };
@@ -13686,8 +13802,7 @@ async function collectSetupIssuesUncached(api, discovery) {
       `Fallout 34 installer updated (${updateState.convertedVersion} `
       + `→ ${updateState.currentVersion}) — reconversion recommended. `
       + `Base games and ${updateState.staleModIds.length} converted `
-      + 'mod(s) are stale. Convert now, or deploy/Play to convert '
-      + 'automatically.');
+      + 'mod(s) are stale. Press Play or Convert now to reconvert.');
   } else if (updateState.status === 'downgrade') {
     issues.installerUpdate.push(
       `Fallout 34 installer downgrade detected `
@@ -13809,8 +13924,8 @@ const SETUP_CHECK_GUIDANCE = {
     action: 'install-masters',
   },
   installerUpdate: {
-    instruction: 'Press Convert now to reconvert with the current '
-      + 'installer, or deploy / Play to convert automatically. '
+    instruction: 'Press Play or Convert now to reconvert with the current '
+      + 'installer. Deploying alone does not convert. '
       + 'For a downgrade, convert only if it is intentional.',
     action: 'convert',
   },
@@ -17508,8 +17623,8 @@ async function convertOneMod(api, settings, desc, onProgress) {
         + 'plugin or loose asset files were found in the mod '
         + 'folder/source cache, so there is nothing to convert. '
         + 'Reinstall the mod from its archive in Vortex Downloads '
-        + '(or redownload it), enable it, then deploy/convert '
-        + 'again. The empty carrier output was not installed; '
+        + '(or redownload it), enable it, then press Play or '
+        + 'Convert now again. The empty carrier output was not installed; '
         + 'the mod is awaiting conversion.');
     }
     if (looseOnly) {
@@ -17805,11 +17920,11 @@ function presentConversionWaiting(api, reason, gate, queue) {
   const detail = `${lines.join('\n')}\n\n`
     + (deployNeeded.length && !missingDeps.length
       ? 'These required mods are installed and enabled — they are '
-        + 'not missing. Deploy once; conversion retries '
-        + 'automatically after deployment. The installer was not run.'
+        + 'not missing. Deploy once so their files land, then '
+        + 'press Play or Convert now. The installer was not run.'
       : 'Install/enable the dependencies in the Fallout 34 '
         + 'profile, deploy so they land in the dedicated copy, '
-        + 'then convert again. Files left in the dedicated copy '
+        + 'then press Play or Convert now. Files left in the dedicated copy '
         + 'by Fallout 4 or a manual install do not count. '
         + 'The installer was not run.');
   if (reason === 'will-deploy') {
@@ -17827,7 +17942,7 @@ function presentConversionWaiting(api, reason, gate, queue) {
     lastWaitingSignature = signature;
     sendSetupSummary(api, signature,
       deployNeeded.length && !missingDeps.length
-        ? 'Conversion retries after this deployment.'
+        ? 'Deploy, then press Play or Convert now to convert.'
         : `Waiting on: ${shortNameList(
           missingDeps.length ? missingDeps : missingFolders)}`,
       missingDeps.length > 0, false);
@@ -17943,7 +18058,7 @@ function missingMasterDetail(skipped, blocked) {
   lines.push('');
   lines.push('Install/enable the missing master mod(s) — Health '
     + 'Check has one entry per missing master with a fix link — '
-    + 'then convert/deploy again.');
+    + 'then press Play or Convert now again.');
   return lines.join('\n');
 }
 function presentMissingMasters(api, reason, opts) {
@@ -18599,12 +18714,13 @@ function clearAutoConvertSuppression() {
 }
 function conversionDeployDecision(input) {
   const o = input || {};
+  // Sam ruling 2026-12-18 (live): conversion starts ONLY on an
+  // explicit Play or Convert now. Every other deployment --
+  // manual Deploy, install/reinstall/enable/remove auto-deploy,
+  // collection Resume postprocess -- deploys the safe set and
+  // leaves pending mods awaiting. No setting overrides this.
   if (o.explicit) return { convert: true, reason: 'explicit' };
-  if (o.autoConvert) return { convert: true, reason: 'auto' };
-  if (o.suppressArmed && (o.now || Date.now()) <= (o.suppressUntil || 0)) {
-    return { convert: false, reason: 'install-or-enable' };
-  }
-  return { convert: true, reason: 'deploy' };
+  return { convert: false, reason: 'not-explicit' };
 }
 // Pure: mod ids newly enabled in Fallout 34 profiles prev -> cur.
 function profileEnableChanges(prev, cur) {
@@ -18626,6 +18742,10 @@ function profileEnableChanges(prev, cur) {
   return changed;
 }
 function maybeRetryConversionAfterDeploy(api, profileId, hooks) {
+  // Sam ruling 2026-12-18: did-deploy must never re-emit a deploy
+  // to start conversion. Play's own loop and Convert now carry
+  // their explicit conversion; everything else waits.
+  return false;
   const h = hooks || {};
   try {
     const outcome = h.outcome !== undefined
@@ -18767,6 +18887,76 @@ function setupPhaseDeployPass(api, profileId, settings) {
     fastPath: true };
 }
 
+
+// Sam ruling 2026-12-18: a non-explicit deployment never converts.
+// It still reconciles the manifest, nests prerequisites and types
+// unconverted mods f34-pending (holding folder) so originals never
+// deploy into the FO4 Data, then deployment proceeds normally.
+// At most one concise, deduped notification names the wait.
+let awaitingConversionNoticeSignature = '';
+function deployWithoutConversionPass(api, profileId, settings) {
+  let pending = [];
+  try {
+    const described = describeMods(api, profileId, { fresh: true });
+    assignSourceModTypes(api, described);
+    nestPrerequisiteSourceFiles(api, described, settings);
+    ensurePrerequisiteReadmes(described);
+    const records = getPersistent(api).conversionRecords || {};
+    pending = pendingConversions(
+      described, records, installerVersion(settings));
+    described.forEach((desc) => {
+      if (isRequiredSourceDescriptor(desc)) return;
+      if (pending.some((entry) => entry.id === desc.id)
+        && actions && typeof actions.setModType === 'function'
+        && desc.mod && desc.mod.type !== 'f34-pending') {
+        api.store.dispatch(
+          actions.setModType(GAME_ID, desc.id, 'f34-pending'));
+      }
+    });
+  } catch (err) {
+    log('warn', 'fallout34: non-converting deploy pass failed', err);
+  }
+  try { reconcileExternalChanges(api, settings); }
+  catch (err) {
+    log('warn', 'fallout34: external-change reconcile failed', err);
+  }
+  const basePending = baseConversionPending(api, settings);
+  if (pending.length || basePending) {
+    const signature = `${basePending ? 'base|' : ''}`
+      + pending.map((entry) => entry.id).sort().join('|');
+    try {
+      if (getProgress(api).status !== 'running') {
+        setProgress(api, {
+          ...idleProgress(), status: 'waiting',
+          reason: 'awaiting-explicit-conversion',
+          phase: 'Mods awaiting conversion',
+          summary: 'Conversion starts only on Play or Convert now '
+            + '— deploying does not convert.',
+          finishedAt: Date.now(),
+        });
+      }
+    } catch (err) { /* status board still shows Awaiting */ }
+    if (signature !== awaitingConversionNoticeSignature) {
+      awaitingConversionNoticeSignature = signature;
+      try {
+        api.sendNotification({
+          id: 'fallout34-awaiting-conversion', type: 'info',
+          title: 'Mods awaiting conversion',
+          message: 'Deployment finished without converting. '
+            + 'Press Play or Convert now to convert awaiting mods.',
+        });
+      } catch (err) { /* notification is best-effort */ }
+    }
+  } else {
+    awaitingConversionNoticeSignature = '';
+  }
+  log('info', 'fallout34: deployment without conversion '
+    + '(conversion starts only on Play or Convert now)',
+    { profileId, pending: pending.length, basePending });
+  return { converted: 0, waiting: pending.length > 0 || basePending,
+    skipped: true, pending: pending.length, basePending };
+}
+
 // will-deploy handler factory (exported for tests). Catches everything:
 // waiting -> resolve (deployment proceeds); halted -> throw controlled
 // ProcessCanceled (deployment stops, no unhandled rejection); raw
@@ -18798,40 +18988,8 @@ function makeWillDeployHandler(api, pipeline) {
       now: Date.now(),
     });
     if (!decision.convert) {
-      // Install/reinstall/enable auto-deploy with automatic
-      // conversion off: deploy the safe set only, mods stay
-      // Awaiting until Deploy/Play/Convert now. One-shot: the
-      // next Deploy converts. Reconcile still runs so staging
-      // swaps never surface Vortex's External Changes dialog.
       clearAutoConvertSuppression();
-      log('info', 'fallout34: automatic conversion off; '
-        + 'install/enable deploy does not convert', {});
-      // an earlier build: nest prerequisites before this deploy too, so a
-      // fresh install never deploys loose even with conversion off.
-      try {
-        const described = describeMods(api, profileId, { fresh: true });
-        assignSourceModTypes(api, described);
-        nestPrerequisiteSourceFiles(api, described, settings);
-        ensurePrerequisiteReadmes(described);
-      } catch (err) {
-        log('warn', 'fallout34: prerequisite nesting failed', err);
-      }
-      try { reconcileExternalChanges(api, settings); }
-      catch (err) {
-        log('warn', 'fallout34: external-change reconcile failed', err);
-      }
-      try {
-        if (getProgress(api).status !== 'running') {
-          setProgress(api, {
-            ...idleProgress(), status: 'waiting',
-            reason: 'auto-convert-off',
-            phase: 'Mods awaiting conversion',
-            summary: 'Automatic conversion is off — mods stay '
-              + 'Awaiting until you Deploy, Play, or Convert now.',
-            finishedAt: Date.now(),
-          });
-        }
-      } catch (err) { /* status board still shows Awaiting */ }
+      deployWithoutConversionPass(api, profileId, settings);
       return;
     }
     clearAutoConvertSuppression();
@@ -18883,7 +19041,7 @@ function makeWillDeployHandler(api, pipeline) {
             + 'Unconverted mods were not deployed.',
           error: `${err.message}\n\nUnconverted mods stay in the `
             + 'holding folder and out of the load order; fix the '
-            + 'cause, then deploy again or use Convert now.',
+            + 'cause, then press Play or Convert now.',
         });
       } catch (surfaceErr) { /* nothing left to surface with */ }
       result = { halted: true, error: err };
@@ -24904,16 +25062,10 @@ function makeFallout34PageComponent(api) {
         h(Subsection, {
           title: 'Conversion & deployment',
           open: isOpen('conversion'), onToggle: toggle('conversion'),
-          desc: 'New or updated Fallout 3 / New Vegas mods convert '
-            + 'on Deploy, Play, or Convert now. Turn on automatic '
-            + 'conversion to also convert right after install, '
-            + 'reinstall, or enabling a mod.',
+          desc: 'Conversion starts only on Play or Convert now. '
+            + 'Deploying never converts — awaiting mods wait in '
+            + 'the holding folder until you convert them.',
         },
-          h(ToggleRow, {
-            label: 'Convert mods automatically on install / reinstall / enable',
-            value: !!s.autoConvert, onChange: set('autoConvert'),
-            help: HELP_TEXTS.autoConvert,
-          }),
           h(ToggleRow, {
             label: 'Keep original files (Source Files subfolder)',
             value: s.keepOriginalFiles !== false,
@@ -25121,8 +25273,8 @@ function buildConversionStatusData(input) {
   const base = o.baseRecord || records.base || null;
   const prereq = o.prerequisiteRows || [];
   const prereqPresent = prereq.filter((r) => !r.missing).length;
-  let nextAction = 'Ready to play. Deploy/Play converts and sorts '
-    + 'automatically when anything changes.';
+  let nextAction = 'Ready to play. Play converts anything '
+    + 'awaiting, deploys, and sorts before launch.';
   if (o.basePending) {
     nextAction = prereqPresent < prereq.length
       ? 'Install/enable the missing prerequisites on the Fallout 34 '
@@ -25133,14 +25285,10 @@ function buildConversionStatusData(input) {
       + '(dependent mod Nexus page prerequisites), then deploy.';
   } else if (awaiting.some((r) => r.state === 'awaiting'
     || r.state === 'stale')) {
-    nextAction = o.autoConvert === false
-      ? 'Automatic conversion is OFF: mods stay Awaiting until '
-        + 'you Deploy, Play, or Convert now. Play converts and '
-        + 'deploys first and will not launch until conversion '
-        + 'completes.'
-      : 'Mods awaiting conversion convert on next deploy, or '
-        + 'Convert now. Play converts and deploys first and will '
-        + 'not launch until conversion completes.';
+    nextAction = 'Mods stay Awaiting until you press Play or '
+      + 'Convert now — deploying does not convert. Play converts '
+      + 'and deploys first and will not launch until conversion '
+      + 'completes.';
   } else if (prereqPresent < prereq.length) {
     nextAction = 'Some prerequisites are not present — see Fallout 34 tab.';
   }
@@ -26544,6 +26692,9 @@ module.exports = {
     transitivePrerequisiteEntries, resolveRuleInstalledMod,
     captureUserCollection,
     buildUserCollectionManifest, validateUserCollectionManifest,
+    validRegistryCollectionId, generateRegistryCollectionId,
+    normalizeCollectionSummary, collectionSummaryFromAttributes,
+    ensureCollectionRegistryId,
     userCollectionInstructions, parseZipEntries,
     parseUserCollectionImport, buildUserCollectionExport,
     userCollectionExportFileName, workshopCollections,
@@ -26790,6 +26941,7 @@ module.exports = {
     withDeployTimeout,
     maybeRetryConversionAfterDeploy,
     conversionDeployDecision, profileEnableChanges,
+    deployWithoutConversionPass,
     markModListChangedForAutoConvert, clearAutoConvertSuppression,
     migrateAutoConvertDefault, deployModsAndWait,
     mergeRulePreservingVortexFields, autoDeployDecision,

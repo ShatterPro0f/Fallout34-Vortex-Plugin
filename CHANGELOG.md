@@ -8,6 +8,33 @@ It is a beta prototype: expect rough edges, and please report what breaks.
 
 Public version numbers increase once per GitHub release.
 
+## v0.4.3 — 2026-12-18
+
+- **Concise notifications.** Wizard create/update, import, and export
+  notifications are one short line; left-out mods are named, never
+  shown as numeric IDs, and tutorial text stays in the Workshop tab
+  and README instead of popups.
+
+- **Conversion starts only on Play or Convert now.** Deploying —
+  including Vortex's automatic deployment after installing, enabling,
+  removing a mod, or resuming a collection — no longer starts
+  conversion. Deployment proceeds with the safe set, awaiting mods
+  stay in the holding folder, and one concise notification says Play
+  or Convert now will convert them. The automatic-conversion toggle
+  is removed; no setting overrides this.
+
+- **Collection ID stamping.** Every Workshop/wizard collection gets a
+  random collection ID (`f34-` plus 12 characters), stored on the
+  collection and stamped into every export as
+  `fallout34.registry.collectionId`. Existing collections are assigned
+  one on export or wizard update; the ID is stable across renames and
+  re-exports, and imported collections keep theirs. This is what the
+  collections registry uses to recognize updates.
+- **Collection summary.** The wizard's first step now asks for an
+  optional collection summary (up to 280 characters, the short browse
+  tile text), stored with the collection and stamped into exports as
+  `fallout34.summary`.
+
 ## v0.4.0 — 2026-12-18
 
 v0.4.0 is the collection-creation release. It was built and
