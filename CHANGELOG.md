@@ -8,11 +8,126 @@ It is a beta prototype: expect rough edges, and please report what breaks.
 
 Public version numbers increase once per GitHub release.
 
-## v0.5.4 — 2026-12-18
+## v0.5.11 — 2026-12-18
 
-Registry browsing release, live-tested on Vortex 2.12.0: browsing,
-detail view, and Add collection proven working. The Resume repair
-below is included and awaiting retest.
+- **Security hardening for collection files and the registry.**
+  A collection name from an imported or registry-added file can
+  no longer escape the staging/downloads folders: path
+  separators, `..`, reserved Windows names, trailing dots and
+  over-long names are refused with a plain error, and the
+  resolved folder is containment-checked before anything is
+  written. Collection zips are bounded against zip bombs
+  (file/entry/total/inflated size caps, entry-count cap,
+  duplicate entries refused, inflation run with a hard output
+  limit), and manifest mod/rule counts and text lengths are
+  capped. External (non-Nexus) source URLs must be https on a
+  public host — no embedded credentials, localhost/LAN
+  addresses, or URL shorteners — and a Nexus `source.url` must
+  be that mod's own Nexus files page. Registry and LOOT
+  downloads follow redirects only within their pinned GitHub
+  locations (plus GitHub release storage for the collection
+  zip); cached registry index/detail data is revalidated on
+  every read, and the Add temp file uses a sanitized,
+  unguessable name created exclusively. Download records with
+  dot segments in their file name are refused on import, and
+  the hidden-console launcher refuses paths/arguments
+  containing a double quote or `%` instead of letting cmd.exe
+  reinterpret them. The browsing disclosure now states plainly
+  what GitHub sees (IP address, timing, requested file,
+  extension name/version) and that Resume-installed mods can
+  contain plugins/DLLs, so only trusted collections should be
+  added. Final release of the 0.5 series.
+- **External mods report their real download size.** The
+  archive size is captured when a download finishes and
+  recorded on the mod at install (`f34ArchiveFileSize`), so
+  exports carry `fileSize` for external/third-party mods even
+  after the archive is deleted. An archive still present in a
+  download folder is measured directly (link escapes refused).
+  The installed folder is never measured: a mod installed
+  before this build with its archive gone exports no size,
+  and the tile total stays an honest floor (≥) until it is
+  downloaded/installed again.
+
+## v0.5.10 — 2026-12-18
+
+- Prerequisites Recommended rows still showed Ignored in
+  v0.5.9: the registration check read the active profile
+  through the wrong lookup (per-game map used as a profile
+  id), so it never saw the mods as enabled, and the
+  post-session sync covered only player collections. A
+  final-state Prerequisites sync now runs after registration
+  and after install sessions, so installed-and-enabled
+  Recommended mods read Enabled; not-installed No Thanks
+  still reads Ignored. Awaiting live retest.
+
+## v0.5.9 — 2026-12-18
+
+- Prerequisites Recommended mods that are installed and enabled no
+  longer show Ignored; the stale-selection reset now applies only
+  when the mod is not installed and enabled. A No Thanks on a
+  not-installed mod still reads Ignored.
+
+## v0.5.8 — 2026-12-18
+
+- **No empty Instructions buttons on external mods.** External
+  entries carried a present-but-empty `instructions` field
+  through import, and Vortex renders an Instructions button
+  for it opening "No content provided" even though the
+  creator never added instructions. Empty/placeholder
+  instructions are now stripped at capture, export, import,
+  and activation sync of existing copies; only real creator
+  instructions produce a button. Awaiting live retest.
+
+## v0.5.7 — 2026-12-18
+
+- **Enabled Recommended rows no longer read Ignored.**
+  Vortex collection rows derive Ignored from the rule's
+  `ignored` flag regardless of profile enabled state, and
+  its install driver re-stamps `ignored: true` on
+  Recommended rules during a session even after preparation
+  selected and enabled them (T51b/Wasteland Novice Enabled
+  in Mods, Ignored in collection rows, live 2026-12-18).
+  Sync now sets `ignored: false` for installed-and-enabled
+  Recommended members on activation and after install
+  sessions end. A not-installed Recommended keeps the
+  user's No Thanks. Awaiting live retest.
+
+## v0.5.6 — 2026-12-18
+
+- **Resume hang diagnosed from Vortex log.** External direct
+  rules referenced numeric download IDs, so Vortex found no
+  download for them and tried re-downloading GameBanana files
+  despite installed copies, hanging at Checking Dependencies.
+  Preparation now points external rules at the installed local
+  mod, enables installed Recommended members as well as
+  Required (Vortex resets selected-but-disabled optionals to
+  skipped), repairs duplicate Workshop/Added copies together,
+  dispatches the raw `SET_MOD_ENABLED` action when vortex-api
+  does not export the creator, and logs preparation invoked /
+  enabled / selected / readback lines. Export names prefer
+  mod attribute/download names over local IDs
+  (homemadeppsh_3). Awaiting live retest.
+
+## v0.5.5 — 2026-12-18
+
+- **Resume preparation at the Resume boundary.** The v0.5.4 repair
+  only ran on activation/import and only enabled Required members
+  of already-enabled collections, so resuming a disabled
+  collection still hung at Checking Dependencies with its
+  Required mod disabled and Recommended mods Ignored.
+  Preparation now hooks `resume-collection` and
+  `will-install-dependencies` (before Vortex gathers
+  dependencies): installed-but-disabled Required members are
+  enabled, and installed Recommended members are selected
+  (`ignored: false` — merely clearing the flag leaves them
+  undecided, and Vortex defaults undecided optionals to
+  skipped). Awaiting live retest.
+- **Clean mod names in browse detail and exports.** Nexus
+  archive-filename decorations (mod ID, version, timestamp, hash
+  tails) are stripped: "Cinnamon Sweetrolls (ESL-BA2) 111780 …"
+  reads "Cinnamon Sweetrolls", "T51b DX-5912" reads "T51b DX".
+
+## v0.5.4 — 2026-12-18
 
 - **Resume no longer wedges on stale state.** A stale ignored flag
   left by a cancelled Resume is now cleared on installed
@@ -23,6 +138,7 @@ below is included and awaiting retest.
   collection under a live install session, so it cannot restart
   Vortex's dependency check mid-Resume.
 
+## v0.5.3 — 2026-12-18
 
 - **Description doubling fixed.** Exports no longer append install
   instructions to the collection description — creator text only,
@@ -31,6 +147,7 @@ below is included and awaiting retest.
   ones), collapses repeated paragraphs, and re-sanitizes cached
   detail written before the fix.
 
+## v0.5.2 — 2026-12-18
 
 - **Real download sizes.** Exports stamp each mod's archive size
   (`fileSize`, bytes, from the creator's download record; omitted
@@ -43,6 +160,7 @@ below is included and awaiting retest.
   Description / Install instructions / Mods sections with compact
   mod rows, and no repeated text blocks.
 
+## v0.5.1 — 2026-12-18
 
 - **Native-style collection tiles.** Registry browse now populates
   as portrait 464×580 cards with name/author/revision overlay and
@@ -56,6 +174,10 @@ below is included and awaiting retest.
   consent and Turn off browsing live on the Fallout 34
   Collections tab.
 
+## v0.5.0 — 2026-12-18
+
+Registry browsing release, live-tested on Vortex 2.12.0: browsing,
+detail view, and Add collection proven working.
 
 - **Collection registry browsing.** The Fallout 34 Collections tab
   can now browse the public ShatterPro0f/Fallout34-Collections
@@ -71,10 +193,11 @@ below is included and awaiting retest.
   leaves only Import from zip and an Enable collection browsing
   button. Browsing and installing need no GitHub account, sign-in
   or token, and nothing about the user or their mods is sent.
-  Browsing can be turned off again on the tab, which stops all registry downloads and clears the
-  cached list. The list is cached and refreshed on tab open when
-  over 20 minutes old, or with the Refresh button; offline, the
-  cached list shows with its last-checked time.
+  Browsing can be turned off again on the tab, which stops all
+  registry downloads and clears the cached list. The list is
+  cached and refreshed on tab open when over 20 minutes old, or
+  with the Refresh button; offline, the cached list shows with
+  its last-checked time.
 - Collections are community-made and their creators'
   responsibility alone; listing does not mean a collection was
   tested or its description verified. That disclaimer is in the
@@ -87,6 +210,8 @@ below is included and awaiting retest.
   shown as numeric IDs, and tutorial text stays in the Workshop tab
   and README instead of popups.
 
+## v0.4.2 — 2026-12-18
+
 - **Conversion starts only on Play or Convert now.** Deploying —
   including Vortex's automatic deployment after installing, enabling,
   removing a mod, or resuming a collection — no longer starts
@@ -94,6 +219,8 @@ below is included and awaiting retest.
   stay in the holding folder, and one concise notification says Play
   or Convert now will convert them. The automatic-conversion toggle
   is removed; no setting overrides this.
+
+## v0.4.1 — 2026-12-18
 
 - **Collection ID stamping.** Every Workshop/wizard collection gets a
   random collection ID (`f34-` plus 12 characters), stored on the

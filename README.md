@@ -187,6 +187,19 @@ against the registry before importing it into Added Collections.
 - **Publish yours:** export your collection in Workshop, then
   submit the zip through the registry's Submit a collection form —
   checking and publishing are automatic, nothing runs on your PC.
+- **Security posture.** Registry data is treated as untrusted:
+  collection names and paths are containment-checked, zips are
+  bounded against zip bombs, external source URLs must be https
+  on public hosts, redirects stay within pinned GitHub locations,
+  cached data is revalidated, and Add verifies size + SHA-256
+  before importing. The extension and registry tools have no
+  third-party dependencies and contain no secrets or tokens.
+- **Known limits.** Listing is a safety/format gate, not
+  verification a collection works. The registry hash detects
+  transport tampering, not a compromised registry account.
+  External (non-Nexus) downloads have no hash to check. Only add
+  collections from creators you trust: installed mods can contain
+  plugins and DLLs.
 
 ## Features
 
@@ -196,7 +209,7 @@ against the registry before importing it into Added Collections.
 - Required Fallout 3 / New Vegas mods install from inside Fallout 34 —
   no switching games
 - Conversion run from Vortex, with live log and progress
-- Automatic conversion of Fallout 3 / New Vegas mods on Deploy/Play
+- Conversion of Fallout 3 / New Vegas mods only on Play or Convert now — never on Deploy
 - Missing-requirement protection: mods needing another mod are held
   back with an explanation instead of crashing the game
 - Play converts, deploys, sorts, then launches — or explains why not

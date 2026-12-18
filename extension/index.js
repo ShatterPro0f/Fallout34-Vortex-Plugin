@@ -28,7 +28,7 @@ const { actions, fs, log, selectors, util } = require('vortex-api');
 const GAME_ID = 'fallout34';
 // Visible on the Fallout 34 tab + logged on activation so a stale
 // overtop install is provable from a screenshot/log.
-const EXTENSION_VERSION = '0.5.4';
+const EXTENSION_VERSION = '0.5.11';
 // Set only when a full uninstall verifies clean (an earlier build, live
 // leftovers): event handlers must not resurrect collection,
 // notifications or profile files afterwards. Cleared when a
@@ -729,6 +729,295 @@ function downloadFileSize(download) {
   if (!download) return 0;
   return validModFileSize(download.size)
     || validModFileSize(download.fileSize);
+}
+// --- Security validation helpers (v0.5.11 audit fixes) ---
+// Collection names, download file names and external URLs all
+// arrive from other people's files/listings. They are validated
+// as data before any of them becomes a path, a rule Vortex will
+// download from, or a link Vortex will open.
+const WINDOWS_RESERVED_NAME_RE =
+  /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+const COLLECTION_NAME_MAX_LENGTH = 160;
+// One safe Windows path component, or '' when the value cannot
+// be one: no separators, dot segments, drive/ADS colon, wildcards,
+// control characters, trailing dot/space (Windows strips those,
+// which would alias another folder), or reserved device names.
+function safePathSegment(value, maxLength) {
+  const text = String(value == null ? '' : value);
+  const limit = maxLength || 255;
+  if (!text || text !== text.trim() || text.length > limit) return '';
+  if (text === '.' || text === '..') return '';
+  // eslint-disable-next-line no-control-regex
+  if (/[\\/:*?"<>|\u0000-\u001f\u007f]/.test(text)) return '';
+  if (/[. ]$/.test(text)) return '';
+  if (WINDOWS_RESERVED_NAME_RE.test(text)) return '';
+  return text;
+}
+// Why a collection name is unusable as the staging/download
+// folder name it becomes on import/Add, or '' when it is fine.
+// Rejected outright rather than silently renamed: the recipient
+// sees the same name the creator exported, or a plain error.
+function collectionNameProblem(value) {
+  const name = String(value == null ? '' : value).trim();
+  if (!name) return 'Collection has no name (info.name).';
+  if (name.length > COLLECTION_NAME_MAX_LENGTH) {
+    return `Collection name is longer than `
+      + `${COLLECTION_NAME_MAX_LENGTH} characters.`;
+  }
+  if (!safePathSegment(name, COLLECTION_NAME_MAX_LENGTH)) {
+    return 'Collection name contains characters that cannot '
+      + 'be used in a folder name (path separators, "..", '
+      + 'reserved Windows names, or a trailing dot/space): '
+      + `"${name.slice(0, 80)}".`;
+  }
+  return '';
+}
+// Containment assert for paths built from untrusted segments:
+// the resolved child must stay strictly inside the resolved
+// parent. Host path rules apply (win32 on the target machine).
+function containedPath(parent, child) {
+  if (!parent || !child) return '';
+  const root = path.resolve(String(parent));
+  const target = path.resolve(String(child));
+  const rel = path.relative(root, target);
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`)
+    || path.isAbsolute(rel)) return '';
+  return target;
+}
+function assertContainedPath(parent, child, label) {
+  const target = containedPath(parent, child);
+  if (!target) {
+    throw new Error(`${label || 'Path'} escapes its folder: `
+      + `${child}`);
+  }
+  return target;
+}
+// A Vortex download record's localPath is a plain archive file
+// name. Anything with separators or dot segments is refused
+// before it is joined onto a download folder (copy/install).
+function safeDownloadLocalPath(value) {
+  return safePathSegment(value, 255);
+}
+// External (non-Nexus) source URLs: https only, no embedded
+// credentials, no localhost/LAN/private/link-local hosts, no
+// single-label intranet names, and no URL shorteners (the
+// recipient must see the real destination before Resume).
+const URL_SHORTENER_HOSTS = new Set([
+  'bit.ly', 'tinyurl.com', 't.co', 'goo.gl', 'ow.ly', 'is.gd',
+  'v.gd', 'buff.ly', 'rb.gy', 'cutt.ly', 'shorturl.at',
+  'tiny.cc', 'rebrand.ly', 'bl.ink', 'short.io', 's.id',
+  'lnkd.in', 'dlvr.it', 'ift.tt', 'trib.al', 'qr.ae', 'adf.ly',
+  'bc.vc', 'j.mp', 'u.to', 'x.co', 'yourls.org', 'shorte.st',
+  'soo.gd', 'clck.ru', 'vk.cc', 'ok.me', 'flic.kr', 'migre.me',
+  'ff.im', 'su.pr', 'twurl.nl', 'snipurl.com', 'short.to',
+  'budurl.com', 'ping.fm', 'post.ly', 'just.as', 'bkite.com',
+  'snipr.com', 'fic.kr', 'loopt.us', 'doiop.com', 'twitthis.com',
+  'htxt.it', 'alturl.com', 'redir.ec', 'u.mavrev.com',
+]);
+function ipv4Octets(host) {
+  const parts = String(host || '').split('.');
+  if (parts.length !== 4) return null;
+  const octets = parts.map((part) => (/^\d{1,3}$/.test(part)
+    ? Number(part) : NaN));
+  return octets.every((n) => Number.isInteger(n) && n >= 0
+    && n <= 255) ? octets : null;
+}
+function isNonPublicIpv4(octets) {
+  const [a, b, c] = octets;
+  return a === 0 || a === 10 || a === 127 || a >= 224
+    || (a === 100 && b >= 64 && b <= 127) // CGNAT shared space
+    || (a === 169 && b === 254) // link-local
+    || (a === 172 && b >= 16 && b <= 31) // private
+    || (a === 192 && b === 0 && (c === 0 || c === 2))
+    || (a === 192 && b === 88 && c === 99)
+    || (a === 192 && b === 168) // private
+    || (a === 198 && (b === 18 || b === 19)) // benchmarking
+    || (a === 198 && b === 51 && c === 100) // TEST-NET-2
+    || (a === 203 && b === 0 && c === 113); // TEST-NET-3
+}
+function isNonPublicIpv6(host) {
+  let text = String(host || '').toLowerCase()
+    .replace(/^\[|\]$/g, '');
+  // IPv4-mapped/compatible tail: judge by the embedded IPv4.
+  const mapped = text.match(/(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped) {
+    const octets = ipv4Octets(mapped[1]);
+    if (octets) return isNonPublicIpv4(octets);
+  }
+  // URL parsing normalizes ::ffff:127.0.0.1 to ::ffff:7f00:1.
+  const hexMapped = text.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (hexMapped) {
+    const hi = parseInt(hexMapped[1], 16);
+    const lo = parseInt(hexMapped[2], 16);
+    return isNonPublicIpv4(
+      [hi >> 8, hi & 255, lo >> 8, lo & 255]);
+  }
+  if (text === '::' || text === '::1') return true;
+  const first = parseInt(text.split(':')[0] || '0', 16);
+  if (!Number.isInteger(first)) return true;
+  return (first & 0xffc0) === 0xfe80 // fe80::/10 link-local
+    || (first & 0xfe00) === 0xfc00 // fc00::/7 unique-local
+    || (first & 0xff00) === 0xff00 // multicast
+    || text.startsWith('2001:db8:') || text === '2001:db8::'
+    || text.startsWith('100::'); // discard-only 100::/64
+}
+function isNonPublicHost(hostname) {
+  let host = String(hostname || '').toLowerCase()
+    .replace(/\.$/, '');
+  if (!host) return true;
+  if (host.startsWith('[') || host.includes(':')) {
+    return isNonPublicIpv6(host);
+  }
+  const octets = ipv4Octets(host);
+  if (octets) return isNonPublicIpv4(octets);
+  if (/^\d+$/.test(host)) return true; // bare-integer address
+  if (host === 'localhost' || host.endsWith('.localhost')
+    || host.endsWith('.local') || host.endsWith('.internal')
+    || host.endsWith('.home.arpa') || host.endsWith('.lan')
+    || host.endsWith('.intranet') || host.endsWith('.corp')
+    || host.endsWith('.home')) return true;
+  // A public host name has at least one dot and an alphabetic
+  // (or punycode) final label; single labels are intranet names.
+  const labels = host.split('.');
+  if (labels.length < 2) return true;
+  if (!/^(?:[a-z]{2,}|xn--[a-z0-9-]+)$/.test(
+    labels[labels.length - 1])) return true;
+  return labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
+    .test(label));
+}
+function isShortenerHost(hostname) {
+  const host = String(hostname || '').toLowerCase()
+    .replace(/\.$/, '');
+  return [...URL_SHORTENER_HOSTS].some(
+    (short) => host === short || host.endsWith(`.${short}`));
+}
+// Validated external URL (normalized href) or ''.
+function safeExternalUrl(value) {
+  const raw = String(value == null ? '' : value).trim();
+  if (!raw || raw.length > 2048 || /[\s\\]/.test(raw)) return '';
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return '';
+  let parsed;
+  try { parsed = new URL(raw); } catch (err) { return ''; }
+  if (parsed.protocol !== 'https:') return '';
+  if (parsed.username || parsed.password) return '';
+  if (isNonPublicHost(parsed.hostname)) return '';
+  if (isShortenerHost(parsed.hostname)) return '';
+  return parsed.toString();
+}
+// A Nexus source.url, when present, must be the canonical files
+// page for exactly this domain/mod (and file, when pinned).
+// Returns the canonical URL; '' means the supplied URL is not
+// acceptable. Absent URL is the caller's choice to canonicalize.
+function validatedNexusSourceUrl(value, domainName, modId,
+  fileId) {
+  const raw = String(value == null ? '' : value).trim();
+  if (!raw) return '';
+  let parsed;
+  try { parsed = new URL(raw); } catch (err) { return ''; }
+  if (parsed.protocol !== 'https:' || parsed.username
+    || parsed.password) return '';
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (host !== 'www.nexusmods.com' && host !== 'nexusmods.com') {
+    return '';
+  }
+  if (parsed.port && parsed.port !== '443') return '';
+  const match = parsed.pathname.match(
+    /^\/(fallout3|newvegas|fallout4)\/mods\/(\d+)\/?$/);
+  if (!match || match[1] !== domainName
+    || Number(match[2]) !== Number(modId)) return '';
+  const fileParam = parsed.searchParams.get('file_id');
+  if (fileParam !== null
+    && (!/^\d+$/.test(fileParam)
+      || (fileId && Number(fileParam) !== Number(fileId)))) {
+    return '';
+  }
+  return `https://www.nexusmods.com/${domainName}/mods/${modId}`
+    + `?tab=files${fileId ? `&file_id=${fileId}` : ''}`;
+}
+function canonicalNexusSourceUrl(domainName, modId, fileId) {
+  return `https://www.nexusmods.com/${domainName}/mods/${modId}`
+    + `?tab=files${fileId ? `&file_id=${fileId}` : ''}`;
+}
+// Size of an actual archive file inside one of the known
+// download folders, or 0. The file name must be a plain segment
+// and, after resolving links, the file must still live inside
+// the folder it was found through: a symlink planted in the
+// download folder cannot make us stat (or vouch for) a file
+// elsewhere. Installed/staging folders are never measured here:
+// their size is not a download size.
+function statArchiveFileInDirs(fileName, dirs) {
+  const name = safeDownloadLocalPath(fileName);
+  if (!name || !Array.isArray(dirs)) return 0;
+  for (const dir of dirs) {
+    if (!dir) continue;
+    try {
+      const candidate = assertContainedPath(
+        dir, path.join(String(dir), name), 'Archive path');
+      const stat = nodeFs.lstatSync(candidate);
+      let target = candidate;
+      if (stat.isSymbolicLink()) {
+        const realDir = nodeFs.realpathSync(String(dir));
+        target = nodeFs.realpathSync(candidate);
+        if (!containedPath(realDir, target)) continue;
+      }
+      const real = nodeFs.statSync(target);
+      if (real.isFile()) {
+        const size = validModFileSize(real.size);
+        if (size) return size;
+      }
+    } catch (err) { /* absent in this folder */ }
+  }
+  return 0;
+}
+// Proven archive size for export, in evidence order: the
+// download record, the size recorded on the mod at install
+// time (f34ArchiveFileSize), then the actual archive file if
+// it still exists in a known download folder. Unknown stays 0
+// and is omitted from the manifest, never estimated from the
+// installed folder.
+function archiveFileSizeForMod(desc, download, downloads,
+  context, external) {
+  const fromRecord = downloadFileSize(download);
+  if (fromRecord) return fromRecord;
+  const mod = (desc && desc.mod) || {};
+  const attrs = mod.attributes || {};
+  const recorded = validModFileSize(attrs.f34ArchiveFileSize);
+  if (recorded) return recorded;
+  const dirs = (context && context.downloadDirs) || [];
+  if (!dirs.length) return 0;
+  const names = [];
+  const pushName = (value) => {
+    const name = safeDownloadLocalPath(value);
+    if (name && !names.includes(name)) names.push(name);
+  };
+  pushName(download && download.localPath);
+  if (external) {
+    associatedDownloadRecords(desc, downloads || {}, download)
+      .forEach(({ download: record }) => {
+        pushName(record && record.localPath);
+      });
+    [attrs.fileName, attrs.archiveFileName,
+      attrs.originalFileName, attrs.installationFile]
+      .forEach(pushName);
+  }
+  for (const name of names) {
+    const size = statArchiveFileInDirs(name, dirs);
+    if (size) return size;
+  }
+  return 0;
+}
+function downloadDirsForArchiveSizes(api) {
+  const dirs = [];
+  [GAME_ID, 'fallout3', 'falloutnv', 'fallout4'].forEach(
+    (gameId) => {
+      try {
+        const dir = selectors.downloadPathForGame(
+          api.getState(), gameId) || '';
+        if (dir && !dirs.includes(dir)) dirs.push(dir);
+      } catch (err) { /* game not managed here */ }
+    });
+  return dirs;
 }
 function collectionModEntry(name, domainName, modId, fileId, optional,
   phase, exactVersion, author, updatePolicy, logicalFileName,
@@ -2043,13 +2332,30 @@ async function ensureOneCollection(api, profile, desc, settings, fo4Version) {
       const byTag = new Map(existing
         .filter((r) => r && r.reference && r.reference.tag)
         .map((r) => [r.reference.tag, r]));
+      // v0.5.10: lastActiveProfile is a per-game map; the v0.5.9
+      // lookup indexed profiles by that whole object, so
+      // memberEnabled was always false live and the reset
+      // re-stamped Ignored. Use the shared profile resolver.
+      const regProfile = profile || activeFallout34Profile(api);
+      const regModState = (regProfile && regProfile.modState) || {};
       wantedRules.forEach((r) => {
         const cur = byTag.get(r.reference.tag);
         let wanted = r;
         if (cur) {
           wanted = mergeRulePreservingVortexFields(cur, r);
           delete wanted.extra.groupLabel;
+          // v0.5.9: installed+enabled Recommended reads Enabled,
+          // never Ignored (stale flag / stale-selection reset).
+          const memberEnabled = wanted.type === 'recommends'
+            && wanted.reference && wanted.reference.repo
+            && Object.entries(mods || {}).some(([id, mod]) => {
+              const a = (mod && mod.attributes) || {};
+              return String(a.modId) === String(
+                wanted.reference.repo.modId)
+                && regModState[id] && regModState[id].enabled;
+            });
           if (wanted.type === 'requires') delete wanted.ignored;
+          else if (memberEnabled) wanted.ignored = false;
           else if (cur.ignored === true) wanted.ignored = true;
           else if (cur.ignored === false
             && wanted.type === 'recommends'
@@ -2189,6 +2495,68 @@ function removeLegacyTestingCollections(api) {
   return removed;
 }
 
+
+// v0.5.10 final-state Prerequisites sync. Registration's
+// stale-selection reset and InstallDriver both re-stamp
+// ignored:true on Recommended rules; whichever ran last won,
+// so enabled Recommended rows kept reading Ignored live
+// (v0.5.9). This runs AFTER registration and after install
+// sessions as the last word: installed+enabled Recommended
+// => ignored:false. Not-installed keeps No Thanks/reset.
+function syncPrerequisitesIgnored(api, reason) {
+  const result = { checked: 0, enabled: 0, repaired: 0,
+    stillIgnored: [] };
+  try {
+    const state = api.getState() || {};
+    const mods = (((state.persistent || {}).mods || {})[GAME_ID]) || {};
+    const collection = mods[COLLECTION_MOD_ID]
+      || Object.values(mods).find((m) => m && m.type === 'collection'
+        && m.attributes && m.attributes.f34Collection);
+    if (!collection || !Array.isArray(collection.rules)) return result;
+    const profile = activeFallout34Profile(api);
+    const modState = (profile && profile.modState) || {};
+    collection.rules.forEach((rule) => {
+      if (!rule || rule.type !== 'recommends') return;
+      result.checked += 1;
+      const ref = rule.reference || {};
+      const repoModId = ref.repo && ref.repo.modId;
+      const extraModId = (rule.extra || {}).modId;
+      const memberEnabled = Object.entries(mods).some(([id, mod]) => {
+        if (!modState[id] || !modState[id].enabled) return false;
+        const a = (mod && mod.attributes) || {};
+        if (repoModId !== undefined && repoModId !== null
+          && String(a.modId) === String(repoModId)) return true;
+        if (extraModId !== undefined && extraModId !== null
+          && String(a.modId) === String(extraModId)) return true;
+        const tags = Array.isArray(a.tags) ? a.tags : [];
+        return !!(ref.tag && tags.includes(ref.tag));
+      });
+      if (!memberEnabled) return;
+      result.enabled += 1;
+      if (rule.ignored === false) return;
+      const wanted = { ...rule, ignored: false };
+      if (actions && typeof actions.removeModRule === 'function'
+        && typeof actions.addModRule === 'function') {
+        api.store.dispatch(actions.removeModRule(
+          GAME_ID, collection.id, rule));
+        api.store.dispatch(actions.addModRule(
+          GAME_ID, collection.id, wanted));
+        result.repaired += 1;
+      } else {
+        result.stillIgnored.push(
+          ref.description || ref.tag || 'recommended');
+      }
+    });
+    log('info', 'fallout34: prerequisites sync', {
+      reason: reason || '', checked: result.checked,
+      enabled: result.enabled, repaired: result.repaired,
+      stillIgnored: result.stillIgnored });
+  } catch (err) {
+    log('warn', 'fallout34: prerequisites sync failed', err);
+  }
+  return result;
+}
+
 async function ensureCollectionRegistration(api, profile) {
   if (!isFallout34Active(api)) return { registered: false, reason: 'inactive' };
   // Managed status derives from profiles: with no Fallout 34
@@ -2216,6 +2584,8 @@ async function ensureCollectionRegistration(api, profile) {
   catch (err) {
     log('warn', 'fallout34: user collection idHint repair failed', err);
   }
+  // Last word after registration reset (v0.5.10).
+  syncPrerequisitesIgnored(api, 'registration');
   try { applyPendingUserCollectionState(api); }
   catch (err) { /* logged inside; registration must not break */ }
   return result;
@@ -2378,18 +2748,30 @@ function wizardIncludesDomain(settings, domainName) {
 // Native Vortex dependency rules carry these as a downloadHint
 // with mode browse/direct/manual (mod_management IDownloadHint,
 // source-checked in the sparse clone); collection sources use
-// the same three type names. Only http(s) URLs are accepted.
+// the same three type names. Only validated https URLs are
+// accepted (safeExternalUrl: no credentials, localhost/LAN or
+// shortener hosts) -- a collection file must not point Vortex
+// at the recipient's own network or hide the destination.
+// Only real creator instructions may travel. Empty/placeholder
+// text must not be stamped: Vortex renders an Instructions
+// button for a present-but-empty extra.instructions, opening
+// "No content provided" (live 2026-12-18 external mods).
+function cleanModInstructions(value) {
+  const text = String(value || '').trim();
+  return (!text || /^no content provided\.?$/i.test(text))
+    ? '' : text;
+}
 function normalizeExternalCollectionEntry(input) {
   const o = (input && typeof input === 'object') ? input : {};
-  const url = String(o.url || '').trim();
-  if (!/^https?:\/\/[^\s]+$/i.test(url)) return null;
+  const url = safeExternalUrl(o.url);
+  if (!url) return null;
   const mode = ['browse', 'direct', 'manual'].includes(o.mode)
     ? o.mode : (['browse', 'direct', 'manual'].includes(o.type)
       ? o.type : 'browse');
   return {
     mode,
     url,
-    instructions: String(o.instructions || '').trim(),
+    instructions: cleanModInstructions(o.instructions),
   };
 }
 function suggestedExternalUrl(desc) {
@@ -3474,13 +3856,45 @@ function portableModReference(entry) {
 // only by their file id (223237), so numeric-only candidates are
 // skipped in favour of download-record, archive, selection/rule
 // and plugin names.
+// Strip Nexus archive-filename decorations from a mod name:
+// "Cinnamon Sweetrolls (ESL-BA2) 111780 1.1 2026-... Gpr9A6b5C"
+// -> "Cinnamon Sweetrolls", "Service Carbine-80982-1-1682975285"
+// -> "Service Carbine", "Sewer Lid Remade - 1K 101017 1.00 ..."
+// -> "Sewer Lid Remade - 1K", "T51b DX-5912" -> "T51b DX",
+// "Wasteland Novice Armor-18763-v1" -> "Wasteland Novice Armor".
+// Conservative: only a trailing mod-id/timestamp/hash tail goes;
+// variant words before it (1K, ESL-BA2 in parens only when an id
+// tail follows) stay unless they are part of that tail.
+function cleanArchiveModName(input) {
+  let name = String(input || '').trim();
+  if (!name) return '';
+  name = name.split(/[\\/]/).pop()
+    .replace(/\.(zip|7z|rar|esp|esm|esl)$/i, '')
+    .replace(/[_]+/g, ' ').trim();
+  // Space-separated tail: " <modId> <version> <timestamp> <hash>"
+  // and shorter forms. Require a 3+ digit id so real titles with
+  // small numbers survive.
+  name = name.replace(
+    /\s+\(\d{3,}\)\s*$/, '');
+  const tail = name.match(
+    /^(.*?)\s+\d{3,}(?:\s+\S+)*$/);
+  if (tail && /\d{4}-\d{2}-\d{2}/.test(name)
+    && tail[1].trim()) {
+    name = tail[1].trim();
+  }
+  // Parenthetical file-variant tag left before a removed tail.
+  name = name.replace(/\s+\([A-Za-z0-9]+(?:-[A-Za-z0-9]+)+\)\s*$/,
+    (m) => (/ESL|BA2|ESP|ESM/i.test(m) ? '' : m)).trim();
+  // Hyphen tail: "-<modId>", "-<modId>-<version>-<timestamp>",
+  // "-<modId>-v<version>".
+  name = name.replace(/-\d{3,}(?:-[\w.]+)*$/, '').trim();
+  // Trailing version-only decoration from archive names.
+  name = name.replace(/\s+v?\d+(?:\.\d+){2,}$/i, '').trim();
+  return name;
+}
 function displayModName(...candidates) {
   for (const candidate of candidates.flat(2)) {
-    let name = String(candidate || '').trim();
-    if (!name) continue;
-    name = name.split(/[\\/]/).pop()
-      .replace(/\.(zip|7z|rar|esp|esm|esl)$/i, '')
-      .replace(/[_]+/g, ' ').trim();
+    const name = cleanArchiveModName(candidate);
     if (!name || /^\d+$/.test(name)) continue;
     return name;
   }
@@ -3495,6 +3909,11 @@ function captureUserCollection(input) {
   const selected = o.selected || null; // Workshop selection map
   const evidenceByLocalId = o.identityEvidenceByLocalId || {};
   const externalEntries = o.externalEntries || {};
+  // Actual-archive stat context for fileSize (v0.5.11):
+  // download folders only, never the installed folder.
+  const archiveSizeContext = o.archiveSizeContext
+    || (Array.isArray(o.downloadDirs)
+      ? { downloadDirs: o.downloadDirs } : null);
   const hasWizard = !!(o.wizardSettings || o.wizard);
   const wizard = normalizeCollectionWizardSettings(
     o.wizardSettings || o.wizard);
@@ -3513,9 +3932,10 @@ function captureUserCollection(input) {
     const dlInfo = (dl && dl.modInfo) || {};
     const selection = selected ? selected[desc.id] : null;
     const name = displayModName(
-      selection && selection.name, attrs.customFileName,
-      attrs.name, dlInfo.name,
+      attrs.customFileName, attrs.name, dlInfo.name,
       dlInfo.meta && dlInfo.meta.name,
+      selection && selection.name !== desc.id
+        ? selection.name : '',
       dl && dl.localPath, attrs.logicalFileName, attrs.fileName,
       desc.pluginNames, desc.id) || desc.id;
     const origin = desc.origin || originForDomain(
@@ -3621,11 +4041,13 @@ function captureUserCollection(input) {
             ? (wizard.exactVersionsOnly ? 'exact' : 'latest') : ''),
         sourceType: external.mode,
         url: external.url,
-        instructions: selection && selection.instructions !== undefined
-          ? selection.instructions : external.instructions,
+        instructions: cleanModInstructions(
+          selection && selection.instructions !== undefined
+            ? selection.instructions : external.instructions),
         installMode: (selection && selection.installMode) || 'fresh',
         saveEdits: !!(selection && selection.saveEdits),
-        fileSize: downloadFileSize(download),
+        fileSize: archiveFileSizeForMod(desc, download,
+          downloads, archiveSizeContext, true),
         identityStatus: 'external-link',
         identitySource: 'creator-url',
         identitySourceLabel: 'creator-supplied download link',
@@ -3682,10 +4104,11 @@ function captureUserCollection(input) {
           ? (wizard.exactVersionsOnly ? 'exact' : 'latest') : ''),
       sourceType: 'nexus',
       url: '',
-      instructions: (selection && selection.instructions) || '',
+      instructions: cleanModInstructions(selection && selection.instructions),
       installMode: (selection && selection.installMode) || 'fresh',
       saveEdits: !!(selection && selection.saveEdits),
-      fileSize: downloadFileSize(download),
+      fileSize: archiveFileSizeForMod(desc, download,
+        downloads, archiveSizeContext, false),
       identityStatus: identity.fileId
         ? 'exact-file' : 'mod-only-latest',
       identitySource: identity.source || '',
@@ -3830,7 +4253,7 @@ function externalCollectionModEntry(entry) {
       ? { instructions: external.instructions } : {}),
     source: {
       type: external ? external.mode : 'browse',
-      url: external ? external.url : String(entry.url || ''),
+      url: external ? external.url : '',
       ...(external && external.instructions
         ? { instructions: external.instructions } : {}),
       ...(['exact', 'latest', 'prefer'].includes(entry.updatePolicy)
@@ -4018,24 +4441,86 @@ function buildUserCollectionManifest(capture, meta) {
     },
   };
 }
+// Manifest bounds (v0.5.11): a collection file is untrusted
+// input. Counts and text are capped well above any real
+// collection so a hostile or corrupt file cannot make Vortex
+// chew unbounded lists/strings on import or Add.
+const COLLECTION_MANIFEST_LIMITS = {
+  mods: 1000,
+  modRules: 10000,
+  plugins: 2000,
+  optionalComponents: 500,
+  name: COLLECTION_NAME_MAX_LENGTH,
+  author: 200,
+  description: 32000,
+  installInstructions: 32000,
+  modName: 300,
+  modAuthor: 200,
+  version: 60,
+  logicalFileName: 300,
+  modInstructions: 8000,
+  phase: 100,
+};
+function manifestTextProblem(value, maxLength, label) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') return `${label} is not text.`;
+  if (value.length > maxLength) {
+    return `${label} is longer than ${maxLength} characters.`;
+  }
+  return '';
+}
 function validateUserCollectionManifest(manifest) {
   const errors = [];
+  const limits = COLLECTION_MANIFEST_LIMITS;
   if (!manifest || typeof manifest !== 'object'
     || Array.isArray(manifest)) {
     return { ok: false, errors: ['collection.json is not an object.'] };
   }
   const info = manifest.info || {};
-  if (!String(info.name || '').trim()) {
-    errors.push('Collection has no name (info.name).');
-  }
+  const nameProblem = collectionNameProblem(info.name);
+  if (nameProblem) errors.push(nameProblem);
+  [manifestTextProblem(info.author, limits.author,
+    'Collection author'),
+  manifestTextProblem(info.description, limits.description,
+    'Collection description'),
+  manifestTextProblem(info.installInstructions,
+    limits.installInstructions, 'Install instructions')]
+    .filter(Boolean).forEach((problem) => errors.push(problem));
   if (!Array.isArray(manifest.mods) || !manifest.mods.length) {
     errors.push('Collection lists no mods.');
+  } else if (manifest.mods.length > limits.mods) {
+    errors.push(`Collection lists more than ${limits.mods} mods.`);
   } else {
     manifest.mods.forEach((mod, i) => {
-      const label = (mod && mod.name) || `mod #${i + 1}`;
-      if (!mod || typeof mod !== 'object') {
+      const label = (mod && typeof mod.name === 'string'
+        && mod.name.slice(0, 80)) || `mod #${i + 1}`;
+      if (!mod || typeof mod !== 'object' || Array.isArray(mod)) {
         errors.push(`${label}: not an object.`);
         return;
+      }
+      [manifestTextProblem(mod.name, limits.modName,
+        `${label}: name`),
+      manifestTextProblem(mod.author, limits.modAuthor,
+        `${label}: author`),
+      manifestTextProblem(mod.version, limits.version,
+        `${label}: version`),
+      manifestTextProblem(mod.logicalFileName,
+        limits.logicalFileName, `${label}: logicalFileName`),
+      manifestTextProblem(mod.instructions,
+        limits.modInstructions, `${label}: instructions`)]
+        .filter(Boolean).forEach((problem) => errors.push(problem));
+      if (!String(mod.name || '').trim()) {
+        errors.push(`${label}: mod has no name.`);
+      }
+      if (mod.phase !== undefined
+        && (!Number.isInteger(mod.phase) || mod.phase < 0
+          || mod.phase > limits.phase)) {
+        errors.push(`${label}: phase is not a whole number `
+          + `from 0 to ${limits.phase}.`);
+      }
+      if (mod.fileSize !== undefined
+        && !validModFileSize(mod.fileSize)) {
+        errors.push(`${label}: fileSize is not a valid size.`);
       }
       if (!USER_COLLECTION_DOMAINS.includes(mod.domainName)) {
         errors.push(`${label}: domain "${mod.domainName}" is not `
@@ -4043,20 +4528,34 @@ function validateUserCollectionManifest(manifest) {
       }
       const source = mod.source || {};
       if (source.type === 'nexus') {
-        if (!Number.isInteger(Number(source.modId))
-          || Number(source.modId) <= 0) {
+        const modId = Number(source.modId);
+        const fileId = source.fileId === undefined
+          ? 0 : Number(source.fileId);
+        if (!Number.isInteger(modId) || modId <= 0) {
           errors.push(`${label}: no Nexus mod id.`);
         }
         if (source.fileId !== undefined
-          && (!Number.isInteger(Number(source.fileId))
-            || Number(source.fileId) <= 0)) {
+          && (!Number.isInteger(fileId) || fileId <= 0)) {
           errors.push(`${label}: invalid Nexus file id.`);
+        }
+        // A supplied source.url becomes the link on the
+        // not-installed row; it must be this mod's own Nexus
+        // files page, never another site or another mod.
+        if (source.url !== undefined && source.url !== ''
+          && !validatedNexusSourceUrl(source.url,
+            mod.domainName, modId, fileId)) {
+          errors.push(`${label}: Nexus source URL is not the `
+            + 'files page for this mod.');
         }
       } else if (['browse', 'direct', 'manual'].includes(source.type)) {
         if (!normalizeExternalCollectionEntry(source)) {
-          errors.push(`${label}: external source has no valid `
-            + 'http(s) download URL.');
+          errors.push(`${label}: external source URL must be `
+            + 'https on a public host (no credentials, '
+            + 'localhost/LAN addresses, or URL shorteners).');
         }
+        const problem = manifestTextProblem(source.instructions,
+          limits.modInstructions, `${label}: source instructions`);
+        if (problem) errors.push(problem);
       } else {
         errors.push(`${label}: source type "${source.type}" is not `
           + 'nexus, browse, direct or manual.');
@@ -4064,25 +4563,40 @@ function validateUserCollectionManifest(manifest) {
     });
   }
   if (manifest.modRules !== undefined
-    && !Array.isArray(manifest.modRules)) {
-    errors.push('modRules is not a list.');
+    && (!Array.isArray(manifest.modRules)
+      || manifest.modRules.length > limits.modRules)) {
+    errors.push(`modRules is not a list of at most `
+      + `${limits.modRules} rules.`);
   }
   const f34 = manifest.fallout34;
   if (f34 !== undefined) {
     if (!f34 || typeof f34 !== 'object' || f34.version !== 1) {
       errors.push('fallout34 block is not version 1.');
     } else {
-      if (f34.plugins !== undefined && !Array.isArray(f34.plugins)) {
-        errors.push('fallout34.plugins is not a list.');
+      if (f34.plugins !== undefined
+        && (!Array.isArray(f34.plugins)
+          || f34.plugins.length > limits.plugins)) {
+        errors.push(`fallout34.plugins is not a list of at most `
+          + `${limits.plugins} plugins.`);
       }
       if (f34.optionalComponents !== undefined
-        && !Array.isArray(f34.optionalComponents)) {
-        errors.push('fallout34.optionalComponents is not a list.');
+        && (!Array.isArray(f34.optionalComponents)
+          || f34.optionalComponents.length
+            > limits.optionalComponents)) {
+        errors.push('fallout34.optionalComponents is not a list '
+          + `of at most ${limits.optionalComponents} entries.`);
       }
       if (f34.wizard !== undefined
         && (!f34.wizard || typeof f34.wizard !== 'object'
           || Array.isArray(f34.wizard))) {
         errors.push('fallout34.wizard is not an object.');
+      } else if (f34.wizard
+        && f34.wizard.customInstructions !== undefined) {
+        const problem = manifestTextProblem(
+          f34.wizard.customInstructions,
+          limits.installInstructions,
+          'fallout34.wizard.customInstructions');
+        if (problem) errors.push(problem);
       }
       if (f34.registry !== undefined
         && (!f34.registry || typeof f34.registry !== 'object'
@@ -4105,9 +4619,27 @@ function validateUserCollectionManifest(manifest) {
 // based, STORE and DEFLATE entries, CRC verified. Only the entries
 // we ask for are inflated by callers; names are never written to
 // disk, so a hostile archive cannot traverse anywhere.
+// Zip-bomb bounds (v0.5.11): the whole import file, entry count,
+// each entry's declared and actual inflated size, and the total
+// declared size are all capped; duplicate entry names (exact or
+// case-insensitive, after separator normalization) are refused
+// so a second collection.json cannot shadow the checked one;
+// inflation itself runs with a hard output limit, so a lying
+// header cannot expand past the cap in memory.
+const COLLECTION_IMPORT_MAX_BYTES = 50 * 1024 * 1024;
+const COLLECTION_MANIFEST_MAX_BYTES = 8 * 1024 * 1024;
+const COLLECTION_GAMEART_MAX_BYTES = 8 * 1024 * 1024;
+const COLLECTION_ZIP_MAX_ENTRIES = 64;
+const COLLECTION_ZIP_ENTRY_MAX_BYTES = 16 * 1024 * 1024;
+const COLLECTION_ZIP_TOTAL_MAX_BYTES = 32 * 1024 * 1024;
 function parseZipEntries(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 22) {
     throw new Error('File is too small to be a zip archive.');
+  }
+  if (buffer.length > COLLECTION_IMPORT_MAX_BYTES) {
+    throw new Error('Collection file is larger than '
+      + `${COLLECTION_IMPORT_MAX_BYTES / (1024 * 1024)} MB `
+      + 'and was refused.');
   }
   let eocd = -1;
   const scanFloor = Math.max(0, buffer.length - 22 - 65536);
@@ -4115,50 +4647,149 @@ function parseZipEntries(buffer) {
     if (buffer.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
   }
   if (eocd < 0) throw new Error('No zip end-of-directory found.');
+  const disk = buffer.readUInt16LE(eocd + 4);
+  const cdDisk = buffer.readUInt16LE(eocd + 6);
+  const countOnDisk = buffer.readUInt16LE(eocd + 8);
   const count = buffer.readUInt16LE(eocd + 10);
+  const cdSize = buffer.readUInt32LE(eocd + 12);
   let offset = buffer.readUInt32LE(eocd + 16);
+  const commentLength = buffer.readUInt16LE(eocd + 20);
+  if (disk !== 0 || cdDisk !== 0 || countOnDisk !== count) {
+    throw new Error('Multi-disk zip archives are not accepted.');
+  }
+  if (count === 0xffff || cdSize === 0xffffffff
+    || offset === 0xffffffff) {
+    throw new Error('Zip64 collection archives are not accepted.');
+  }
+  if (count > COLLECTION_ZIP_MAX_ENTRIES) {
+    throw new Error(`Zip contains more than `
+      + `${COLLECTION_ZIP_MAX_ENTRIES} entries and was refused.`);
+  }
+  if (eocd + 22 + commentLength !== buffer.length
+    || offset + cdSize !== eocd) {
+    throw new Error('Zip central directory is corrupt.');
+  }
+  const cdStart = offset;
   const entries = new Map();
+  const seenLower = new Set();
+  const dataRanges = [];
+  let totalDeclared = 0;
   for (let n = 0; n < count; n += 1) {
-    if (offset + 46 > buffer.length
+    if (offset + 46 > eocd
       || buffer.readUInt32LE(offset) !== 0x02014b50) {
       throw new Error('Zip central directory is corrupt.');
     }
+    const flags = buffer.readUInt16LE(offset + 8);
     const method = buffer.readUInt16LE(offset + 10);
     const crc = buffer.readUInt32LE(offset + 16);
     const compressedSize = buffer.readUInt32LE(offset + 20);
+    const uncompressedSize = buffer.readUInt32LE(offset + 24);
     const nameLength = buffer.readUInt16LE(offset + 28);
     const extraLength = buffer.readUInt16LE(offset + 30);
-    const commentLength = buffer.readUInt16LE(offset + 32);
+    const entryCommentLength = buffer.readUInt16LE(offset + 32);
+    const diskStart = buffer.readUInt16LE(offset + 34);
     const localOffset = buffer.readUInt32LE(offset + 42);
-    const name = buffer.toString('utf8', offset + 46,
-      offset + 46 + nameLength).replace(/\\/g, '/')
+    if (nameLength < 1 || nameLength > 1024
+      || offset + 46 + nameLength > eocd) {
+      throw new Error('Zip entry name is corrupt.');
+    }
+    const rawName = buffer.toString('utf8', offset + 46,
+      offset + 46 + nameLength);
+    const name = rawName.replace(/\\/g, '/')
       .replace(/^\.\//, '');
-    if (localOffset + 30 > buffer.length
+    if (flags & 0x1) {
+      throw new Error(`Zip entry "${name}" is encrypted.`);
+    }
+    if (diskStart !== 0 || compressedSize === 0xffffffff
+      || uncompressedSize === 0xffffffff
+      || localOffset === 0xffffffff) {
+      throw new Error('Zip64 collection archives are not accepted.');
+    }
+    if (uncompressedSize > COLLECTION_ZIP_ENTRY_MAX_BYTES
+      || compressedSize > COLLECTION_IMPORT_MAX_BYTES) {
+      throw new Error(`Zip entry "${name}" is larger than `
+        + 'expected and was refused.');
+    }
+    totalDeclared += uncompressedSize;
+    if (totalDeclared > COLLECTION_ZIP_TOTAL_MAX_BYTES) {
+      throw new Error('Zip contents are larger than expected '
+        + 'and were refused.');
+    }
+    if (entries.has(name) || seenLower.has(name.toLowerCase())) {
+      throw new Error(`Zip contains duplicate entry "${name}".`);
+    }
+    seenLower.add(name.toLowerCase());
+    if (localOffset + 30 > cdStart
       || buffer.readUInt32LE(localOffset) !== 0x04034b50) {
       throw new Error(`Zip entry "${name}" is corrupt.`);
     }
+    const localFlags = buffer.readUInt16LE(localOffset + 6);
+    const localMethod = buffer.readUInt16LE(localOffset + 8);
     const localNameLength = buffer.readUInt16LE(localOffset + 26);
     const localExtraLength = buffer.readUInt16LE(localOffset + 28);
+    if (localFlags & 0x1) {
+      throw new Error(`Zip entry "${name}" is encrypted.`);
+    }
+    if (localMethod !== method
+      || localNameLength !== nameLength
+      || buffer.toString('utf8', localOffset + 30,
+        localOffset + 30 + localNameLength) !== rawName) {
+      throw new Error(`Zip entry "${name}" is corrupt.`);
+    }
     const dataStart = localOffset + 30 + localNameLength
       + localExtraLength;
-    const compressed = buffer.subarray(dataStart,
-      dataStart + compressedSize);
-    if (compressed.length !== compressedSize) {
+    const dataEnd = dataStart + compressedSize;
+    if (dataStart > cdStart || dataEnd > cdStart) {
       throw new Error(`Zip entry "${name}" is truncated.`);
     }
-    entries.set(name, { method, crc, compressed });
-    offset += 46 + nameLength + extraLength + commentLength;
+    // Entry data may not overlap another entry or a local header
+    // already claimed (zip-quine / overlapping-entry tricks).
+    const range = [localOffset, dataEnd];
+    if (dataRanges.some(([start, end]) => range[0] < end
+      && start < range[1])) {
+      throw new Error(`Zip entry "${name}" overlaps another entry.`);
+    }
+    dataRanges.push(range);
+    const compressed = buffer.subarray(dataStart, dataEnd);
+    entries.set(name, { method, crc, compressed,
+      uncompressedSize });
+    offset += 46 + nameLength + extraLength + entryCommentLength;
   }
-  const read = (name) => {
+  if (offset !== eocd) {
+    throw new Error('Zip central directory is corrupt.');
+  }
+  const read = (name, maxBytes) => {
     const entry = entries.get(name);
     if (!entry) return null;
+    const limit = Math.min(
+      maxBytes || COLLECTION_ZIP_ENTRY_MAX_BYTES,
+      COLLECTION_ZIP_ENTRY_MAX_BYTES);
+    if (entry.uncompressedSize > limit) {
+      throw new Error(`Zip entry "${name}" is larger than `
+        + 'expected and was refused.');
+    }
     let data;
-    if (entry.method === 0) data = Buffer.from(entry.compressed);
-    else if (entry.method === 8) {
-      data = zlib.inflateRawSync(entry.compressed);
+    if (entry.method === 0) {
+      if (entry.compressed.length > limit) {
+        throw new Error(`Zip entry "${name}" is larger than `
+          + 'expected and was refused.');
+      }
+      data = Buffer.from(entry.compressed);
+    } else if (entry.method === 8) {
+      try {
+        data = zlib.inflateRawSync(entry.compressed,
+          { maxOutputLength: limit });
+      } catch (err) {
+        throw new Error(`Zip entry "${name}" could not be `
+          + `inflated within its size limit (${err.message}).`);
+      }
     } else {
       throw new Error(`Zip entry "${name}" uses unsupported `
         + `compression method ${entry.method}.`);
+    }
+    if (data.length !== entry.uncompressedSize) {
+      throw new Error(`Zip entry "${name}" size does not match `
+        + 'its zip header.');
     }
     if (crc32(data) !== entry.crc) {
       throw new Error(`Zip entry "${name}" failed its CRC check.`);
@@ -4171,9 +4802,19 @@ function parseUserCollectionImport(buffer) {
   if (!Buffer.isBuffer(buffer) || !buffer.length) {
     throw new Error('Import file is empty.');
   }
+  if (buffer.length > COLLECTION_IMPORT_MAX_BYTES) {
+    throw new Error('Collection file is larger than '
+      + `${COLLECTION_IMPORT_MAX_BYTES / (1024 * 1024)} MB `
+      + 'and was refused.');
+  }
   const isZip = buffer.length >= 4
     && buffer.readUInt32LE(0) === 0x04034b50;
   if (!isZip) {
+    if (buffer.length > COLLECTION_MANIFEST_MAX_BYTES) {
+      throw new Error('collection.json is larger than '
+        + `${COLLECTION_MANIFEST_MAX_BYTES / (1024 * 1024)} MB `
+        + 'and was refused.');
+    }
     let manifest;
     try {
       manifest = JSON.parse(buffer.toString('utf8'));
@@ -4189,24 +4830,32 @@ function parseUserCollectionImport(buffer) {
   if (!manifestNames.length) {
     throw new Error('Zip contains no collection.json.');
   }
-  // Prefer the root entry; a single wrapping folder is accepted.
-  manifestNames.sort((a, b) => a.length - b.length);
+  if (manifestNames.length > 1) {
+    throw new Error('Zip contains more than one collection.json.');
+  }
   const manifestName = manifestNames[0];
   const prefix = manifestName.slice(0,
     manifestName.length - 'collection.json'.length);
+  if (prefix && prefix.split('/').filter(Boolean).length > 1) {
+    throw new Error('collection.json is nested too deeply in '
+      + 'the zip.');
+  }
   let manifest;
   try {
-    manifest = JSON.parse(zip.read(manifestName).toString('utf8'));
+    manifest = JSON.parse(zip.read(manifestName,
+      COLLECTION_MANIFEST_MAX_BYTES).toString('utf8'));
   } catch (err) {
     throw new Error(`collection.json in the zip is not valid `
       + `JSON (${err.message}).`);
   }
   let gameart = null;
   try {
-    gameart = zip.read(`${prefix}gameart.jpg`)
-      || zip.read('gameart.jpg')
-      || zip.read(`${prefix}gameart.png`)
-      || zip.read('gameart.png');
+    gameart = zip.read(`${prefix}gameart.jpg`,
+      COLLECTION_GAMEART_MAX_BYTES)
+      || zip.read('gameart.jpg', COLLECTION_GAMEART_MAX_BYTES)
+      || zip.read(`${prefix}gameart.png`,
+        COLLECTION_GAMEART_MAX_BYTES)
+      || zip.read('gameart.png', COLLECTION_GAMEART_MAX_BYTES);
     if (gameart && isBundledGameart(gameart)) gameart = null;
   } catch (err) { gameart = null; }
   return { manifest, gameart, sourceKind: 'zip' };
@@ -4287,7 +4936,9 @@ function saveCollectionArt(api, collectionId, buffer) {
   if (!staging || !collectionId || !buffer || !buffer.length) {
     return { ok: false, reason: 'no-staging-or-art' };
   }
-  const dir = path.join(staging, collectionId);
+  const dir = containedPath(staging,
+    path.join(staging, String(collectionId)));
+  if (!dir) return { ok: false, reason: 'unsafe-collection-id' };
   const name = collectionArtFileName(buffer);
   try {
     nodeFs.mkdirSync(dir, { recursive: true });
@@ -4324,8 +4975,9 @@ function resetCollectionArt(api, collectionId) {
   if (!isFallout34Active(api)) return { ok: false, reason: 'inactive' };
   const staging = stagingPath(api);
   if (staging && collectionId) {
-    const dir = path.join(staging, collectionId);
-    ['gameart.jpg', 'gameart.png'].forEach((name) => {
+    const dir = containedPath(staging,
+      path.join(staging, String(collectionId)));
+    if (dir) ['gameart.jpg', 'gameart.png'].forEach((name) => {
       try { nodeFs.unlinkSync(path.join(dir, name)); } catch (e) {}
     });
   }
@@ -4654,9 +5306,11 @@ function captureWorkshopCollection(api, collectionId) {
   const identityEvidenceByLocalId = identityEvidenceForDescribed(
     api, described, downloads, selected);
   const wizardSettings = collectionWizardSettings(api, collection);
+  const archiveSizeContext = {
+    downloadDirs: downloadDirsForArchiveSizes(api) };
   const capture = captureUserCollection({
     described, downloads, identityEvidenceByLocalId, records,
-    storedLoadOrder, selected,
+    storedLoadOrder, selected, archiveSizeContext,
     fo4Version: getFo4Version(settings.dedicatedFo4Path),
     // Export mode: creator wizard exemptions and carry choices
     // are respected, but Workshop per-mod edits win over the
@@ -4666,6 +5320,21 @@ function captureWorkshopCollection(api, collectionId) {
     wizardMode: 'export',
   });
   (externalUnresolved || []).forEach((entry) => {
+    // An unresolved external rule whose local mod is in fact
+    // installed under the rule's logical name still exports
+    // its proven archive size; otherwise it stays omitted.
+    if (!validModFileSize(entry.fileSize)) {
+      const desc = described.find((d) => d
+        && (d.id === entry.localId
+          || (((d.mod || {}).attributes) || {})
+            .logicalFileName === entry.localId));
+      if (desc) {
+        const mod = desc.mod || {};
+        entry.fileSize = archiveFileSizeForMod(desc,
+          mod.archiveId ? downloads[mod.archiveId] : null,
+          downloads, archiveSizeContext, true);
+      }
+    }
     capture.eligible.push(entry);
   });
   capture.excluded.push(...unresolved.map((entry) => ({
@@ -4834,6 +5503,16 @@ function exportWorkshopCollection(api, collectionId, opts) {
     return { ok: false, reason: 'no-eligible-mods', capture };
   }
   const manifest = buildUserCollectionManifest(capture, meta);
+  const validation = validateUserCollectionManifest(manifest);
+  if (!validation.ok) {
+    api.sendNotification({
+      id: 'fallout34-collection-export', type: 'warning',
+      title: 'Collection export failed',
+      message: validation.errors.join(' '),
+    });
+    return { ok: false, reason: 'invalid-manifest',
+      errors: validation.errors, capture, manifest };
+  }
   // an earlier build: default grey/no custom art. Only creator-set art
   // from the Fallout 34 tab editor travels in the export.
   const staging = stagingPath(api);
@@ -4935,6 +5614,18 @@ function installedCollectionIdentities(api) {
         modId: identity ? identity.modId : 0,
         fileId: identity ? identity.fileId : 0,
         archiveId: mod.archiveId || '',
+        tags: attrs.tags || mod.tags || [],
+        downloadUrls: (() => {
+          const dl = mod.archiveId ? downloads[mod.archiveId] : null;
+          const urls = [];
+          if (dl) {
+            (dl.urls || []).forEach((u) => urls.push(String(u)));
+            const info = dl.modInfo || {};
+            if (info.url) urls.push(String(info.url));
+            if (dl.localPath) urls.push(String(dl.localPath));
+          }
+          return urls;
+        })(),
         version: exactVersionString(attrs.version || attrs.modVersion),
       };
     });
@@ -4971,7 +5662,9 @@ function editableCollectionConfig(manifest, rules) {
         ...(external.instructions
           ? { instructions: external.instructions } : {}) }
       : { type: 'nexus' };
-    config.instructions[id] = extra.instructions || '';
+    const realInstructions = cleanModInstructions(
+      extra.instructions);
+    if (realInstructions) config.instructions[id] = realInstructions;
     config.saveEdits[id] = false;
   });
   return config;
@@ -5001,6 +5694,17 @@ function mergeEditableCollectionConfig(existing, defaults, opts) {
         ...((existing[key] && typeof existing[key] === 'object')
           ? existing[key] : {}) };
     });
+  Object.keys(merged.instructions || {}).forEach((id) => {
+    const cleaned = cleanModInstructions(merged.instructions[id]);
+    if (cleaned) merged.instructions[id] = cleaned;
+    else delete merged.instructions[id];
+  });
+  Object.values(merged.source || {}).forEach((src) => {
+    if (src && typeof src === 'object'
+      && !cleanModInstructions(src.instructions)) {
+      delete src.instructions;
+    }
+  });
   // No external-source force: an existing native
   // Source edit wins over rule-derived defaults, exactly like
   // installMode/instructions/saveEdits above. Defaults only
@@ -5012,6 +5716,14 @@ function authoringRuleFromPortable(rule, local, installedById) {
   const ref = rule.reference || {};
   const tag = userCollectionRuleKey(rule);
   if (tag) extra.f34Tag = tag;
+  if (!cleanModInstructions(extra.instructions)) {
+    delete extra.instructions;
+  }
+  if (extra.source && typeof extra.source === 'object'
+    && !cleanModInstructions(extra.source.instructions)) {
+    extra.source = { ...extra.source };
+    delete extra.source.instructions;
+  }
   const identity = ruleReferenceIdentity(rule);
   if (identity) {
     extra.modId = identity.modId;
@@ -5045,7 +5757,13 @@ function authoringRuleFromPortable(rule, local, installedById) {
     type: rule.type,
     phase: Number.isInteger(rule.phase) ? rule.phase : 0,
     ...(rule.ignored !== undefined ? { ignored: rule.ignored } : {}),
-    ...(rule.downloadHint ? { downloadHint: rule.downloadHint } : {}),
+    ...(rule.downloadHint ? { downloadHint: (() => {
+      const hint = { ...rule.downloadHint };
+      const real = cleanModInstructions(hint.instructions);
+      if (real) hint.instructions = real;
+      else delete hint.instructions;
+      return hint;
+    })() } : {}),
     reference: {
       id: local,
       ...(installed.archiveId
@@ -5056,13 +5774,95 @@ function authoringRuleFromPortable(rule, local, installedById) {
     extra,
   };
 }
+// Resume-boundary preparation for one player collection.
+// Vortex event order (source-checked Nexus-Mods/Vortex):
+// CollectionList Resume emits resume-collection -> collections
+// handler calls InstallDriver.start() -> session reconstructed,
+// undecided optionals defaulted to skipped, collection enabled
+// -> begin() emits install-dependencies -> InstallManager
+// filters rules, emits will-install-dependencies, then gathers.
+// Preparation therefore hooks BOTH resume-collection (before
+// the driver, listener order permitting) and
+// will-install-dependencies (after filtering, before gather:
+// enabling a disabled Required here still unblocks the gather,
+// which reads live profile state). A disabled collection being
+// resumed is prepared too -- the old repair only enabled
+// Required members of already-enabled collections, and only ran
+// on activation/import, so Sam's disabled-collection Resume
+// (2026-12-18) never repaired anything and Checking
+// Dependencies hung on the disabled Required mod.
+function setModEnabledDispatch(api, profileId, modId, enable) {
+  // vortex-api may not export setModEnabled; raw shape from
+  // Vortex source: SET_MOD_ENABLED {profileId, modId, enable}.
+  dispatchVortexAction(api, 'setModEnabled', 'SET_MOD_ENABLED',
+    { profileId, modId, enable: enable !== false },
+    [profileId, modId, enable !== false]);
+}
+function prepareUserCollectionForResume(api, collectionId) {
+  const empty = { collections: 0, repaired: 0, configs: 0,
+    enabled: [], selected: [] };
+  if (!collectionId || !isFallout34Active(api)) return empty;
+  const mods = (((api.getState().persistent || {}).mods || {})
+    [GAME_ID]) || {};
+  const target = mods[collectionId];
+  if (!target || target.type !== 'collection') {
+    log('warn', 'fallout34: resume preparation: collection not found',
+      { collectionId });
+    return empty;
+  }
+  // Repair every duplicate copy (Workshop + Added) sharing the
+  // registry id or name, not only the resumed id.
+  const regId = target.attributes
+    && target.attributes.f34RegistryCollectionId;
+  const name = target.attributes && target.attributes.name;
+  const copies = Object.values(mods).filter((m) => m
+    && m.type === 'collection' && m.attributes
+    && (m.id === collectionId
+      || (regId && m.attributes.f34RegistryCollectionId === regId)
+      || (name && m.attributes.name === name
+        && m.attributes.f34UserCollection === true)));
+  log('info', 'fallout34: resume preparation invoked',
+    { collectionId, copies: copies.map((m) => m.id) });
+  const result = syncUserCollectionRuleIdHints(api,
+    { prepareCollectionIds: copies.map((m) => m.id) });
+  // Readback verification for the resumed copy.
+  const profile = activeFallout34Profile(api);
+  const freshMods = (((api.getState().persistent || {}).mods || {})
+    [GAME_ID]) || {};
+  const freshProfile = profile
+    ? (((api.getState().persistent || {}).profiles || {})[profile.id]
+      || profile) : null;
+  const modState = (freshProfile && freshProfile.modState) || {};
+  const stillDisabled = [];
+  const stillIgnored = [];
+  ((freshMods[collectionId] || {}).rules || []).forEach((rule) => {
+    const ref = rule.reference || {};
+    const local = [ref.id, ref.idHint].find(
+      (id) => id && freshMods[id] && freshMods[id].type !== 'collection');
+    if (local && !(modState[local] && modState[local].enabled)) {
+      stillDisabled.push(local);
+    }
+    if (rule.type === 'recommends' && rule.ignored) {
+      stillIgnored.push(ref.description || ref.idHint || '');
+    }
+  });
+  log('info', 'fallout34: resume preparation done',
+    { collectionId, enabled: result.enabled || [],
+      selected: result.selected || [], stillDisabled, stillIgnored });
+  return { ...result, stillDisabled, stillIgnored };
+}
 // Repair existing player collections. Editable Workshop
 // collections are rewritten to Vortex's native authoring shape
 // (id-only rules + attributes.collection config) when the local
 // mod resolves uniquely; unresolved rows stay portable/honest.
 // Recipient collections only gain/upgrade idHints. Idempotent.
-function syncUserCollectionRuleIdHints(api) {
-  const result = { collections: 0, repaired: 0, configs: 0 };
+function syncUserCollectionRuleIdHints(api, options) {
+  const prepareIds = new Set((options
+    && (options.prepareCollectionIds
+      || (options.prepareCollectionId
+        ? [options.prepareCollectionId] : []))) || []);
+  const result = { collections: 0, repaired: 0, configs: 0,
+    enabled: [], selected: [] };
   if (!isFallout34Active(api) || !actions
     || typeof actions.addModRule !== 'function'
     || typeof actions.removeModRule !== 'function') return result;
@@ -5083,7 +5883,9 @@ function syncUserCollectionRuleIdHints(api) {
     // gather and can wedge "Checking Dependencies" forever
     // (live 2026-12-18). Preparation runs on activation /
     // import, before Resume, never during it.
-    if (activeSession && activeSession.collectionId === mod.id) {
+    const preparing = prepareIds.has(mod.id);
+    if (activeSession && activeSession.collectionId === mod.id
+      && !preparing) {
       return;
     }
     result.collections += 1;
@@ -5101,6 +5903,13 @@ function syncUserCollectionRuleIdHints(api) {
       const matched = [ref.id, ref.idHint,
         (rule.extra || {}).logicalFileName, ref.logicalFileName]
         .find((id) => id && installedById[id])
+        || installed.find((e) => (e.tags || []).includes(key))?.id
+        || installed.find((e) => {
+          const url = (rule.downloadHint && rule.downloadHint.url)
+            || (rule.extra || {}).url || '';
+          return url && e.downloadUrls
+            && e.downloadUrls.includes(url);
+        })?.id
         || matchInstalledCollectionIdentity(installed, {
           domainName: identity ? identity.domainName
             : validIdentityDomain((rule.extra || {}).domainName
@@ -5158,22 +5967,89 @@ function syncUserCollectionRuleIdHints(api) {
       // 2026-12-18, T51b/Wasteland Novice Ignored). Clear it
       // so Resume offers/enables it. A not-installed
       // recommended keeps the user's No Thanks choice.
-      if (wanted.type === 'recommends' && wanted.ignored
-        && matched) {
+      if (wanted.type === 'recommends' && matched
+        && (wanted.ignored || preparing)) {
         wanted = { ...wanted };
-        delete wanted.ignored;
+        // Preparing for Resume: select installed Recommended
+        // (ignored:false). Merely clearing the flag leaves it
+        // undecided, and Vortex's InstallDriver defaults
+        // undecided optionals to skipped (ignored:true) at
+        // session start -- the live 2026-12-18 Ignored rows.
+        // Outside Resume preparation, clear stale ignored only.
+        // Installed AND enabled in profile: row status must read
+        // Enabled. Vortex collection rows derive Ignored from
+        // rule.ignored regardless of profile enabled state, and
+        // InstallDriver re-stamps ignored:true on recommends
+        // during a session even after preparation selected and
+        // enabled them (live 2026-12-18 v0.5.6: T51b/Wasteland
+        // Enabled in Mods, Ignored in collection rows). Sync
+        // false whenever member is enabled; post-session sync
+        // (did-install-*) repairs driver re-stamp.
+        if (preparing
+          || (modState[matched] && modState[matched].enabled)) {
+          wanted.ignored = false;
+        } else delete wanted.ignored;
       }
       // Installed-but-disabled Required member of an enabled
       // collection: enable it in preparation, or Resume's
       // dependency check waits on a mod nothing enables
       // (Sewer Lid Remade stayed Disabled, live 2026-12-18).
-      if (wanted.type === 'requires' && matched && profile
-        && modState[mod.id] && modState[mod.id].enabled
-        && !(modState[matched] && modState[matched].enabled)
-        && actions && typeof actions.setModEnabled === 'function') {
-        api.store.dispatch(actions.setModEnabled(
-          profile.id, matched, true));
+      // Enable installed Required, and (when preparing)
+      // installed Recommended too: InstallDriver resets a
+      // selected-but-disabled optional to skipped, so
+      // ignored:false alone still lands Ignored (live log
+      // 2026-12-18). Raw SET_MOD_ENABLED fallback: vortex-api
+      // may not export the creator, and the old guard then
+      // silently never enabled anything.
+      if (matched && profile
+        && ((wanted.type === 'requires'
+          && ((modState[mod.id] && modState[mod.id].enabled)
+            || preparing))
+          || (wanted.type === 'recommends' && preparing))
+        && !(modState[matched] && modState[matched].enabled)) {
+        setModEnabledDispatch(api, profile.id, matched, true);
+        if (!result.enabled.includes(matched)) {
+          result.enabled.push(matched);
+        }
         result.repaired += 1;
+      }
+      if (preparing && wanted.type === 'recommends' && matched
+        && wanted.ignored === false
+        && !result.selected.includes(matched)) {
+        result.selected.push(matched);
+      }
+      // External rule identity: point reference at the installed
+      // local mod so Vortex gather finds it instead of trying
+      // to re-download the direct URL (log: "no download found
+      // ref 223237" then hang at Checking Dependencies).
+      if (preparing && matched && !editable
+        && (rule.downloadHint || (rule.extra || {}).f34ExternalSource)
+        && wanted.reference.idHint !== matched) {
+        wanted = { ...wanted, reference: {
+          ...wanted.reference, idHint: matched,
+          logicalFileName: matched } };
+      }
+      // Strip empty/placeholder instructions from existing
+      // copies so the Instructions button disappears without
+      // re-import (live 2026-12-18).
+      const wExtra = wanted.extra || {};
+      const wHint = wanted.downloadHint || {};
+      if ((wExtra.instructions !== undefined
+          && !cleanModInstructions(wExtra.instructions))
+        || (wHint.instructions !== undefined
+          && !cleanModInstructions(wHint.instructions))
+        || (wExtra.source && wExtra.source.instructions !== undefined
+          && !cleanModInstructions(wExtra.source.instructions))) {
+        wanted = { ...wanted, extra: { ...wExtra } };
+        delete wanted.extra.instructions;
+        if (wanted.extra.source) {
+          wanted.extra.source = { ...wanted.extra.source };
+          delete wanted.extra.source.instructions;
+        }
+        if (wanted.downloadHint) {
+          wanted.downloadHint = { ...wanted.downloadHint };
+          delete wanted.downloadHint.instructions;
+        }
       }
       finalRules.push(wanted);
       if (JSON.stringify(wanted) !== JSON.stringify(rule)) {
@@ -5274,8 +6150,9 @@ function userCollectionRules(manifest, installed, opts) {
       ? normalizeExternalCollectionEntry(source) : null;
     const gameId = m.domainName === 'newvegas'
       ? 'falloutnv' : m.domainName;
-    const instructions = (external && external.instructions)
-      || m.instructions || source.instructions || '';
+    const instructions = cleanModInstructions(
+      (external && external.instructions)
+      || m.instructions || source.instructions);
     const tag = external
       ? externalEntryTag(name, m.domainName, m.name, external.url)
       : userCollectionTag(name, m.domainName, source.modId,
@@ -5346,22 +6223,31 @@ function userCollectionRules(manifest, installed, opts) {
         f34Origin: originForDomain(m.domainName),
         f34OriginLabel: originShortForDomain(m.domainName),
         version: exactVersion || (policy === 'latest' ? 'latest' : ''),
+        // Nexus rows always carry the canonical files-page
+        // URL for this mod; a manifest-supplied source.url was
+        // validated against it on import and is never copied
+        // through raw (v0.5.11).
         url: external ? external.url
-          : (source.url
-            || `https://www.nexusmods.com/${m.domainName}`
-              + `/mods/${source.modId}?tab=files`
-              + (source.fileId ? `&file_id=${source.fileId}` : '')),
+          : canonicalNexusSourceUrl(m.domainName,
+            source.modId, source.fileId || 0),
         name: m.name,
         ...(m.logicalFileName
           ? { logicalFileName: m.logicalFileName } : {}),
         phase: m.phase || 0,
         optional: !!m.optional,
         recommended: !!m.optional,
-        ...(external ? { source: { ...source } } : {}),
+        // Rebuilt from validated fields only: no smuggled
+        // extra source properties travel into the rule.
+        ...(external ? { source: {
+          type: external.mode,
+          url: external.url,
+          updatePolicy: policy,
+          ...(instructions ? { instructions } : {}),
+        } } : {}),
         updatePolicy: policy,
         ...(external ? {
           f34ExternalSource: external.mode,
-          instructions,
+          ...(instructions ? { instructions } : {}),
         } : {}),
       },
     };
@@ -5385,7 +6271,7 @@ function userCollectionMembers(manifest) {
     const source = m.source || {};
     const external = source.type !== 'nexus'
       ? (normalizeExternalCollectionEntry(source)
-        || { url: String(source.url || '') }) : null;
+        || { url: '' }) : null;
     if (external) {
       return {
         external: true,
@@ -5455,7 +6341,16 @@ function ensureUserCollectionArchive(api, modId, manifest, gameart) {
   const dir = downloadsPath(api);
   if (!dir) return { archiveId: '', reason: 'no-download-path' };
   const fileName = `${modId}.zip`;
-  const archivePath = path.join(dir, fileName);
+  if (!safePathSegment(fileName)) {
+    return { archiveId: '', reason: 'unsafe-name' };
+  }
+  let archivePath;
+  try {
+    archivePath = assertContainedPath(dir,
+      path.join(dir, fileName), 'Collection archive');
+  } catch (err) {
+    return { archiveId: '', reason: 'unsafe-name' };
+  }
   const bytes = buildUserCollectionExport(manifest, gameart);
   let wroteArchive = false;
   try {
@@ -5721,7 +6616,17 @@ async function registerUserCollection(api, manifest, opts) {
     modId = `Fallout 34 Collection - ${name} (${suffix})`;
     suffix += 1;
   }
-  const dir = path.join(staging, modId);
+  // Containment assert (v0.5.11 H1): the name was validated as
+  // one safe folder segment, and the resolved staging folder
+  // must still land inside staging before anything is written.
+  let dir;
+  try {
+    dir = assertContainedPath(staging,
+      path.join(staging, modId), 'Collection folder');
+  } catch (err) {
+    return { registered: false, reason: 'unsafe-name',
+      errors: [String(err.message || err)] };
+  }
   let wizardSettings = manifest.fallout34
     && manifest.fallout34.wizard
     ? normalizeCollectionWizardSettings(manifest.fallout34.wizard)
@@ -5943,6 +6848,15 @@ async function importUserCollectionFromPath(api, filePath) {
   }
   let parsed;
   try {
+    const stat = nodeFs.statSync(trimmed);
+    if (!stat.isFile()) {
+      throw new Error('Collection import path is not a file.');
+    }
+    if (stat.size > COLLECTION_IMPORT_MAX_BYTES) {
+      throw new Error('Collection file is larger than '
+        + `${COLLECTION_IMPORT_MAX_BYTES / (1024 * 1024)} MB `
+        + 'and was refused.');
+    }
     parsed = parseUserCollectionImport(nodeFs.readFileSync(trimmed));
   } catch (err) {
     api.sendNotification({
@@ -7007,6 +7921,8 @@ function wizardCapture(api, state, opts) {
         profile ? profile.id : ''),
     selected,
     externalEntries: {},
+    archiveSizeContext: input.archiveSizeContext
+      || { downloadDirs: downloadDirsForArchiveSizes(api) },
     wizardSettings: state.wizard,
     wizardMode: 'create',
     fo4Version: input.fo4Version
@@ -7112,6 +8028,10 @@ function updateExistingWizardCollection(api, collectionId, state) {
     wizard, state.customInstructions);
   const name = String(state.name || '').trim()
     || attrs.name || collectionId;
+  const nameProblem = collectionNameProblem(name);
+  if (nameProblem) {
+    return { updated: false, reason: nameProblem };
+  }
   const author = String(state.author || '').trim()
     || attrs.author || attrs.uploader || 'Fallout 34 player';
   const description = String(state.description || '').trim();
@@ -7121,7 +8041,8 @@ function updateExistingWizardCollection(api, collectionId, state) {
     || validRegistryCollectionId(attrs.f34RegistryCollectionId)
     || generateRegistryCollectionId();
   const staging = stagingPath(api);
-  const dir = staging ? path.join(staging, collectionId) : '';
+  const dir = staging ? (containedPath(staging,
+    path.join(staging, String(collectionId))) || '') : '';
   // an earlier build: preserve creator-set custom art; otherwise grey /
   // no art. The wizard no longer offers original art.
   const customArt = dir ? readCustomCollectionArt(dir) : null;
@@ -8497,6 +9418,9 @@ const persistentReducer = {
     registryBrowsingDontShowAgain: false,
     registryIndexCache: {}, // {} = no cache; defaults stay null-free
     registryDetailCache: {},
+    // Archive sizes captured at download-finish by download id,
+    // applied to the mod attribute at install (v0.5.11).
+    archiveFileSizes: {},
   },
 };
 
@@ -15332,8 +16256,21 @@ async function requestCancelConversion(api) {
 // tail remains the live source shown in Vortex. Quoting: every
 // token double-quoted, embedded quotes doubled for cmd.
 function hiddenConsoleCommand(exe, args) {
-  const quote = (v) => `"${String(v).replace(/"/g, '""')}"`;
-  const line = [exe, ...(args || [])].map(quote).join(' ');
+  // cmd.exe /c has no reliable quoting for embedded double
+  // quotes or %VAR% expansion inside quotes (v0.5.11 L2):
+  // refuse those tokens outright instead of building a line
+  // cmd would reinterpret. Paths with spaces still work.
+  const tokens = [exe, ...(args || [])].map((v) => String(v));
+  const bad = tokens.find((token) => /["%]/.test(token)
+    // eslint-disable-next-line no-control-regex
+    || /[\u0000-\u001f\u007f]/.test(token));
+  if (bad !== undefined) {
+    throw new Error('Refusing to launch through cmd.exe: a '
+      + 'path or argument contains a double quote, %, or '
+      + `control character: ${bad}`);
+  }
+  const quote = (v) => `"${v.replace(/(\\+)$/, '$1$1')}"`;
+  const line = tokens.map(quote).join(' ');
   return { command: 'cmd.exe', args: ['/d', '/s', '/c', line],
     windowsHide: true };
 }
@@ -20099,9 +21036,20 @@ function generatedLootUserlist() {
     '',
   ].join('\n');
 }
+// LOOT list downloads: only the two pinned raw.githubusercontent
+// URLs, https only, and a redirect may only land on one of those
+// same URLs (v0.5.11 M3) -- never a downgrade or another host.
+function lootUrlAllowed(value) {
+  return value === LOOT_MASTERLIST_URL
+    || value === LOOT_PRELUDE_URL;
+}
 function httpsGetText(url, redirectsLeft) {
   const redirects = redirectsLeft === undefined ? 3 : redirectsLeft;
   return new Promise((resolve, reject) => {
+    if (!lootUrlAllowed(String(url || ''))) {
+      reject(new Error(`Refused non-LOOT download address: ${url}`));
+      return;
+    }
     const request = https.get(url, {
       headers: { 'User-Agent': 'Fallout34-Vortex-Extension' },
     }, (response) => {
@@ -20109,12 +21057,31 @@ function httpsGetText(url, redirectsLeft) {
       if (status >= 300 && status < 400 && response.headers.location
         && redirects > 0) {
         response.resume();
-        resolve(httpsGetText(response.headers.location, redirects - 1));
+        let next;
+        try {
+          next = new URL(response.headers.location, url).toString();
+        } catch (err) {
+          reject(new Error(`Invalid redirect downloading ${url}`));
+          return;
+        }
+        if (!lootUrlAllowed(next)) {
+          reject(new Error('Refused LOOT redirect outside the '
+            + `pinned LOOT lists: ${next}`));
+          return;
+        }
+        resolve(httpsGetText(next, redirects - 1));
         return;
       }
       if (status !== 200) {
         response.resume();
         reject(new Error(`HTTP ${status} downloading ${url}`));
+        return;
+      }
+      const declared = Number(response.headers['content-length'])
+        || 0;
+      if (declared > 16 * 1024 * 1024) {
+        response.resume();
+        request.destroy(new Error(`Download too large: ${url}`));
         return;
       }
       const chunks = [];
@@ -23151,7 +24118,7 @@ function listImportCandidates(api) {
     .filter(({ dlId, dl }) => dl
       && dl.game && SOURCE_GAME_IDS.includes(dl.game)
       && dl.state === 'finished'
-      && dl.localPath
+      && safeDownloadLocalPath(dl.localPath)
       && !imported[dlId]);
 }
 
@@ -23184,6 +24151,14 @@ function emitAsync(api, event, ...args) {
 async function importOne(api, candidate) {
   if (!isFallout34Active(api)) throw new Error('Fallout 34 is not the active game; import refused');
   const { dlId, dl } = candidate;
+  // Dot segments / separators in a download record's localPath
+  // must never be joined onto a download folder (v0.5.11 L1):
+  // the fallback copy would read/write outside it.
+  const localPath = safeDownloadLocalPath(dl && dl.localPath);
+  if (!localPath) {
+    throw new Error('Download file name is not a plain archive '
+      + `name and was refused: ${(dl && dl.localPath) || '(none)'}`);
+  }
   try {
     // Primary: reassign download to fallout34, then install from it.
     await emitAsync(api, 'set-download-games', dlId, [GAME_ID]);
@@ -23197,8 +24172,11 @@ async function importOne(api, candidate) {
     const srcDir = selectors.downloadPathForGame(state, dl.game);
     const dstDir = selectors.downloadPathForGame(state, GAME_ID);
     await fs.ensureDirWritableAsync(dstDir);
-    const dst = path.join(dstDir, dl.localPath);
-    await fs.copyAsync(path.join(srcDir, dl.localPath), dst);
+    const dst = assertContainedPath(dstDir,
+      path.join(dstDir, localPath), 'Download copy');
+    const src = assertContainedPath(srcDir,
+      path.join(srcDir, localPath), 'Download archive');
+    await fs.copyAsync(src, dst);
     await emitAsync(api, 'start-install', dst);
   }
   api.store.dispatch({
@@ -24072,10 +25050,113 @@ function assignPendingTypeOnInstall(api, gameId, archiveId) {
     return [];
   }
 }
+// Record-at-install archive sizes (v0.5.11). External direct
+// downloads often carry no size on the download record, and
+// the archive may be deleted after install, so the only honest
+// download size is the one captured while the archive exists:
+// at download-finish (stashed by download id) and at install
+// (stamped onto the mod as f34ArchiveFileSize). Export reads
+// that attribute; a mod installed before this, with its archive
+// gone, exports no fileSize rather than an installed-folder
+// size dressed up as a download size.
+function archiveSizeFromDownload(api, download, opts) {
+  const fromRecord = downloadFileSize(download);
+  if (fromRecord) return fromRecord;
+  const dirs = (opts && opts.downloadDirs)
+    || downloadDirsForArchiveSizes(api);
+  return statArchiveFileInDirs(
+    download && download.localPath, dirs);
+}
+function stampArchiveFileSize(api, mod, size) {
+  const valid = validModFileSize(size);
+  if (!mod || !mod.id || mod.id === BASE_MOD_ID
+    || mod.type === 'collection' || !valid) return false;
+  if (validModFileSize(
+    (mod.attributes || {}).f34ArchiveFileSize) === valid) {
+    return false;
+  }
+  if (!actions
+    || typeof actions.setModAttribute !== 'function') return false;
+  api.store.dispatch(actions.setModAttribute(
+    GAME_ID, mod.id, 'f34ArchiveFileSize', valid));
+  log('info', 'fallout34: recorded archive file size',
+    { modId: mod.id, fileSize: valid });
+  return true;
+}
+function captureDownloadArchiveSize(api, downloadId, opts) {
+  try {
+    if (!downloadId) return 0;
+    const downloads = downloadRecords(api);
+    const download = downloads[downloadId];
+    if (!download) return 0;
+    const games = downloadGamesOf(download);
+    if (games.length && !games.some((game) => game === GAME_ID
+      || SOURCE_GAME_IDS.includes(game))) return 0;
+    const size = archiveSizeFromDownload(api, download, opts);
+    if (!size) return 0;
+    const stash = { ...(getPersistent(api).archiveFileSizes
+      || {}) };
+    const prior = stash[downloadId];
+    if (!prior || validModFileSize(prior.size) !== size) {
+      stash[downloadId] = {
+        size,
+        localPath: safeDownloadLocalPath(download.localPath),
+        recordedAt: Number(opts && opts.now) || Date.now(),
+      };
+      // Bounded: newest 500 recorded downloads.
+      Object.keys(stash)
+        .sort((a, b) => (stash[b].recordedAt || 0)
+          - (stash[a].recordedAt || 0))
+        .slice(500)
+        .forEach((id) => { delete stash[id]; });
+      setPersistent(api, 'archiveFileSizes', stash);
+    }
+    // Already installed under Fallout 34: stamp right away.
+    const mods = (((api.getState().persistent || {}).mods || {})
+      [GAME_ID]) || {};
+    Object.values(mods).forEach((mod) => {
+      if (mod && mod.archiveId === downloadId) {
+        stampArchiveFileSize(api, mod, size);
+      }
+    });
+    return size;
+  } catch (err) {
+    log('warn', 'fallout34: archive size capture failed', err);
+    return 0;
+  }
+}
+function recordArchiveFileSizeOnInstall(api, gameId, archiveId,
+  opts) {
+  try {
+    if (gameId !== GAME_ID || !archiveId) return [];
+    const downloads = downloadRecords(api);
+    const download = downloads[archiveId];
+    const stash = getPersistent(api).archiveFileSizes || {};
+    const size = (download
+      ? archiveSizeFromDownload(api, download, opts) : 0)
+      || validModFileSize(stash[archiveId]
+        && stash[archiveId].size);
+    if (!size) return [];
+    const mods = (((api.getState().persistent || {}).mods || {})
+      [GAME_ID]) || {};
+    const stamped = [];
+    Object.values(mods).forEach((mod) => {
+      if (mod && mod.archiveId === archiveId
+        && stampArchiveFileSize(api, mod, size)) {
+        stamped.push(mod.id);
+      }
+    });
+    return stamped;
+  } catch (err) {
+    log('warn', 'fallout34: archive size record failed', err);
+    return [];
+  }
+}
 function handleDidInstallMod(api, gameId, archiveId) {
   if (gameId === GAME_ID) repairNexusIdentity(api, archiveId);
   if (gameId === GAME_ID) stampCollectionMemberIdentity(api);
   stampOriginOnInstall(api, gameId, archiveId);
+  recordArchiveFileSizeOnInstall(api, gameId, archiveId);
   assignPendingTypeOnInstall(api, gameId, archiveId);
   // an earlier build: fresh prerequisite install nests under Source Files
   // right away (identification still sees the just-installed root
@@ -24495,8 +25576,11 @@ function parseRegistryDownload(value) {
   const sha256 = String(d.sha256 || '').toLowerCase();
   const sizeBytes = Number(d.sizeBytes) || 0;
   if (!REGISTRY_DOWNLOAD_URL_RE.test(url)
+    || url.split('/').some((segment) => segment === '..'
+      || segment === '.' || segment.includes('\\'))
     || !/^[a-f0-9]{64}$/.test(sha256)
-    || !Number.isInteger(sizeBytes) || sizeBytes < 1) {
+    || !Number.isInteger(sizeBytes) || sizeBytes < 1
+    || sizeBytes > REGISTRY_ZIP_MAX_BYTES) {
     return null;
   }
   return { url, sha256, sizeBytes };
@@ -24507,7 +25591,8 @@ function parseRegistryIndexEntry(raw) {
   const name = registryText(e.name, 120).trim();
   const download = parseRegistryDownload(e.download);
   if (!REGISTRY_LISTING_ID_RE.test(collectionId)
-    || collectionId.length > 80 || !name || !download) {
+    || collectionId.length > 80 || !name || !download
+    || collectionNameProblem(name)) {
     return null;
   }
   const tilePath = String(e.tile || '');
@@ -24558,6 +25643,10 @@ function parseRegistryIndex(input) {
     throw new Error('The collection list is in a format this '
       + 'extension does not understand.');
   }
+  if (data.collections.length > 1000) {
+    throw new Error('The collection list is larger than '
+      + 'expected and was refused.');
+  }
   const entries = [];
   const seen = new Set();
   let skipped = 0;
@@ -24603,9 +25692,14 @@ function parseRegistryDetail(input, expectedCollectionId) {
     .map((m) => {
       const source = (m.source && typeof m.source === 'object')
         ? m.source : {};
-      const sourceUrl = String(source.url || '');
+      const sourceUrl = source.type === 'nexus'
+        ? validatedNexusSourceUrl(source.url, m.domainName,
+          Number(source.modId) || 0,
+          Number(source.fileId) || 0)
+        : safeExternalUrl(source.url);
       return {
-        name: registryText(m.name, 300),
+        name: cleanArchiveModName(registryText(m.name, 300))
+          || registryText(m.name, 300),
         author: registryText(m.author, 120),
         version: registryText(m.version, 60),
         optional: !!m.optional,
@@ -24618,7 +25712,7 @@ function parseRegistryDetail(input, expectedCollectionId) {
         fileSize: validModFileSize(m.fileSize),
         sourceType: ['nexus', 'direct', 'browse', 'manual']
           .includes(source.type) ? source.type : '',
-        sourceUrl: /^https:\/\//.test(sourceUrl) ? sourceUrl : '',
+        sourceUrl: sourceUrl || '',
       };
     });
   return {
@@ -24679,22 +25773,160 @@ function registryCacheFresh(cache, now, maxAgeMs) {
   const age = (Number(now) || Date.now()) - fetchedAt;
   return age >= 0 && age < (maxAgeMs || REGISTRY_REFRESH_MS);
 }
+// Redirect/host allowlist (v0.5.11 M3): registry traffic may
+// only ever talk to this registry's own GitHub locations, plus
+// GitHub's release-asset storage hosts as a redirect target for
+// the zip. An open redirect (or a poisoned cache entry) cannot
+// steer the index/detail/zip fetch to another host or repo:
+// the index and detail carry no fingerprint, so their origin
+// is the integrity check.
+const REGISTRY_STORAGE_HOSTS = new Set([
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'media.githubusercontent.com',
+]);
+function registryUrlAllowed(value, opts) {
+  let parsed;
+  try { parsed = new URL(String(value || '')); } catch (err) {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username
+    || parsed.password) return false;
+  if (parsed.port && parsed.port !== '443') return false;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  const segments = parsed.pathname.split('/');
+  if (segments.some((segment) => segment === '..'
+    || segment === '.')) return false;
+  if (host === 'raw.githubusercontent.com') {
+    return parsed.pathname.startsWith(
+      `/${REGISTRY_REPO}/main/`)
+      && /\.(?:json|jpg)$/.test(parsed.pathname)
+      && !parsed.search;
+  }
+  if (host === 'github.com') {
+    return parsed.pathname.startsWith(
+      `/${REGISTRY_REPO}/releases/download/`)
+      && parsed.pathname.endsWith('.zip') && !parsed.search;
+  }
+  if (opts && opts.allowStorage
+    && REGISTRY_STORAGE_HOSTS.has(host)) {
+    return true;
+  }
+  return false;
+}
+// Cached registry data is revalidated on every read (v0.5.11
+// M4): persistent state written by an older build -- or edited
+// by hand -- cannot resurrect URLs the current parser would
+// refuse. Entries are rebuilt through the same parsers as
+// network data; anything that does not survive is dropped.
+function sanitizeRegistryIndexEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  return parseRegistryIndexEntry({
+    collectionId: entry.collectionId,
+    name: entry.name,
+    author: entry.author,
+    owner: entry.owner,
+    summary: entry.summary || entry.description,
+    version: entry.version,
+    listedAt: entry.listedAt,
+    updatedAt: entry.updatedAt,
+    modCount: entry.modCount,
+    requiredCount: entry.requiredCount,
+    recommendedCount: entry.recommendedCount,
+    modsSizeBytes: entry.modsSizeBytes,
+    modsSizeKnownCount: entry.modsSizeKnownCount,
+    contentNotes: entry.contentNotes,
+    tile: entry.tilePath || entry.tile,
+    detail: entry.detailPath || entry.detail,
+    download: entry.download,
+  });
+}
+function sanitizeRegistryDetail(detail, expectedCollectionId) {
+  if (!detail || typeof detail !== 'object') return null;
+  const collectionId = String(detail.collectionId || '');
+  if (!REGISTRY_LISTING_ID_RE.test(collectionId)
+    || collectionId.length > 80
+    || (expectedCollectionId
+      && collectionId !== expectedCollectionId)) return null;
+  const mods = (Array.isArray(detail.mods) ? detail.mods : [])
+    .slice(0, 1000)
+    .filter((m) => m && registryText(m.name, 300).trim())
+    .map((m) => {
+      const sourceType = ['nexus', 'direct', 'browse', 'manual']
+        .includes(m.sourceType) ? m.sourceType : '';
+      return {
+        name: registryText(m.name, 300),
+        author: registryText(m.author, 120),
+        version: registryText(m.version, 60),
+        optional: !!m.optional,
+        required: !m.optional,
+        domainName: REGISTRY_ORIGIN_LABELS[m.domainName]
+          ? m.domainName : '',
+        originLabel: REGISTRY_ORIGIN_LABELS[m.domainName] || '',
+        phase: Math.min(100, Math.max(0,
+          Math.floor(Number(m.phase) || 0))),
+        logicalFileName: registryText(m.logicalFileName, 300),
+        fileSize: validModFileSize(m.fileSize),
+        sourceType,
+        sourceUrl: sourceType === 'nexus'
+          ? (validatedNexusSourceUrl(m.sourceUrl, m.domainName,
+            Number(String(m.sourceUrl || '')
+              .match(/\/mods\/(\d+)/)?.[1]) || 0, 0) || '')
+          : safeExternalUrl(m.sourceUrl),
+      };
+    });
+  const texts = registryDetailTexts(detail.description,
+    detail.installInstructions);
+  return {
+    formatVersion: 1,
+    collectionId,
+    name: registryText(detail.name, 120),
+    author: registryText(detail.author, 120),
+    owner: registryText(detail.owner, 39),
+    summary: registryText(detail.summary, 280),
+    ...texts,
+    version: registryText(detail.version, 60),
+    listedAt: registryText(detail.listedAt, 40),
+    updatedAt: registryText(detail.updatedAt, 40),
+    modCount: Math.max(0, Math.floor(Number(detail.modCount) || 0))
+      || mods.length,
+    requiredCount: Math.max(0,
+      Math.floor(Number(detail.requiredCount) || 0)),
+    recommendedCount: Math.max(0,
+      Math.floor(Number(detail.recommendedCount) || 0)),
+    contentNotes: registryStringList(detail.contentNotes, 8, 120),
+    gameVersions: registryStringList(detail.gameVersions, 8, 30),
+    download: parseRegistryDownload(detail.download),
+    modsSizeBytes: Math.max(0,
+      Math.floor(Number(detail.modsSizeBytes) || 0))
+      || collectionModsSize(mods).totalBytes,
+    modsSizeKnownCount: Math.max(0,
+      Math.floor(Number(detail.modsSizeKnownCount) || 0))
+      || collectionModsSize(mods).knownCount,
+    mods,
+  };
+}
 // One https GET with redirect following (release assets redirect to
-// storage), a hard size cap and a timeout. Returns
+// GitHub storage), a hard size cap and a timeout. Returns
 // { status, headers, body:Buffer }; 304 is returned, other non-200
-// statuses reject. Only https URLs are ever followed.
+// statuses reject. Initial and redirect URLs must both pass the
+// registry host/path allowlist; caller headers are dropped when
+// a redirect crosses hosts.
 function registryHttpsGet(url, opts, redirectsLeft) {
   const options = opts || {};
   const maxBytes = options.maxBytes || REGISTRY_INDEX_MAX_BYTES;
   const redirects = redirectsLeft === undefined ? 5 : redirectsLeft;
+  const isRedirectHop = !!options.__redirectHop;
   return new Promise((resolve, reject) => {
     let parsed;
     try { parsed = new URL(String(url || '')); } catch (err) {
       reject(new Error('Invalid registry address.'));
       return;
     }
-    if (parsed.protocol !== 'https:') {
-      reject(new Error('Registry downloads must use https.'));
+    if (!registryUrlAllowed(parsed.toString(),
+      { allowStorage: isRedirectHop })) {
+      reject(new Error('Registry address is not an allowed '
+        + 'GitHub registry location and was refused.'));
       return;
     }
     const request = https.get(parsed, {
@@ -24722,8 +25954,19 @@ function registryHttpsGet(url, opts, redirectsLeft) {
             + 'registry.'));
           return;
         }
-        resolve(registryHttpsGet(next.toString(), options,
-          redirects - 1));
+        if (!registryUrlAllowed(next.toString(),
+          { allowStorage: true })) {
+          reject(new Error('Redirect from the collection '
+            + 'registry left the allowed GitHub locations '
+            + 'and was refused.'));
+          return;
+        }
+        const crossHost = next.hostname !== parsed.hostname;
+        resolve(registryHttpsGet(next.toString(), {
+          ...options,
+          __redirectHop: true,
+          headers: crossHost ? {} : (options.headers || {}),
+        }, redirects - 1));
         return;
       }
       if (status === 304) {
@@ -24774,7 +26017,19 @@ function registryHttpsGet(url, opts, redirectsLeft) {
 function registryIndexCache(api) {
   const cache = getPersistent(api).registryIndexCache;
   if (!cache || !Array.isArray(cache.entries)) return null;
-  return cache;
+  const seen = new Set();
+  const entries = [];
+  cache.entries.slice(0, 1000).forEach((raw) => {
+    const entry = sanitizeRegistryIndexEntry(raw);
+    if (!entry || seen.has(entry.collectionId)) return;
+    seen.add(entry.collectionId);
+    entries.push(entry);
+  });
+  return {
+    fetchedAt: Number(cache.fetchedAt) || 0,
+    etag: registryText(cache.etag, 200),
+    entries,
+  };
 }
 async function fetchRegistryIndex(api, hooks) {
   const gate = registryGate(api);
@@ -24837,7 +26092,10 @@ async function fetchRegistryDetail(api, entry, hooks) {
   if (!gate.allowed) return { ok: false, reason: gate.reason };
   const collectionId = String((entry && entry.collectionId) || '');
   const detailUrl = registryRawUrl(entry && entry.detailPath);
-  if (!collectionId || !detailUrl) {
+  if (!REGISTRY_LISTING_ID_RE.test(collectionId)
+    || collectionId.length > 80 || !detailUrl
+    || (entry && entry.detailPath)
+      !== `collections/${collectionId}/detail.json`) {
     return { ok: false, reason: 'no-detail',
       error: 'This listing has no detail file.' };
   }
@@ -24845,15 +26103,13 @@ async function fetchRegistryDetail(api, entry, hooks) {
   const now = Number(h.now) || Date.now();
   const cacheMap = getPersistent(api).registryDetailCache || {};
   const cached = cacheMap[collectionId];
-  if (!h.force && cached && cached.detail
-    && cached.detail.version === String(entry.version || '')) {
-    // Re-sanitize cached detail: caches written before the
-    // dedupe fix carry doubled description text and are keyed
-    // only by version, so they would otherwise live forever.
-    const detail = { ...cached.detail,
-      ...registryDetailTexts(cached.detail.description,
-        cached.detail.installInstructions) };
-    return { ok: true, source: 'cache', detail,
+  const cachedDetail = cached && cached.detail
+    ? sanitizeRegistryDetail(cached.detail, collectionId) : null;
+  if (!h.force && cachedDetail
+    && cachedDetail.version === String(entry.version || '')) {
+    // Revalidated on read (v0.5.11): cached detail URLs/text
+    // must pass the same checks as network detail.
+    return { ok: true, source: 'cache', detail: cachedDetail,
       fetchedAt: cached.fetchedAt };
   }
   const fetcher = h.fetcher || registryHttpsGet;
@@ -24886,11 +26142,9 @@ async function fetchRegistryDetail(api, entry, hooks) {
     return { ok: true, source: 'network', detail, fetchedAt: now };
   } catch (err) {
     const message = String(err && err.message || err);
-    if (cached && cached.detail) {
+    if (cachedDetail) {
       return { ok: true, source: 'cache', stale: true,
-        detail: { ...cached.detail,
-          ...registryDetailTexts(cached.detail.description,
-            cached.detail.installInstructions) },
+        detail: cachedDetail,
         fetchedAt: cached.fetchedAt, error: message };
     }
     return { ok: false, reason: 'fetch-failed', error: message };
@@ -24900,6 +26154,12 @@ async function addRegistryCollection(api, entry, hooks) {
   const gate = registryGate(api);
   if (!gate.allowed) return { ok: false, reason: gate.reason };
   const download = parseRegistryDownload(entry && entry.download);
+  const listingId = String((entry && entry.collectionId) || '');
+  if (!REGISTRY_LISTING_ID_RE.test(listingId)
+    || listingId.length > 80) {
+    return { ok: false, reason: 'bad-listing',
+      error: 'This listing has no valid collection ID.' };
+  }
   const name = registryText(entry && entry.name, 120)
     || 'collection';
   if (!download) {
@@ -24950,11 +26210,18 @@ async function addRegistryCollection(api, entry, hooks) {
       error: 'The downloaded file did not match the registry '
         + 'fingerprint, so nothing was imported.' };
   }
-  const tempPath = path.join(h.tempDir || os.tmpdir(),
-    `fallout34-registry-${entry.collectionId}-`
-    + `${Number(h.now) || Date.now()}.zip`);
+  // Sanitized + unguessable temp name, created exclusively:
+  // a pre-planted file/symlink at a predictable path must not
+  // be followed or overwritten (v0.5.11 M4).
+  const tempName = `fallout34-registry-${listingId}-`
+    + `${process.pid}-${nodeCrypto.randomBytes(12).toString('hex')}`
+    + '.zip';
+  const tempPath = assertContainedPath(h.tempDir || os.tmpdir(),
+    path.join(h.tempDir || os.tmpdir(), tempName),
+    'Registry temp file');
   const writeTemp = h.writeTemp
-    || ((p, data) => nodeFs.writeFileSync(p, data));
+    || ((p, data) => nodeFs.writeFileSync(p, data,
+      { flag: 'wx', mode: 0o600 }));
   const removeTemp = h.removeTemp
     || ((p) => { try { nodeFs.unlinkSync(p); } catch (err) { /* gone */ } });
   const importFn = h.importFn || importUserCollectionFromPath;
@@ -25355,27 +26622,39 @@ function makeCollectionBrowserPageComponent(api) {
         h('h3', null, 'Browse community collections?'),
         h('ul', null,
           h('li', null, 'Browsing contacts one public GitHub '
-            + 'repository, ShatterPro0f/Fallout34-Collections, and '
-            + 'downloads a list of collections and their card '
-            + 'pictures. Opening a collection downloads its '
-            + 'listing; a collection file downloads only when you '
-            + 'click Add collection.'),
+            + 'repository, ShatterPro0f/Fallout34-Collections '
+            + '(raw.githubusercontent.com), and downloads a list '
+            + 'of collections and their card pictures. Opening a '
+            + 'collection downloads its listing; a collection '
+            + 'file downloads from github.com (and GitHub\u2019s '
+            + 'release-storage host) only when you click Add '
+            + 'collection.'),
           h('li', null, 'No GitHub account or sign-in is needed '
-            + 'to browse or install collections — not now, not '
-            + 'later. No login, no token, no telemetry: nothing '
-            + 'about you, your profile or your mods is sent. '
-            + 'GitHub sees an ordinary web request, the same as '
-            + 'visiting a web page.'),
-          h('li', null, 'Nothing downloaded from the registry '
-            + 'runs as code. Collection files are lists and '
-            + 'instructions; the mods themselves still come from '
-            + 'Nexus or the sources the creator chose, through '
-            + 'Vortex\u2019s normal flow, and nothing installs '
-            + 'until you press Resume.'),
+            + 'to browse or install collections \u2014 not now, '
+            + 'not later. No login and no token are sent, and '
+            + 'this extension sends nothing about your profile '
+            + 'or your mods. GitHub still sees what any web '
+            + 'server sees: your IP address, the time, which '
+            + 'list, listing or file was requested, a cache '
+            + 'validator for the list, and this extension\u2019s '
+            + 'name and version.'),
+          h('li', null, 'The collection file itself is a list '
+            + 'and instructions; this extension does not run '
+            + 'it, and nothing installs until you press Resume. '
+            + 'Resume then downloads the mods from Nexus or '
+            + 'from external sites the creator chose, through '
+            + 'Vortex\u2019s normal flow. Mods can contain '
+            + 'plugins, DLLs and other files the game loads, so '
+            + 'only add collections and mods you trust. '
+            + 'External links are checked to be https on a '
+            + 'public host (no local-network addresses or '
+            + 'shorteners), but that does not make a '
+            + 'destination safe.'),
           h('li', null, 'Collections are made by community '
             + 'creators and are their responsibility alone. '
-            + 'Listing does not mean a collection was tested or '
-            + 'its description verified.'),
+            + 'Listing checks format and file fingerprint only; '
+            + 'it does not mean a collection was tested, its '
+            + 'description verified, or its mods are safe.'),
           h('li', null, 'The list is cached on this machine and '
             + 'refreshed when you open this tab if it is over 20 '
             + 'minutes old, or when you press Refresh.'),
@@ -25552,7 +26831,7 @@ function makeCollectionBrowserPageComponent(api) {
               key: `${mod.name}-${i}`,
               className: 'f34-detail-mod' },
               h('span', { className: 'f34-detail-mod-name' },
-                mod.name,
+                cleanArchiveModName(mod.name) || mod.name,
                 mod.author ? h('span', { className: 'by' },
                   `by ${mod.author}`) : null),
               h('span', { className: 'f34-detail-mod-tag'
@@ -27714,8 +28993,26 @@ function main(context) {
       // dependencies fires after Vortex filtered the rules but
       // before the gather; onCancel stops the empty pass so the
       // repaired rerun is the only recommendations gather.
+      api.events.on('resume-collection', (gameId, modId) => {
+        try {
+          if (gameId === GAME_ID) {
+            prepareUserCollectionForResume(api, modId);
+          }
+        } catch (err) {
+          log('warn', 'fallout34: resume preparation failed', err);
+        }
+      });
       api.events.on('will-install-dependencies',
         (first, modId, recommendations, onCancel) => {
+          try {
+            // Player collection: repair before the gather
+            // (disabled Required enabled, installed Recommended
+            // selected) even mid-session -- this event fires
+            // after rule filtering but before gathering.
+            prepareUserCollectionForResume(api, modId);
+          } catch (err) {
+            log('warn', 'fallout34: resume preparation failed', err);
+          }
           try {
             noteCollectionDependencyPass(
               api, first, modId, recommendations, onCancel);
@@ -27724,7 +29021,21 @@ function main(context) {
               + 'check failed', err);
           }
         });
+      // Post-session ignored sync: driver may re-stamp
+      // ignored:true on enabled Recommended during session;
+      // repair after it ends (delayed, session state clears).
+      const syncIgnoredAfterSession = () => {
+        [400, 2000, 5000].forEach((ms) => setTimeout(() => {
+          try {
+            if (isFallout34Active(api)) {
+              syncUserCollectionRuleIdHints(api);
+              syncPrerequisitesIgnored(api, 'post-session');
+            }
+          } catch (err) { /* next activation syncs */ }
+        }, ms));
+      };
       api.events.on('did-install-dependencies', (gameId, modId) => {
+        if (gameId === GAME_ID) syncIgnoredAfterSession();
         try { noteCollectionDependenciesDone(api, gameId, modId); }
         catch (err) { /* handled below */ }
         try {
@@ -27743,6 +29054,7 @@ function main(context) {
         } catch (err) { /* Check setup lists them */ }
       });
       api.events.on('did-install-collection', (gameId, modId) => {
+        if (gameId === GAME_ID) syncIgnoredAfterSession();
         try { noteCollectionInstallClosed(api, gameId, modId); }
         catch (err) {
           log('warn', 'fallout34: install-closed note failed', err);
@@ -27788,6 +29100,9 @@ function main(context) {
       }
     }
     api.events.on('did-finish-download', (downloadId) => {
+      // Capture the archive size while the file certainly
+      // exists; install stamps it onto the mod (v0.5.11).
+      captureDownloadArchiveSize(api, downloadId);
       if (isFallout34Active(api)) {
         try { reconcileExternalChanges(api, getSettings(api)); }
         catch (err) { /* will-deploy reconcile remains */ }
@@ -27856,7 +29171,7 @@ module.exports = {
     resolveCollectionDownloadId, ensureCollectionArchive,
     ensureOneCollection,
     LEGACY_TESTING_COLLECTION_MOD_IDS, removeLegacyTestingCollections,
-    ensureCollectionRegistration,
+    ensureCollectionRegistration, syncPrerequisitesIgnored,
     USER_COLLECTION_TAG_PREFIX, userCollectionSlug,
     userCollectionTag, userCollectionIdentity,
     recoverUserCollectionIdentity, parseNexusArchiveFileName,
@@ -27867,7 +29182,8 @@ module.exports = {
     PREREQUISITE_DEPENDENCY_MODS, prerequisiteDependencyEntries,
     prerequisiteDependencyTag, prerequisiteDependencyUrl,
     transitivePrerequisiteEntries, resolveRuleInstalledMod,
-    captureUserCollection, displayModName, modLabel,
+    captureUserCollection, displayModName, cleanArchiveModName,
+    prepareUserCollectionForResume, modLabel,
     buildUserCollectionManifest, validateUserCollectionManifest,
     validRegistryCollectionId, generateRegistryCollectionId,
     normalizeCollectionSummary, collectionSummaryFromAttributes,
@@ -27888,7 +29204,16 @@ module.exports = {
     mergeEditableCollectionConfig, authoringRuleFromPortable,
     makeOriginTableAttribute,
     COLLECTION_WIZARD_DEFAULTS, normalizeCollectionWizardSettings,
-    normalizeExternalCollectionEntry, externalEntryTag,
+    normalizeExternalCollectionEntry, cleanModInstructions,
+    safePathSegment, collectionNameProblem, containedPath,
+    assertContainedPath, safeDownloadLocalPath, safeExternalUrl,
+    isNonPublicHost, isShortenerHost, validatedNexusSourceUrl,
+    canonicalNexusSourceUrl, statArchiveFileInDirs,
+    archiveFileSizeForMod, downloadDirsForArchiveSizes,
+    COLLECTION_NAME_MAX_LENGTH, COLLECTION_MANIFEST_LIMITS,
+    COLLECTION_IMPORT_MAX_BYTES, COLLECTION_MANIFEST_MAX_BYTES,
+    COLLECTION_ZIP_MAX_ENTRIES,
+    externalEntryTag,
     exactVersionString, versionMatchForPolicy,
     externalCollectionModEntry, workshopRuleExternalEntry,
     collectionWizardSettings, wizardSelectedMap, wizardCapture,
@@ -27918,6 +29243,8 @@ module.exports = {
     parseRegistryDetail, registryDetailTexts, stripTextBlock,
     verifyRegistryDownload,
     registryCacheFresh, registryHttpsGet, fetchRegistryIndex,
+    registryUrlAllowed, sanitizeRegistryIndexEntry,
+    sanitizeRegistryDetail, registryIndexCache,
     fetchRegistryDetail, addRegistryCollection,
     formatRegistryCheckedAt,
     makeCollectionBrowserPageComponent,
@@ -28080,7 +29407,7 @@ module.exports = {
     validateLoadOrder,
     makeLoadOrderGameInfo,
     LOOT_MASTERLIST_URL,
-    LOOT_PRELUDE_URL,
+    LOOT_PRELUDE_URL, lootUrlAllowed, httpsGetText,
     lootModulePath,
     lootCachePaths,
     lootListNeedsDownload,
@@ -28221,7 +29548,8 @@ module.exports = {
     markDownloadRoutable,
     observeDownloads,
     handleDidFinishDownload,
-    handleDidInstallMod,
+    handleDidInstallMod, captureDownloadArchiveSize,
+    recordArchiveFileSizeOnInstall, stampArchiveFileSize,
     repairNexusIdentity,
     downloadNexusIds,
     assignPendingTypeOnInstall,
@@ -28232,6 +29560,7 @@ module.exports = {
     PAGE_SCROLL_STYLE,
     refreshPrerequisiteState, presentSetupIssues,
     resumePausedSelectedOptionals, purgeModsAndWait, importOne,
+    listImportCandidates,
     emitAsync,
     routedDownloadIds,
     ignoredDownloadIds,
