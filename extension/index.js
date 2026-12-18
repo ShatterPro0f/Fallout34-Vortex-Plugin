@@ -11,8 +11,8 @@
 // plugins.txt/loadorder.txt sync through Vortex's native profile-file
 // system, LOOT sorting, and download routing for all three games.
 //
-// User documentation: ../README.md
-// Design notes: ../DESIGN.md
+// User documentation:../README.md
+// Design notes:../DESIGN.md
 
 const path = require('path');
 const nodeFs = require('fs');
@@ -26,16 +26,16 @@ const { actions, fs, log, selectors, util } = require('vortex-api');
 
 const GAME_ID = 'fallout34';
 // Visible on the Fallout 34 tab + logged on activation so a stale
-// overtop install is provable from a screenshot/log (internal build v0.3.19).
-const EXTENSION_VERSION = '0.7.0'; // public release; internal build v0.7.36
-// Set only when a full uninstall verifies clean (v0.6.10, live
+// overtop install is provable from a screenshot/log.
+const EXTENSION_VERSION = '0.7.0';
+// Set only when a full uninstall verifies clean (an earlier build, live
 // leftovers): event handlers must not resurrect collection,
 // notifications or profile files afterwards. Cleared when a
 // Fallout 34 profile exists again (fresh setup).
 let uninstallCompleted = false;
 // collection-actions is shared by the Workshop Create card and
 // collection tiles. Vortex passes no instanceId on the Create
-// card and [collectionId/slug] on tiles (live internal build v0.7.6: Import
+// card and [collectionId/slug] on tiles (live an earlier build: Import
 // appeared on the Prerequisites tile). Wizard/Import belong only
 // on the Create card while Fallout 34 is active.
 function collectionCreateCardActionCondition(instanceIds, activeGameId) {
@@ -50,7 +50,7 @@ function fallout34Managed(api) {
       .some((p) => p && p.gameId === GAME_ID);
   } catch (err) { return false; }
 }
-// Health-check snapshot cache (v0.3.22, live testing: wall of
+// Health-check snapshot cache (an earlier build, live testing: wall of
 // "Health check timed out" on Vortex load, native checks included).
 // Root cause: 16 dependency checks each ran a full dependencyEntries()
 // scan and 5 category checks each ran a full collectSetupIssues()
@@ -76,7 +76,7 @@ function invalidateHealthSnapshots() {
   clearPerfScanCaches();
 }
 
-// Performance pass (v0.3.23, live testing: reinstalling / mod operations
+// Performance pass (an earlier build, live testing: reinstalling / mod operations
 // grind Vortex to a near standstill, sometimes freezing). Audit found
 // the same synchronous scans repeated per event: did-install-mod ran
 // backfillModOrigins (recursive plugin-evidence walk per unstamped
@@ -195,7 +195,7 @@ function healthStateFingerprint(api, extra) {
       (settings.optionsSelected || []).join(','),
       settings.optionsTouched ? 1 : 0,
       (settings.appliedOptionalComponents || []).join(','),
-      // v0.4.10: deployment-pending is part of the snapshot identity:
+      // an earlier build: deployment-pending is part of the snapshot identity:
       // a pre-deploy scan must never be reused after Apply/Deploy
       // settles (live switch FO4->Fallout 34 read 12 required mods
       // missing until Deploy + manual Check setup).
@@ -225,7 +225,7 @@ function healthStateFingerprint(api, extra) {
 }
 const STEAMAPP_ID = '377160'; // Fallout 4
 // Vortex game ids (NOT Nexus domains): New Vegas is 'falloutnv' in Vortex
-// state/downloads; 'newvegas' is only the Nexus domain. v0.2.0 used
+// state/downloads; 'newvegas' is only the Nexus domain. an earlier build used
 // 'newvegas', which broke both path auto-suggestion and NV import
 // candidates in early live testing. Alias kept defensively.
 const SOURCE_GAME_IDS = ['fallout3', 'falloutnv', 'fallout4', 'newvegas'];
@@ -259,7 +259,7 @@ const OPTIONAL_COMPONENTS = [
   { id: 'Plugin.workbenches', label: 'Workbenches', help: 'Adds weapon/armour workbench crafting support in the converted worlds.', evidence: ['F34_Workbenches.esp', 'F34_Workbenches_NV.esp'] },
 ];
 
-// v0.6.26 optional-component prerequisites (installer.ini Requires /
+// an earlier build optional-component prerequisites (installer.ini Requires /
 // WarnIfMissing + community plugin f34plugin.json "needs", verified
 // against installer 0.9.213 payload). When a component is ticked (or
 // already applied), these are listed as required in Health Check /
@@ -384,13 +384,13 @@ function optionalPrerequisiteEntries(selectedIds, presence) {
 // search: F4SE 42147, Address Library 47327, Backpacks 29447,
 // Buffout/Addictol 47359 (OG) / 64880 (NG) / 84214 (AE), XDI 27216,
 // FallUI - Inventory 48758, High FPS Physics Fix 44798, LevelUpMenuEx
-// 28822 (v0.3.2 shipped 81085 — wrong), MCM 21497, SSR Fixes by Cobalt
+// 28822 (an earlier build shipped 81085 — wrong), MCM 21497, SSR Fixes by Cobalt
 // 110081, Workshop Framework 35004. ReShade is NOT required: Discord users report
 // running the installer successfully without it (design decision;
 // it is not listed as a prerequisite.
 // `installerBlocking` = installer.ini [Dependencies] file check; the
 // rest are required for the converted game, not for conversion.
-// Required-version data (v0.3.4, design decision: Health Check fix must bring the user
+// Required-version data (an earlier build, design decision: Health Check fix must bring the user
 // to the exact file version necessary). Cobalt pins almost nothing by
 // version: installer.ini [Dependencies] checks files, with MCM
 // "1.40 or newer (the Next-Gen build)" the only version floor; the
@@ -402,7 +402,7 @@ function optionalPrerequisiteEntries(selectedIds, presence) {
 // 1.11.240 file AE — Nexus files tab, verified. Everything
 // else: latest, runtime-matching file where a page offers several.
 // Nexus file_ids below were verified live from the
-// files-tab URLs (v0.3.20 pin batch); a guessed file_id is still worse
+// files-tab URLs (an earlier build pin batch); a guessed file_id is still worse
 // than the files tab + exact file named, so unpinned variants (Buffout
 // OG/Addictol AE, four source mods) keep the files-tab link.
 const REQUIRED_FO4_MODS = [
@@ -439,7 +439,7 @@ const REQUIRED_FO4_MODS = [
     installerBlocking: true,
     urlByRuntime: { og: 47359, ng: 64880, ae: 84214 },
     // File_ids verified: NG earlier; OG/AE supplied from
-    // Mod manager download links 2026-12-15 (v0.5.3).
+    // Mod manager download links 2026-12-15.
     fileIdByRuntime: { og: 284106, ng: 418142, ae: 425867 },
     exactVersionByRuntime: { og: '1.28.6', ng: '1.38.5', ae: '1.9.0' },
     versionByRuntime: {
@@ -481,7 +481,7 @@ const REQUIRED_FO4_MODS = [
     fileId: 416639, exactVersion: '1.10.1',
     versionNote: 'latest main file (one file for all game versions; file_id verified' },
   { key: 'workshop-framework', author: 'kinggath', name: 'Workshop Framework', modIds: [35004], installerBlocking: false,
-    // Variant-pinned (v0.3.29, live testing: the prior
+    // Variant-pinned (an earlier build, live testing: the prior
     // 'one file for all versions' ruling is superseded. WSFW
     // 2.5.0a updated wsfw_identifier.dll to Fallout 4 1.11.240
     // (AE); on an NG 1.10.984 copy, 2.6.1 produced the F4SE
@@ -512,7 +512,7 @@ const REQUIRED_FO4_MODS = [
 // the Fallout 34 game in Vortex — never send the user to switch to
 // the source game. So each installs as a normal Fallout 34 profile
 // mod and gets mod type f34-fo3-source / f34-fnv-source.
-// v0.5.10 (prerequisite nesting): staging contents nest under
+// an earlier build (prerequisite nesting): staging contents nest under
 // 'Source Files' like converted mods' kept originals, file-overridden
 // so NOTHING deploys loose (not into dedicated FO4 Data, not into
 // source Data). The installer/converter still read them from source
@@ -533,13 +533,13 @@ const REQUIRED_SOURCE_MODS = [
   { key: 'src-street-lights', author: 'SpeedyB64 and RW2112', game: 'fallout3', modType: 'f34-fo3-source', label: 'Fallout 3', name: 'Street Lights', modId: 8069, fileId: 72840, exactVersion: '2.0', plugins: ['StreetLights*.esm', 'StreetLights*.esp'] },
 ];
 const SOURCE_MOD_TYPES = ['f34-fo3-source', 'f34-fnv-source'];
-// v0.3.55: prerequisite source mods keep original files in staging
+// an earlier build: prerequisite source mods keep original files in staging
 // (installer bakes converted copy into base mod) — label the folder
 // so Open in File Manager is not a mystery. Converted user mods can
 // keep originals in a 'Source Files' subfolder (setting, default on
 // for recovery); that subfolder is excluded from deployment (Vortex
 // file overrides + manifest reconcile), load order, plugin evidence,
-// hashing, and converter input. v0.5.10: prerequisite source mods
+// hashing, and converter input. an earlier build: prerequisite source mods
 // nest under 'Source Files' unconditionally (not the keep-originals
 // setting — their originals ARE the mod), with the same deployment
 // exclusion; only their evidence scan looks inside (see
@@ -588,7 +588,7 @@ function ensurePrerequisiteReadmes(described, fsx) {
         f.writeFileSync(target, text);
         written.push(desc.id);
       }
-      // v0.6.26 redundant-warning fix: Vortex reportRedundant
+      // an earlier build redundant-warning fix: Vortex reportRedundant
       // flags enabled mods with no deployed files; prerequisite
       // originals are ignoreDeploy-excluded, so all five read
       // redundant. A unique marker per prerequisite deploys to
@@ -634,7 +634,7 @@ function listRelativeFiles(dir, fsx) {
 // evidence = verified plugin filename globs only (installer
 // payload/known_mods/perks scan, live base staging). Entries
 // without a known plugin filename rely on Nexus identity alone;
-// never invent evidence. v0.3.44: evidence in base staging,
+// never invent evidence. an earlier build: evidence in base staging,
 // dedicated Data, or an enabled mod's staging (converted
 // plugins) marks Present even when the mod arrived via the
 // installer rather than as a Vortex mod with Nexus identity
@@ -676,14 +676,14 @@ const OPTIONAL_BUT_RECOMMENDED_MODS = [
 // (type 'collection', staging folder holding collection.json),
 // uninstalled (disabled) in each profile until the user installs it
 // from the Collections tab. Required mods are phase 0, recommended
-// mods phase 0 too (v0.6.21: a phase-1 recommends rule is a
+// mods phase 0 too (an earlier build: a phase-1 recommends rule is a
 // regular install phase Vortex walks before the review popup;
 // log 2026-12-16: missing=1, then all 7 recommended downloads
 // started as phase 1, popup click later gathered count=0);
 // sources span fallout4 / fallout3 / newvegas
-// domains. v0.5.0 ruling: ONE collection, simply named
+// domains. an earlier build ruling: ONE collection, simply named
 // "Fallout 34 Prerequisites", containing the correct mod versions
-// for the detected game version. The v0.4.3-v0.4.16 side-by-side
+// for the detected game version. The earlier builds side-by-side
 // OG/NG/AE testing collections and their toggle are removed;
 // existing testing collection mods are cleaned up on registration.
 // Manifest shape: Vortex collection.json { info, mods, modRules,
@@ -692,8 +692,8 @@ const OPTIONAL_BUT_RECOMMENDED_MODS = [
 // updatePolicy } }.
 const COLLECTION_MOD_ID = 'Fallout 34 Collection';
 const COLLECTION_NAME = 'Fallout 34 Prerequisites';
-// Legacy testing collection mod ids (v0.4.3-v0.4.16), removed on
-// registration in v0.5.0. Exact ids only, and only when the mod is
+// Legacy testing collection mod ids (earlier builds), removed on
+// registration in an earlier build. Exact ids only, and only when the mod is
 // recognisably one of ours (collection type / f34Collection flag).
 const LEGACY_TESTING_COLLECTION_MOD_IDS = [
   'Fallout 34 Collection OG',
@@ -719,7 +719,7 @@ function collectionModEntry(name, domainName, modId, fileId, optional,
   phase, exactVersion, author, updatePolicy, logicalFileName) {
   const entry = {
     name,
-    // v0.7.18: player collections carry the creator's local mod
+    // an earlier build: player collections carry the creator's local mod
     // id as logicalFileName (native manifest field). Prerequisites
     // calls pass nothing, so its manifest is unchanged.
     ...(logicalFileName ? { logicalFileName } : {}),
@@ -753,7 +753,7 @@ function collectionModEntry(name, domainName, modId, fileId, optional,
   return entry;
 }
 
-// v0.4.9: no per-mod instructions. ShatterPro0f live .4.8: the per-mod
+// an earlier build: no per-mod instructions. ShatterPro0f live an earlier build: the per-mod
 // list duplicates the Mods tab. Vortex CollectionInstructions.tsx
 // (source-checked) skips rules whose extra.instructions is empty,
 // so clearing it removes the Required/Optional instruction tables
@@ -779,7 +779,7 @@ function buildCollectionManifest(fo4Version, optionalSelected) {
       m.name, m.game, m.modId, m.fileId || 0, false, 0,
       m.exactVersion || '', m.author));
   });
-  // v0.7.34: pinned dependencies of required mods and pinned
+  // an earlier build: pinned dependencies of required mods and pinned
   // prerequisites of ticked optional components are Required
   // collection entries, so native Resume installs them too.
   // Unpinned closure entries stay on the base-mod rule / Check
@@ -813,11 +813,11 @@ function buildCollectionManifest(fo4Version, optionalSelected) {
     if (!m.modId) return;
     const fileId = (m.fileIdByRuntime
       && m.fileIdByRuntime[runtime.key]) || m.fileId || 0;
-    // v0.6.16: native Vortex collection behaviour (ruling:
+    // an earlier build: native Vortex collection behaviour (ruling:
     // stop after required and confirm optional mods, like any
     // other collection). Recommended mods carry the native
     // optional/recommends tag (transformCollection:
-    // type = mod.optional ? 'recommends' : 'requires') and
+    // type = mod.optional ? 'recommends': 'requires') and
     // generated rules are undecided (no ignored flag), so
     // status starts "Not installed" (reconstructModStatus:
     // pending + recommends). InstallDriver installs required
@@ -837,7 +837,7 @@ function buildCollectionManifest(fo4Version, optionalSelected) {
     info: {
       author: 'ShatterPro0f',
       // authorUrl is REQUIRED by Vortex's ICollectionInfo schema;
-      // omitting it (v0.4.0) invalidated the whole manifest and
+      // omitting it  invalidated the whole manifest and
       // the Collections detail Mods list rendered empty.
       authorUrl: '',
       name: COLLECTION_NAME,
@@ -887,7 +887,7 @@ function buildCollectionManifest(fo4Version, optionalSelected) {
     modRules: [],
     plugins: [],
     // pluginRules is an OBJECT { plugins, groups } in Vortex's
-    // schema, not an array; [] (v0.4.0) also invalidated it.
+    // schema, not an array; []  also invalidated it.
     pluginRules: { plugins: [], groups: [] },
   };
 }
@@ -902,11 +902,11 @@ function collectionManifestJson(fo4Version, optionalSelected) {
 // must carry equivalent rules or the list is empty. Reference repo
 // ids are strings with fileId only when pinned (see dependencyRules).
 
-// v0.4.15/.16: per-mod Nexus detail data for collection rows.
+// an earlier build/.16: per-mod Nexus detail data for collection rows.
 // CollectionModDetails (Vortex source) builds the uploader link as
 // nexusmods.com/users/<uploaderId> from local attributes, which for
 // a local collection are rule.extra spread verbatim -- for EVERY
-// row, installed or pending (live .4.14: all rows, installed
+// row, installed or pending (live an earlier build: all rows, installed
 // included, opened /users/undefined because extra carried the
 // uploader NAME but no uploaderId, and a local collection has no
 // remote revision to fall back to). Same attributes feed the
@@ -962,7 +962,7 @@ function collectionRules(desc) {
     const pinned = !!m.source.fileId;
     // Rule shape mirrors Vortex collectionModToRule
     // (collections/util/transformCollection.ts, source-checked
-    // v0.4.13): reference.gameId is the Vortex game id
+    // an earlier build): reference.gameId is the Vortex game id
     // (convertGameIdReverse: newvegas domain -> falloutnv),
     // repo ids are strings with campaign 'collection', phase is
     // top-level on the rule, extra carries author/version/url/
@@ -971,8 +971,8 @@ function collectionRules(desc) {
     // browse hint unshifts a page-scrape lookup result ahead of
     // the Nexus repo lookup in gatherDependenciesGraph, so
     // Install would browse the mod page instead of downloading
-    // the pinned file (live .4.12 pending rows had no usable
-    // download/info). v0.5.3: every collection entry is pinned
+    // the pinned file (live an earlier build pending rows had no usable
+    // download/info). an earlier build: every collection entry is pinned
     // (REACTOR/Upscaling per-runtime/Vivid Weathers/Weather
     // Synergy/Buffout OG/Addictol AE file links supplied
     // 2026-12-15), so no collection rule carries a browse hint
@@ -984,7 +984,7 @@ function collectionRules(desc) {
       // Tag unique per runtime + pinned file: Vortex testModReference
       // returns true on a tag match without checking repo/fileId/
       // version at all, so a tag shared across OG/NG/AE let one
-      // runtime's install satisfy every collection (live .4.11).
+      // runtime's install satisfy every collection (live an earlier build).
       tag: `f34-collection-${runtimeKey}-${m.domainName}`
         + `-${m.source.modId}-${m.source.fileId || 'latest'}`,
     };
@@ -995,10 +995,10 @@ function collectionRules(desc) {
         fileId: String(m.source.fileId),
         campaign: 'collection',
       };
-      // Strict approval (v0.4.12): NO fuzzy versionMatch on pinned
+      // Strict approval: NO fuzzy versionMatch on pinned
       // entries. isFuzzyVersion('*') is true, and testRef then skips
       // the repo fileId comparison, so ANY file from the same mod
-      // page satisfied the rule (live .4.11). An exact version
+      // page satisfied the rule (live an earlier build). An exact version
       // string, or no versionMatch at all, is non-fuzzy: testRef
       // returns repo.fileId === installed fileId, definitively.
       // Detail Version column for a pending row reads
@@ -1011,11 +1011,11 @@ function collectionRules(desc) {
       reference.versionMatch = '*';
     }
     return {
-      // v0.6.16: native tag -- required = requires,
+      // an earlier build: native tag -- required = requires,
       // recommended = recommends, phase 0 like required:
       // Vortex holds recommends for its review popup; giving
       // them phase 1 made them a regular phase walked before
-      // the popup (live log 2026-12-16, v0.6.20).
+      // the popup (live log 2026-12-16, an earlier build).
       // No ignored flag: undecided, status Not installed.
       // InstallDriver stops after required mods and its
       // review popup asks about the optional mods; only the
@@ -1028,7 +1028,7 @@ function collectionRules(desc) {
       extra: (() => {
         // Row attributes are rule.extra spread verbatim
         // (modFromRule) for pending AND installed rows alike.
-        // v0.4.14 carried uploader name only, so the detail
+        // an earlier build carried uploader name only, so the detail
         // pane built nexusmods.com/users/undefined for every
         // row. Carry the verified uploader account + numeric
         // uploaderId, picture and summary (COLLECTION_MOD_DETAILS)
@@ -1054,12 +1054,12 @@ function collectionRules(desc) {
           } : {}),
           modId: m.source.modId,
           gameId: reference.gameId,
-          // v0.5.4 Origin column in collection Mods list: row
+          // an earlier build Origin column in collection Mods list: row
           // attributes are rule.extra spread verbatim, so stamp
           // origin here; calc reads it (fallback reference.gameId).
           f34Origin: m.domainName === 'fallout3' ? 'fo3'
             : m.domainName === 'newvegas' ? 'fnv' : 'fo4',
-          // v0.5.5 short labels (FO3/NV/FO4) so Origin column
+          // an earlier build short labels (FO3/NV/FO4) so Origin column
           // stays one line at its default width (live screenshot:
           // 'Fallout New Vegas' and 'Fallout 34' wrapped).
           f34OriginLabel: m.domainName === 'fallout3' ? 'FO3'
@@ -1077,7 +1077,7 @@ function collectionRules(desc) {
 }
 
 
-// v0.6.4: collection Resume re-downloaded already-installed
+// an earlier build: collection Resume re-downloaded already-installed
 // (disabled) members and installed duplicate variants (live
 // second-profile test: F4SE 0.7.2 ()-, FallUI 2.2.1 (default)-).
 // Normal Vortex behaviour is to reuse an exact installed copy and
@@ -1124,7 +1124,7 @@ function collectionMembers(desc) {
     ambiguousVersion: m.source.modId === 99130,
   })).filter((m) => m.modId && m.fileId && m.tag);
 }
-// v0.6.13 setup gate (live AE setup): deploying between the
+// an earlier build setup gate (live AE setup): deploying between the
 // collection's required and recommended phases started the
 // hours-long base conversion before setup/mod list was finished.
 // Base conversion is an explicit step, never a deployment side
@@ -1226,7 +1226,7 @@ function downloadUrlEvidence(download) {
     .flatMap((v) => (Array.isArray(v) ? v : [v]))
     .filter(Boolean).map(String);
 }
-// internal build v0.7.36: external (direct/browse/manual) members have no Nexus
+// an earlier build: external (direct/browse/manual) members have no Nexus
 // ids to match on. Evidence, strongest first: the creator's local
 // id/logical file name is this mod's id or logicalFileName, the
 // archive stem matches, the download URL is the manifest URL, or
@@ -1420,7 +1420,7 @@ function stampCollectionMemberIdentity(api, descIn, membersIn) {
         if (changed) result.mods.push(mod.id);
       }
       // Tag the archive itself too, and repair its game list.
-      // internal build v0.7.36 root cause (live import 2026-12-18): Vortex
+      // an earlier build root cause (live import 2026-12-18): Vortex
       // findDownloadByRef first requires download.game to
       // include reference.gameId (the SOURCE game), and only
       // then tests the tag. Routed downloads were moved under
@@ -1491,9 +1491,9 @@ function stampCollectionMemberIdentity(api, descIn, membersIn) {
 // collection.json. attributes.collection is NOT the manifest: in
 // Vortex source it is a small config object
 // ({ collectionConfig, installMode, includedTools, rule }).
-// v0.4.4 stored the whole manifest there and the collection
+// an earlier build stored the whole manifest there and the collection
 // vanished from the Collections tab live. Never set it; clear any
-// stale value left by v0.4.4 during refresh below.
+// stale value left by an earlier build during refresh below.
 function collectionAttributes(desc, dir) {
   const manifest = buildCollectionManifest(
     desc.version, desc.optionalSelected);
@@ -1503,7 +1503,7 @@ function collectionAttributes(desc, dir) {
     // Detail 'Curated by' reads attributes.uploader, not author
     // (Vortex CollectionOverview.tsx, source-checked 2026-12-15).
     uploader: 'ShatterPro0f',
-    // v0.6.5: locally generated, not a Nexus mod. Without a
+    // an earlier build: locally generated, not a Nexus mod. Without a
     // source Vortex flags the row with a warning triangle in
     // the Version column (live screenshot); 'other' is the
     // native non-Nexus source and clears it. Version tracks
@@ -1518,7 +1518,7 @@ function collectionAttributes(desc, dir) {
     f34Collection: true,
   };
 }
-// v0.5.10: Resume did nothing live. Source-checked (Vortex HEAD
+// an earlier build: Resume did nothing live. Source-checked (Vortex HEAD
 // 87eb8e9): Collections resume -> resume-collection handler ->
 // InstallDriver.start(), which silently returns when
 // collection.archiveId === undefined (query/start/startImpl all
@@ -1713,7 +1713,7 @@ function resolveCollectionDownloadId(api, existingMod) {
 }
 // Generate/refresh the collection archive in the Fallout 34
 // downloads folder and make sure a real download record exists
-// for it. Returns { archiveId, ... }; archiveId is '' when the
+// for it. Returns { archiveId,... }; archiveId is '' when the
 // downloads folder is unknown or the write fails, in which case
 // collection registration continues without it (listing must
 // never break) and the next registration retries.
@@ -1810,7 +1810,7 @@ async function ensureOneCollection(api, profile, desc, settings, fo4Version) {
     let current = '';
     try { current = nodeFs.readFileSync(manifestPath, 'utf8'); }
     catch (err) { /* first generation */ }
-    // Force rewrite every registration: stale .4.0 manifest must
+    // Force rewrite every registration: stale an earlier build manifest must
     // never survive an extension update.
     nodeFs.writeFileSync(manifestPath, json);
     wrote = current !== json;
@@ -1832,7 +1832,7 @@ async function ensureOneCollection(api, profile, desc, settings, fo4Version) {
     return { registered: false, reason: 'write-failed' };
   }
   const mods = (((api.getState().persistent || {}).mods || {})[GAME_ID]) || {};
-  // v0.5.10: real collection archive + download record, and the
+  // an earlier build: real collection archive + download record, and the
   // mod's archiveId pointing at it -- without archiveId the
   // Collections Resume button silently does nothing
   // (InstallDriver.start gate). Repairs collections registered
@@ -1878,7 +1878,7 @@ async function ensureOneCollection(api, profile, desc, settings, fo4Version) {
     }
     if (actions && typeof actions.setModAttribute === 'function') {
       const attrs = mods[desc.modId].attributes || {};
-      // Clear the wrong-shaped v0.4.4 manifest attribute first;
+      // Clear the wrong-shaped an earlier build manifest attribute first;
       // it hid the collection from the Collections tab.
       if (attrs.collection !== undefined
         && attrs.collection
@@ -1895,10 +1895,10 @@ async function ensureOneCollection(api, profile, desc, settings, fo4Version) {
             err);
         }
       }
-      // v0.4.6: revisionNumber without collectionSlug/revisionId
+      // an earlier build: revisionNumber without collectionSlug/revisionId
       // makes StartPage.updateSorted call getRevisionInfo(undefined,
       // undefined, 1); its rejection empties the whole Added list
-      // (live .4.5: mod present disabled, Collections tab empty).
+      // (live an earlier build: mod present disabled, Collections tab empty).
       // Local generated collections carry NO revision attributes.
       ['revisionNumber', 'revisionId', 'collectionSlug',
         'collectionId'].forEach((k) => {
@@ -1967,8 +1967,8 @@ async function ensureOneCollection(api, profile, desc, settings, fo4Version) {
           });
       }
       // Replace changed rules, not just add missing: a stale rule
-      // keeps its old type forever otherwise (e.g. the v0.6.12-
-      // v0.6.14 requires rules would keep recommended mods
+      // keeps its old type forever otherwise (e.g. the an earlier build-
+      // an earlier build requires rules would keep recommended mods
       // labelled Required). Preserve fields Vortex itself
       // writes onto rules (extra.fileName from augmentRules)
       // and never churn an unchanged rule: replacing rules
@@ -1976,13 +1976,13 @@ async function ensureOneCollection(api, profile, desc, settings, fo4Version) {
       // prompt freeze and return (live AE setup), because
       // InstallDriver.installRecommended persists ignored:false
       // on the rule when "Install optional mods" is clicked and
-      // a sync that wiped it resurrected the skip. v0.6.16
+      // a sync that wiped it resurrected the skip. an earlier build
       // native flow: ignored:true (user chose No Thanks, or
       // Vortex skipped undecided optionals for this session)
-      // is preserved. A stale ignored:false left by v0.6.15's
+      // is preserved. A stale ignored:false left by an earlier build's
       // auto-selection is reset to ignored:true (deselected)
       // here at registration, NOT cleared to undecided:
-      // v0.6.16 cleared it and live AE setup still queued the
+      // an earlier build cleared it and live AE setup still queued the
       // recommended mods' free-user download prompts (17-23
       // of 23) before the collection-complete popup, because
       // a resumed/paused session keeps its earlier selection
@@ -1996,7 +1996,7 @@ async function ensureOneCollection(api, profile, desc, settings, fo4Version) {
       // Ignored until the popup. A session already paused
       // with optionals queued must be cancelled and resumed
       // fresh for this to take effect.
-      // v0.6.20 (source-checked against Vortex InstallDriver):
+      // an earlier build (source-checked against Vortex InstallDriver):
       // a Resume keeps the earlier optional selection
       // (isResume skips the fresh-install reset), and the
       // driver's poll queues every selected optional during
@@ -2008,7 +2008,7 @@ async function ensureOneCollection(api, profile, desc, settings, fo4Version) {
       // (session status 'downloading' is neither 'pending'
       // for driveSelectedOptionals nor 'downloaded' for the
       // optional phase, so nothing ever installed and the
-      // popup looped). The v0.6.18 one-time migration could
+      // popup looped). The an earlier build one-time migration could
       // not fix a selection persisted after it ran. Standing
       // rule instead: at registration (game/profile
       // activation, before any Resume) reset a persisted
@@ -2052,7 +2052,7 @@ async function ensureOneCollection(api, profile, desc, settings, fo4Version) {
       log('warn', 'fallout34: collection rules sync failed', err);
     }
   }
-  // v0.6.4: stamp collection identity onto exact installed
+  // an earlier build: stamp collection identity onto exact installed
   // members/archives so Resume enables/reuses them instead of
   // re-downloading duplicate variants. Silent, no popup.
   stampCollectionMemberIdentity(api, desc);
@@ -2092,7 +2092,7 @@ async function ensureOneCollection(api, profile, desc, settings, fo4Version) {
     downloadRefreshed: !!archive.refreshedRecord };
 }
 
-// v0.5.0 cleanup: remove the v0.4.3-v0.4.16 OG/NG/AE testing
+// an earlier build cleanup: remove the earlier builds OG/NG/AE testing
 // collection mods, their generated staging folders, their
 // per-profile registration records, and the retired testing
 // toggle setting. Only exact legacy ids recognisably ours
@@ -2242,7 +2242,7 @@ async function ensureCollectionRegistration(api, profile) {
 //   native sharing is Nexus-upload-only and there is no Nexus
 //   fallout34 domain. No custom capture preview/toggles remain.
 //
-// Collection setup wizard (v0.7.4): Vortex's Workshop Create
+// Collection setup wizard: Vortex's Workshop Create
 // dialog has no extension hook for a fourth option (the
 // collections extension is absent from the sparse source clone;
 // the recorded v2.10.1 source-check in DESIGN.md lists create
@@ -2250,7 +2250,7 @@ async function ensureCollectionRegistration(api, profile) {
 // are registerAction / showDialog / registerCollectionFeature).
 // The wizard therefore opens from the closest native surfaces:
 // a Collections action on the Workshop Create card, and the
-// Workshop Fallout 34 edit tab button (v0.7.5: no collection
+// Workshop Fallout 34 edit tab button (an earlier build: no collection
 // entry points on the Fallout 34 tab — Collections features
 // live in the Collections tab only). The three native Workshop create options are
 // untouched. The wizard only pre-configures a new editable
@@ -2282,7 +2282,7 @@ function originShortForDomain(domainName) {
   return domainName === 'fallout3' ? 'FO3'
     : domainName === 'newvegas' ? 'NV' : 'FO4';
 }
-// v0.7.20: an exact creator policy must never be encoded as
+// an earlier build: an exact creator policy must never be encoded as
 // Vortex's '*' (Latest). A real version string is carried where
 // capture/download metadata proves one; where none is known the
 // versionMatch is omitted (native Exact display/matching), never
@@ -2299,7 +2299,7 @@ function versionMatchForPolicy(policy, version) {
   if (policy === 'exact') return exact;
   return '';
 }
-// --- Collection setup wizard settings (v0.7.4) ---
+// --- Collection setup wizard settings  ---
 // Creator choices from the wizard. Defaults are the settled
 // rulings: base mod + Prerequisites and optional-component
 // prerequisites excluded, disabled mods and other collections
@@ -2397,10 +2397,10 @@ function externalEntryTag(collectionName, domainName, name, url) {
     + `${userCollectionSlug(collectionName)}-external-${domainName}-`
     + `${userCollectionSlug(name)}-${hash.toString(16)}`;
 }
-// --- Nexus identity recovery for collection capture (v0.7.2) ---
+// --- Nexus identity recovery for collection capture  ---
 // A creator's mods came from Nexus, so the link is almost always
 // still on disk somewhere: attributes, the download record, the
-// kept originals under 'Source Files', a .meta/FOMOD file, the
+// kept originals under 'Source Files', a.meta/FOMOD file, the
 // archive in a download folder, or the Nexus archive filename
 // itself. Recover from all of those before calling a mod unknown;
 // never guess through a conflict or an ambiguous filename.
@@ -2967,9 +2967,9 @@ function downloadDirListing(dir) {
   }
   return [...names];
 }
-// A matching archive (or its .meta) still sitting in a Vortex
+// A matching archive (or its.meta) still sitting in a Vortex
 // download folder: the folder itself proves the domain, the
-// Nexus filename proves the mod id, a .meta can prove the file.
+// Nexus filename proves the mod id, a.meta can prove the file.
 function identityEvidenceInDownloadDirs(api, desc) {
   const mod = (desc && desc.mod) || {};
   const attrs = mod.attributes || {};
@@ -3122,7 +3122,7 @@ function isPrerequisiteSeedMod(id, mod, optionalSelected) {
     .some((req) => req.modId && req.modId === modId
       && domainOk(req.domain));
 }
-// v0.7.33 closure: ticked optional components are present in the
+// an earlier build closure: ticked optional components are present in the
 // main Fallout 34 mod, so their prerequisites -- and everything
 // those prerequisites themselves require -- must install/enable
 // with Install required mods on a fresh profile. Catalog entries
@@ -3235,9 +3235,9 @@ function transitivePrerequisiteEntries(modsById, profile,
 // and dependency mods of the required set. With the wizard
 // exclusion on, none of it is carried by a player collection --
 // recipients install Prerequisites first and make their own
-// recommended choices there (v0.7.29: recommended entries and
+// recommended choices there (an earlier build: recommended entries and
 // PPPL/pbt previously leaked through).
-// v0.7.30 (live test): the Mods Collection column is the ground
+// an earlier build (live test): the Mods Collection column is the ground
 // truth -- a mod showing "Fallout 34 Prerequisites" (or
 // "F34 Test Collection +1") is a prerequisite member whatever
 // the catalogs say. Derive membership from the actual
@@ -3250,7 +3250,7 @@ function transitivePrerequisiteEntries(modsById, profile,
 // neither is a direct Prerequisites rule or catalog entry, yet
 // both display as Prerequisites members) classify correctly,
 // and any future member/dependency is covered without a
-// catalog edit. v0.7.31 also seeds base-mod rules (below).
+// catalog edit. an earlier build also seeds base-mod rules (below).
 // Catalog checks remain as fallback for copies whose
 // collection/base registration is absent/stale.
 function prerequisiteCollectionMembership(described, downloads) {
@@ -3306,7 +3306,7 @@ function prerequisiteCollectionMembership(described, downloads) {
     ((collection.mod || {}).rules || [])
       .forEach((rule) => addRule(rule, 'universal'));
   }
-  // v0.7.31 : optional components are baked into the base
+  // an earlier build: optional components are baked into the base
   // mod, so their prerequisites are rules ON the base mod.
   // Seed from every base-mod requires/recommends rule too --
   // required prerequisites and ticked optional-component
@@ -3450,7 +3450,7 @@ function portableModReference(entry) {
 // creation defaults. External entries already set through the
 // native Workshop Source column arrive in the selection map and
 // are preserved; the wizard itself asks no source questions
-// (v0.7.23, as close to normal Vortex as possible).
+// (an earlier build, as close to normal Vortex as possible).
 function captureUserCollection(input) {
   const o = input || {};
   const described = o.described || [];
@@ -3779,7 +3779,7 @@ function externalCollectionModEntry(entry) {
     phase: entry.phase || 0,
     // Lets the exporter find the creator's local mod again;
     // Vortex collection rules carry this as reference
-    // .logicalFileName.
+    //.logicalFileName.
     logicalFileName: entry.localId || entry.name,
     ...(external && external.instructions
       ? { instructions: external.instructions } : {}),
@@ -4045,7 +4045,7 @@ function parseUserCollectionImport(buffer) {
   return { manifest, gameart, sourceKind: 'zip' };
 }
 
-// --- Collection art (v0.7.24 ) ---
+// --- Collection art (an earlier build) ---
 // Default is grey / no custom art. Only art the creator sets in
 // the Fallout 34 tab art editor (464x580, compressed JPEG) is
 // stored, in the collection staging folder as gameart.jpg, and
@@ -4053,7 +4053,7 @@ function parseUserCollectionImport(buffer) {
 // longer stamped onto player collections.
 const COLLECTION_ART_WIDTH = 464;
 const COLLECTION_ART_HEIGHT = 580;
-// Industry-standard crop model (v0.7.28): fixed frame, image
+// Industry-standard crop model: fixed frame, image
 // cover-fits at zoom 1, offsets are image top-left in canvas
 // coordinates and always clamp so the frame stays covered.
 function clampCollectionArtCrop(imgWidth, imgHeight, zoom,
@@ -4286,13 +4286,13 @@ function workshopRuleUpdatePolicy(rule) {
   const ref = (rule && rule.reference) || {};
   const policy = extra.updatePolicy
     || (extra.source && extra.source.updatePolicy) || '';
-  // v0.7.26 (live test): an authoring rule (reference.id) is the
+  // an earlier build (live test): an authoring rule (reference.id) is the
   // native Mods-tab edit surface. Its versionMatch is the
   // creator's current choice and wins over the wizard policy
   // stamped in extra at create/update time; otherwise the
   // restart repair re-applied wizard exact over a native
   // Latest edit. Portable/recipient rules keep extra policy
-  // first so the pre-v0.7.20 stale-'*' repair still works.
+  // first so the earlier stale-'*' repair still works.
   if (ref.id) {
     return nativeVersionMatchPolicy(ref)
       || (['exact', 'latest', 'prefer'].includes(policy)
@@ -4338,7 +4338,7 @@ function workshopCollectionSelection(collection, described, downloads) {
     || {}).collection || {};
   ((collection && collection.rules) || []).forEach((rule) => {
     if (!rule || !['requires', 'recommends'].includes(rule.type)) return;
-    // v0.7.26 audit: native Source/Instructions edits live in
+    // an earlier build audit: native Source/Instructions edits live in
     // attributes.collection keyed by local id and are
     // authoritative over rule downloadHint/extra copies.
     const ruleLocalId = rule.reference && rule.reference.id;
@@ -4555,7 +4555,7 @@ function stampRecoveredIdentities(api, capture) {
   });
   return stamped;
 }
-// v0.7.32 export UX: native Vortex api.selectDir folder
+// an earlier build export UX: native Vortex api.selectDir folder
 // picker (IExtensionApi.selectDir -> Electron openDirectory),
 // defaulting to Downloads; cancelling exports nothing.
 // Notification action uses Electron shell.showItemInFolder,
@@ -4657,7 +4657,7 @@ function exportWorkshopCollection(api, collectionId, opts) {
     return { ok: false, reason: 'no-eligible-mods', capture };
   }
   const manifest = buildUserCollectionManifest(capture, meta);
-  // v0.7.24: default grey/no custom art. Only creator-set art
+  // an earlier build: default grey/no custom art. Only creator-set art
   // from the Fallout 34 tab editor travels in the export.
   const staging = stagingPath(api);
   const customArt = staging
@@ -4684,7 +4684,7 @@ function exportWorkshopCollection(api, collectionId, opts) {
     suffix += 1;
   }
   nodeFs.writeFileSync(filePath, bytes);
-  // v0.7.32 : concise notification, no long path or
+  // an earlier build: concise notification, no long path or
   // recipient instructions; Open file location reveals zip.
   api.sendNotification({
     id: 'fallout34-collection-export', type: 'success',
@@ -4706,7 +4706,7 @@ function exportWorkshopCollection(api, collectionId, opts) {
     size: bytes.length };
 }
 
-// v0.7.18 (live 2026-12-17, wizard collection badge 13 / Mods
+// an earlier build (live 2026-12-17, wizard collection badge 13 / Mods
 // list empty): native ModsEditPage generateEntries drops a rule
 // when findModByRef fails AND reference.id/idHint are absent.
 // Cross-game FO3/FNV references fail findModByRef on the creator's
@@ -4762,7 +4762,7 @@ function installedCollectionIdentities(api) {
       };
     });
 }
-// Repair collections created/imported before v0.7.18 (and upgrade
+// Repair collections created/imported before an earlier build (and upgrade
 // a tag fallback once the mod is installed): fill/upgrade only
 // missing or tag-derived idHints on our own user-collection
 // rules; a real local idHint is never overwritten. Idempotent:
@@ -4777,7 +4777,7 @@ function editableCollectionConfig(manifest, rules) {
     collectionConfig: (manifest && manifest.collectionConfig) || {
       recommendNewProfile: true, referenceTagScheme: 'v1' },
     // Native Edit Collection > Collection Instructions reads
-    // attributes.collection.installInstructions (v0.7.21);
+    // attributes.collection.installInstructions;
     // attributes.installInstructions is the recipient/view copy.
     installInstructions: (manifest && manifest.info
       && manifest.info.installInstructions) || '',
@@ -4802,15 +4802,15 @@ function editableCollectionConfig(manifest, rules) {
 function mergeEditableCollectionConfig(existing, defaults, opts) {
   if (!existing || typeof existing !== 'object'
     || existing.mods || existing.info) return defaults;
-  // Existing native config is authoritative (v0.7.26 audit):
-  // unknown native keys (includedTools, rule, ...) survive so
+  // Existing native config is authoritative (an earlier build audit):
+  // unknown native keys (includedTools, rule,...) survive so
   // repair is idempotent instead of churning configs:1 on
   // every activation (live log 2026-12-18).
   const merged = { ...existing, ...defaults,
     collectionConfig: existing.collectionConfig
       || defaults.collectionConfig,
     // Creator edits in the native instructions tab win; an
-    // absent field (pre-v0.7.21 config) repairs from defaults.
+    // absent field (earlier config) repairs from defaults.
     // Wizard update forces its chosen template text.
     installInstructions: (opts && opts.forceInstallInstructions)
       ? defaults.installInstructions
@@ -4824,7 +4824,7 @@ function mergeEditableCollectionConfig(existing, defaults, opts) {
         ...((existing[key] && typeof existing[key] === 'object')
           ? existing[key] : {}) };
     });
-  // No external-source force (v0.7.26): an existing native
+  // No external-source force: an existing native
   // Source edit wins over rule-derived defaults, exactly like
   // installMode/instructions/saveEdits above. Defaults only
   // fill ids the native config has never recorded.
@@ -4856,7 +4856,7 @@ function authoringRuleFromPortable(rule, local, installedById) {
   // Authoring rules: preserve the native versionMatch exactly
   // (Latest '*', exact string, prefer, or absent) — repair
   // must never re-apply wizard policy over a Mods-tab edit.
-  // Portable rules: exact/prefer replace a stale pre-v0.7.20
+  // Portable rules: exact/prefer replace a stale earlier
   // '*'; latest writes '*'.
   const versionMatch = ref.id
     ? (ref.versionMatch || undefined)
@@ -4953,7 +4953,7 @@ function syncUserCollectionRuleIdHints(api) {
           }
         }
       }
-      // internal build v0.7.36: a Required member is mandatory; an ignored
+      // an earlier build: a Required member is mandatory; an ignored
       // flag left by a cancelled/failed Resume filters the
       // rule out of every later Resume (status Ignored
       // forever, live 2026-12-18). Clear it, like the
@@ -4986,7 +4986,7 @@ function syncUserCollectionRuleIdHints(api) {
       }
     }
   });
-  // internal build v0.7.36: repair pre-existing copies for collections
+  // an earlier build: repair pre-existing copies for collections
   // imported before external/latest stamping existed. Members
   // derive from the rules themselves, so no re-import is
   // needed: tag the installed mod + archive and restore the
@@ -5072,7 +5072,7 @@ function userCollectionRules(manifest, installed, opts) {
       description: m.name,
       gameId,
       tag,
-      // v0.7.18: see matchInstalledCollectionIdentity. The
+      // an earlier build: see matchInstalledCollectionIdentity. The
       // creator's local id travels in the manifest as
       // logicalFileName, but is only used as idHint when this
       // machine's installed identity proves the match; an
@@ -5165,7 +5165,7 @@ function userCollectionRules(manifest, installed, opts) {
 }
 function userCollectionMembers(manifest) {
   const name = ((manifest.info || {}).name) || 'collection';
-  // internal build v0.7.36: EVERY member, not only pinned Nexus ones. Latest
+  // an earlier build: EVERY member, not only pinned Nexus ones. Latest
   // Nexus and external direct/browse/manual members were never
   // stamped, so Resume treated pre-existing copies as absent
   // and downloaded duplicates (live import 2026-12-18).
@@ -5576,7 +5576,7 @@ async function registerUserCollection(api, manifest, opts) {
     }
     // No revision attributes: a local collection with a
     // revisionNumber but no slug/id empties the Collections tab
-    // (v0.4.6 lesson from the Prerequisites collection).
+    // (an earlier build lesson from the Prerequisites collection).
     ['revisionNumber', 'revisionId', 'collectionSlug',
       'collectionId'].forEach((k) => {
       if (attrs[k] !== undefined) {
@@ -5664,7 +5664,7 @@ async function registerUserCollection(api, manifest, opts) {
   }
   // Disabled in the active profile on first import: installing
   // is the recipient's native Collections tab action, never a
-  // side effect of import. Non-editable (v0.7.9) so it lands in
+  // side effect of import. Non-editable  so it lands in
   // Added Collections with View/Resume like a native recipient
   // collection; clone it into Workshop there to edit.
   const profile = activeFallout34Profile(api);
@@ -5754,7 +5754,7 @@ async function importUserCollectionFromPath(api, filePath) {
       + 'on this machine after download.',
   });
   // Land the user on the imported collection in native Added
-  // Collections (v0.7.9); install stays Vortex Resume there.
+  // Collections; install stays Vortex Resume there.
   if (isFallout34Active(api) && result.modId && api.events
     && typeof api.events.emit === 'function') {
     try { api.events.emit('view-collection', result.modId); }
@@ -5763,7 +5763,7 @@ async function importUserCollectionFromPath(api, filePath) {
   return { ...result, sourceKind: parsed.sourceKind };
 }
 
-// Import entry point (v0.7.5; own window + Browse v0.7.8):
+// Import entry point (an earlier build; own window + Browse an earlier build):
 // Import was asked for as its own card/window at the beginning
 // of the Collections tab, with a paste-path line and an
 // Explorer file picker. Vortex exposes no extension API to
@@ -5840,7 +5840,7 @@ async function runCollectionImportDialog(api) {
   }
 }
 
-// --- Native Workshop support (v0.7.3) ---
+// --- Native Workshop support  ---
 // Vortex Workshop has no create/add exclusion filter, no
 // fallout34 load-order game support, and no local export/import
 // (Nexus upload only, no fallout34 domain). The pieces below add
@@ -5986,7 +5986,7 @@ function sanitizeWorkshopCollections(api, opts) {
           GAME_ID, collection.id, 'collection', config));
         result.stamped += 1;
       } else if (!nativeInstructions && instructions) {
-        // Repair pre-v0.7.21 editable collections: copy the
+        // Repair earlier editable collections: copy the
         // recipient/view text into the native edit-tab field,
         // never overwriting non-empty native creator text.
         const config = mergeEditableCollectionConfig(
@@ -5998,7 +5998,7 @@ function sanitizeWorkshopCollections(api, opts) {
           GAME_ID, collection.id, 'collection', config));
         result.stamped += 1;
       }
-      // v0.7.24: default grey/no custom art; never stamp the
+      // an earlier build: default grey/no custom art; never stamp the
       // bundled original onto a player collection. Creator-set
       // custom art (staging gameart.jpg / non-bundled png) stays.
       const stagingDir = stagingPath(api);
@@ -6246,7 +6246,7 @@ function makeWorkshopCollectionEditComponent(api, mode) {
       if (!canvas || typeof canvas.getContext !== 'function') return;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
-      // Default grey placeholder : no custom art unless set.
+      // Default grey placeholder: no custom art unless set.
       ctx.fillStyle = '#555';
       ctx.fillRect(0, 0, COLLECTION_ART_WIDTH,
         COLLECTION_ART_HEIGHT);
@@ -6456,7 +6456,7 @@ function makeWorkshopCollectionEditComponent(api, mode) {
           onClick: () => exportOne(collection.id),
         }, `Export ${((collection.attributes || {}).name)
           || collection.id}`));
-      // Art editor (v0.7.24; missing-image UI v0.7.25):
+      // Art editor (an earlier build; missing-image UI an earlier build):
       // any image in, crop/resize to the 464x580 portrait
       // frame, export writes exactly that size compressed.
       // Default is a classic missing-image grey box; the
@@ -6704,7 +6704,7 @@ function registerFallout34CollectionFeature(context, api) {
     // No priority argument in registerCollectionFeature
     // (Vortex collections/index.ts): edit tabs render in
     // registration order, so Collection Art registers first
-    // to sit left of the Fallout 34 tab (v0.7.24).
+    // to sit left of the Fallout 34 tab.
     register.call(context.optional,
       'fallout34-collection-art',
       () => Promise.resolve({}),
@@ -6729,9 +6729,9 @@ function registerFallout34CollectionFeature(context, api) {
 }
 
 
-// --- Collection setup wizard (v0.7.4) ---
+// --- Collection setup wizard  ---
 // Dialog steps only: basics/exclusions, source games/defaults,
-// instructions/art. No source step (v0.7.23): external sources
+// instructions/art. No source step: external sources
 // are set in native Workshop Source column, normal Vortex.
 // The last step creates/updates the
 // editable Workshop collection directly; per-mod required/
@@ -6786,7 +6786,7 @@ function wizardCapture(api, state, opts) {
   return { capture, described, selected };
 }
 
-// v0.7.21: wizard launched from an existing collection's
+// an earlier build: wizard launched from an existing collection's
 // Fallout 34 edit subtab updates that collection in place.
 // Workshop Create (no collectionId) still creates a new one.
 function wizardStateForCollection(api, collectionId) {
@@ -6885,12 +6885,12 @@ function updateExistingWizardCollection(api, collectionId, state) {
   const description = String(state.description || '').trim();
   const staging = stagingPath(api);
   const dir = staging ? path.join(staging, collectionId) : '';
-  // v0.7.24: preserve creator-set custom art; otherwise grey /
+  // an earlier build: preserve creator-set custom art; otherwise grey /
   // no art. The wizard no longer offers original art.
   const customArt = dir ? readCustomCollectionArt(dir) : null;
   wizard.art = customArt ? 'custom' : 'none';
   const pictureUrl = customArt ? customArt.path : '';
-  // v0.7.23 : update defaults apply across the existing
+  // an earlier build: update defaults apply across the existing
   // collection. Required/recommended and exact/latest change on
   // every dependency entry; phase, source (including native
   // Browse/Direct/Manual external entries), download hint and
@@ -7181,7 +7181,7 @@ function applyWizardDialogResult(step, result, state) {
   } else if (step === 2) {
     wizard.instructionsTemplate = input.templateCustom
       ? 'custom' : 'assumed-prerequisites';
-    // No custom field / art checkbox here (v0.7.24): existing
+    // No custom field / art checkbox here: existing
     // native-tab instructions and custom art are preserved;
     // art is edited in the Fallout 34 tab.
   }
@@ -7430,10 +7430,10 @@ function catalogEvidencePluginNames(api) {
 // Re-apply installer optional components without reconverting
 // (installer --options-only). This is how a community-plugin
 // patch such as NVSS is added after the base conversion.
-// v0.3.43: Apply must respect ticked + already-installed state.
+// an earlier build: Apply must respect ticked + already-installed state.
 // Pure planner (harness): selected = ticked ids, installed = ids with
 // evidence present. Only ticked-not-installed run.
-// v0.3.46 (live): installed components are shown ticked automatically
+// an earlier build (live): installed components are shown ticked automatically
 // (evidence/applied list), so the user never searches for which of
 // the installed ones to tick. Effective ticked set = user-ticked
 // union installed, in catalog order, unknown ids dropped. Display
@@ -7590,7 +7590,7 @@ function isRequiredSourceDescriptor(desc) {
 // originals belong in FO3/FNV Data only; if one is ever found in
 // dedicated FO4 Data it is a stray that must never enter the FO4
 // load order, plugins.txt, LOOT input, or blocked validation
-// (v0.3.26, first conversion: 8 source originals falsely
+// (an earlier build, first conversion: 8 source originals falsely
 // blocked for missing Fallout3.esm/FalloutNV.esm masters).
 function isRequiredSourcePluginName(name) {
   return REQUIRED_SOURCE_MODS.some((m) => (m.plugins || [])
@@ -7599,7 +7599,7 @@ function isRequiredSourcePluginName(name) {
 
 // ReShade: not a prerequisite (design decision — Discord reports
 // installer succeeds without it). No entry, no count, no warning.
-// v0.3.2 rule set, kept only so migration can remove those rules.
+// an earlier build rule set, kept only so migration can remove those rules.
 const LEGACY_REQUIRED_V2 = [
   { name: 'Fallout 4 Script Extender (F4SE)', modId: 42147 },
   { name: 'Address Library for F4SE Plugins', modId: 47327 },
@@ -7615,7 +7615,7 @@ function nexusModUrl(gameDomain, modId) {
   return `https://www.nexusmods.com/${gameDomain}/mods/${modId}`;
 }
 // ---------------------------------------------------------------------------
-// Central game-version detection (v0.3.5, design decision: "Add in game version
+// Central game-version detection (an earlier build, design decision: "Add in game version
 // detection and select the correct files given in the links for the
 // correct version"). One classifier drives EVERY surface — Health
 // Check entries, summary notification, native install
@@ -7772,7 +7772,7 @@ function wrongVariantDetail(mod, runtime, evidence) {
     return '';
   }
   if (mod.key === 'workshop-framework') {
-    // v0.3.29 (live testing: NG + WSFW >= 2.5 means the
+    // an earlier build (live testing: NG + WSFW >= 2.5 means the
     // AE-built wsfw_identifier.dll (2.5.0a retargeted it to
     // 1.11.240) and the F4SE incompatible-DLL warning. The DLL's
     // mere presence on NG is also wrong: 2.4.10 removed it from
@@ -7828,7 +7828,7 @@ const NG_VERSION = '1.10.984'; // one of several supported runtimes (see checkFo
 const ADDRESS_LIBRARY_NG = 'Data\\F4SE\\Plugins\\version-1-10-984-0.bin';
 
 // Required files in the dedicated FO4 folder, mirroring [Dependencies] in
-// installer.ini (v0.9.213). "files" = any of them satisfies the check.
+// installer.ini. "files" = any of them satisfies the check.
 const FO4_DEPENDENCIES = [
   { files: ['f4se_loader.exe'], key: 'f4se', name: 'F4SE - Fallout 4 Script Extender', aliases: ['F4SE - Fallout 4 Script Extender', 'Fallout 4 Script Extender'] },
   { files: ['Data\\Scripts\\F4SE.pex'], key: 'f4se', name: 'F4SE scripts', aliases: ['F4SE scripts', "F4SE's scripts"] },
@@ -7840,7 +7840,7 @@ const FO4_DEPENDENCIES = [
   { files: ['Data\\F4SE\\Plugins\\mcm.dll'], key: 'mcm', name: 'Mod Configuration Menu (MCM)', aliases: ['Mod Configuration Menu (MCM)', 'Mod Configuration Menu', 'MCM'] },
 ];
 
-// Known-bad setups, mirroring known_mods.json (v0.9.213).
+// Known-bad setups, mirroring known_mods.json.
 const KNOWN_BAD = [
   { game: 'fo4', file: 'Data\\F4SE\\Plugins\\FasterArchives.dll', name: 'Faster Archives is installed (repacks archives the converter cannot read)' },
   { game: 'fnv', file: 'Data\\TaleOfTwoWastelands.esm', name: 'Tale of Two Wastelands is installed in New Vegas (FO3 would convert twice)' },
@@ -7848,7 +7848,7 @@ const KNOWN_BAD = [
 
 
 // ---------------------------------------------------------------------------
-// Conversion precondition gate (v0.3.1, fresh-profile live testing
+// Conversion precondition gate (an earlier build, fresh-profile live testing
 //. Managing Fallout 34 triggers a deployment, which used to
 // run base conversion immediately — before any required dependency was
 // installed — so the installer exited 1 on missing F4SE scripts and the user
@@ -7909,7 +7909,7 @@ function checkConversionPreconditions(settings, exists, opts) {
   const s = settings || {};
   const missingFolders = [];
   const missingDependencies = [];
-  // v0.3.30 (live testing: installed+enabled in the
+  // an earlier build (live testing: installed+enabled in the
   // Fallout 34 profile but deployed files absent at gate time.
   // Vortex can purge the deployment before will-deploy (new
   // conflicts discovered on install), so every dependency file
@@ -7935,7 +7935,7 @@ function checkConversionPreconditions(settings, exists, opts) {
   // Dependencies are only meaningful once the dedicated copy is located;
   // without it the folder problem above already says what to fix.
   if (s.dedicatedFo4Path) {
-    // v0.3.18 (design ruling): files merely present in the dedicated
+    // an earlier build (design ruling): files merely present in the dedicated
     // copy (Fallout 4 profile deployment / unmanaged leftovers) do
     // not satisfy conversion. When the caller supplies the
     // Fallout 34 profile's installed+enabled dependency keys, an
@@ -7987,8 +7987,8 @@ function checkConversionPreconditions(settings, exists, opts) {
 // Parse installer output for a missing-dependencies failure (race guard:
 // gate passed but the installer still refuses, e.g. MCM older than 1.40
 // or scripts deployed somewhere unexpected). testing:
-//   WARNING missing dependencies: F4SE - ..., F4SE scripts (...), ...
-//   FAILED: F4SE's scripts are missing (Data\Scripts\F4SE.pex): ...
+//   WARNING missing dependencies: F4SE -..., F4SE scripts (...),...
+//   FAILED: F4SE's scripts are missing (Data\Scripts\F4SE.pex):...
 // Returns canonical dependency names matched by alias.
 function parseInstallerDependencyFailure(text) {
   const out = { isDependencyFailure: false, missing: [], failedLines: [] };
@@ -8028,7 +8028,7 @@ const SETTING_DEFAULTS = {
   moveFiles: false,        // --move
   keepWorkFolder: true,
   offerImportOnDownload: true,
-  autoConvert: false,      // v0.3.57 default off: build list first;
+  autoConvert: false,      // an earlier build default off: build list first;
                            // Deploy/Play/Convert now still convert
   routeDownloads: true,    // FO3/NV/FO4 downloads land in F34 while active
   lootSort: true,          // LOOT autosort after deploy / before Play
@@ -8036,8 +8036,8 @@ const SETTING_DEFAULTS = {
   optionsTouched: false,   // false = omit --options (installer defaults)
   optionsSelected: [],
   appliedOptionalComponents: [],
-  cancelConfirmHidden: false, // v0.3.50 Don't show again on cancel dialog
-  keepOriginalFiles: true, // v0.3.55 originals in 'Source Files' subfolder
+  cancelConfirmHidden: false, // an earlier build Don't show again on cancel dialog
+  keepOriginalFiles: true, // an earlier build originals in 'Source Files' subfolder
 };
 
 // Work-folder help text (live-test question: "what is it, must I
@@ -8045,7 +8045,7 @@ const SETTING_DEFAULTS = {
 const WORK_FOLDER_HINT = 'Conversion cache. Leave blank — the installer '
   + 'creates it automatically; you never need to create it.';
 
-// v0.3.58: plain-language hover help for every setting/toggle/button
+// an earlier build: plain-language hover help for every setting/toggle/button
 // on the Fallout 34 and Conversion tabs. Shown as a tooltip (title)
 // and, for toggles/selects, a short help line under the control.
 // Wording assumes no knowledge of installer/plugin internals.
@@ -8223,8 +8223,8 @@ const persistentReducer = {
     pluginLoadOrderByProfile: {},
     pluginsTxtBackedUp: false,
     logPluginOrder: [],
-    // Legacy v0.3.11 swap data: migration/rollback input only. Runtime
-    // capture/restore was removed in v0.3.12; Vortex profile sync owns
+    // Legacy an earlier build swap data: migration/rollback input only. Runtime
+    // capture/restore was removed in an earlier build; Vortex profile sync owns
     // storing and swapping the shared files.
     pluginsSwap: {},
     profileSyncMigrationVersion: 0,
@@ -8248,7 +8248,7 @@ const persistentReducer = {
 };
 
 // ---------------------------------------------------------------------------
-// Conversion progress state (v0.3.6, the design ruling: when
+// Conversion progress state (an earlier build, the design ruling: when
 // conversion begins, focus switches to the progress tab; on success it
 // switches back to the page the user was on; on error it stays on the
 // progress tab showing the errors. This applies whether conversion was
@@ -8346,7 +8346,7 @@ function formatElapsed(ms) {
   return `${s2}s`;
 }
 // One progress notification, updated in place (same id). INotification
-// .progress is percent 0-100 (types/INotification.ts); the action is
+//.progress is percent 0-100 (types/INotification.ts); the action is
 // the click target that opens the progress tab.
 let lastProgressNotificationKey = '';
 function sendConversionProgressNotification(api, progress, force) {
@@ -8390,7 +8390,7 @@ function beginConversionUi(api, reason, queue) {
   return progress;
 }
 // Feed one installer/converter output line into progress state.
-// v0.3.24 live logging (design decision, during first live conversion: live
+// an earlier build live logging (design decision, during first live conversion: live
 // logging like is in the command line interface... instead of opening
 // the text file log"). Audit finding: stdout/stderr already streamed
 // here, but the detailed CLI log goes to the --log FILE, which was
@@ -8488,7 +8488,7 @@ function noteConversionLine(api, line, unit, source) {
     && !/missing dependencies/i.test(text);
   if (isWarning && !progressLineBuffer.warnings.includes(text)) {
     progressLineBuffer.warnings.push(text);
-    // v0.6.26: keep every distinct warning for the expandable
+    // an earlier build: keep every distinct warning for the expandable
     // all-warnings section (bounded only against runaway output).
     if (progressLineBuffer.warnings.length > 500) {
       progressLineBuffer.warnings.splice(
@@ -8496,7 +8496,7 @@ function noteConversionLine(api, line, unit, source) {
     }
   }
   if (parsed) {
-    // v0.3.25 (design ruling): bar tracks the installer's own reported
+    // an earlier build (design ruling): bar tracks the installer's own reported
     // percent directly — no smoothing, no weighted stages, no queue
     // dilution. Monotonic: a later lower report never moves it back.
     const current = getProgress(api);
@@ -8514,7 +8514,7 @@ function noteConversionLine(api, line, unit, source) {
     && !/^(warning|failed)[: ]/i.test(text)) {
     // Live console shape (design decision, photo: '[FO3] === plugin:
     // 3 workers, 10.8 GB reserved', '... FO3 plugin: still working
-    // (5m 59s in this stage, 11 log lines); latest: ...'. Stage
+    // (5m 59s in this stage, 11 log lines); latest:...'. Stage
     // banners become the phase even when long; other short lines too.
     const stage = text.match(/^\[(FO3|FNV|FO4)\]\s*===\s*(.+)$/);
     if (stage) {
@@ -8537,7 +8537,7 @@ function noteConversionLine(api, line, unit, source) {
   }
 }
 
-// Live log-file tailer (v0.3.24). Polls with a byte offset, buffers
+// Live log-file tailer. Polls with a byte offset, buffers
 // partial lines, survives truncation/rotation (size shrink or inode
 // change resets offset), reads bounded chunks so a huge log cannot
 // block the renderer. startAtEnd skips pre-existing content (modconv
@@ -8621,7 +8621,7 @@ function makeLogTailer(filePath, onLine, opts) {
     get offset() { return offset; },
   };
 }
-// Notifications stay short (live testing .32: failure notice was a wall
+// Notifications stay short (live testing.32: failure notice was a wall
 // of text). Detail lives on the Conversion tab / in the log file.
 function shortNotificationText(text, max) {
   const limit = max || 120;
@@ -8675,7 +8675,7 @@ function finishConversionUi(api, outcome) {
       message: shortNotificationText(outcome.summary
           || 'Converted mods are ready to deploy.'),
     });
-    // v0.6.28: components baked in by this conversion carry
+    // an earlier build: components baked in by this conversion carry
     // their prerequisite rules on the base mod.
     syncOptionalDependencyRules(api);
     const target = conversionFocusDecision(
@@ -8804,15 +8804,15 @@ function getSettings(api) {
   const stored = (state.settings && state.settings[GAME_ID]) || {};
   const merged = { ...SETTING_DEFAULTS, ...stored };
   // Suggestions only fill blanks; not persisted until the user confirms
-  // on the settings page (which now renders them — v0.2.0 read stored
+  // on the settings page (which now renders them — an earlier build read stored
   // settings only, so suggestions never appeared; live testing).
-  // v0.3.23: suggestPathsForState probes Steam roots and lists
+  // an earlier build: suggestPathsForState probes Steam roots and lists
   // Downloads (exists per entry) — it ran on EVERY getSettings call
   // even with all paths configured, and getSettings is called by
   // nearly every scan/render/event. Skip when nothing is blank and
   // cache suggestions for 60s otherwise.
   try {
-    // internal build v0.6.10: no suggestions while unmanaged. After uninstall the
+    // an earlier build: no suggestions while unmanaged. After uninstall the
     // stored roots are blank, but rediscovery refilled the tab and
     // looked exactly like remembered locations. Fresh setup
     // creates a profile first (managed), so suggestions return
@@ -8864,7 +8864,7 @@ function getPersistent(api) {
 function setSetting(api, key, value) {
   api.store.dispatch({ type: ACT_SET_SETTING, payload: { key, value } });
 }
-// v0.3.57: autoConvert shipped default-on through .56, so a stored
+// an earlier build: autoConvert shipped default-on through.56, so a stored
 // true is the old default, not necessarily a user choice. One-time
 // migration to the new default (off: build the mod list first, then
 // Deploy/Play/Convert now). Turning it back on afterwards sticks.
@@ -8874,7 +8874,7 @@ function migrateAutoConvertDefault(api) {
     setSetting(api, 'autoConvert', false);
     setPersistent(api, 'autoConvertDefaultMigratedV57', true);
     log('info', 'fallout34: Convert mods automatically defaulted '
-      + 'off (v0.3.57); Deploy/Play/Convert now still convert', {});
+      + 'off; Deploy/Play/Convert now still convert', {});
     return true;
   } catch (err) {
     log('warn', 'fallout34: autoConvert migration failed', err);
@@ -8921,13 +8921,13 @@ function buildInstallerArgs(settings, opts) {
 }
 
 // Mod Converter CLI (INSTALLER-NOTES Q2, verified strings).
-// v0.3.35 (live testing .34): convert_mod spawns texconv (world-map /
+// an earlier build (live testing.34): convert_mod spawns texconv (world-map /
 // facegen DDS, texture conversion) and ffmpeg as bare names unless
 // told where they are. They ship in <installer>/payload/bin, which
 // is not on PATH under our spawn — the NV test mod crashed in
 // convert_world_maps -> _write_dds with WinError 2 AFTER writing
-// its converted .esp, and the FO3 test mod's 3 texture failures were the
-// same missing helper. v0.3.42 correction (live .41): convert_mod.py
+// its converted.esp, and the FO3 test mod's 3 texture failures were the
+// same missing helper. an earlier build correction (live.41): convert_mod.py
 // does NOT accept --texconv/--ffmpeg (exit 2, unrecognized arguments;
 // usage is --mod/--check/--out/--game/--name/--work/--loose/--jobs/
 // --f34 only) — those flags belong to another installer entry point
@@ -8943,13 +8943,13 @@ function buildConvertModArgs(settings, o) {
     '--game', o.game];
   if (o.f34Dir) args.push('--f34', o.f34Dir);
   if (o.workDir) args.push('--work', o.workDir);
-  // No --texconv/--ffmpeg args: convert_mod.py rejects them (v0.3.42).
+  // No --texconv/--ffmpeg args: convert_mod.py rejects them.
   if (settings.packaging === 'loose') args.push('--loose');
   return args;
 }
 // Accurate stage report for a failed mod conversion: the converted
 // plugin may already be written when a later asset stage crashes
-// (design decision, .34 the NV test mod). Never discard that silently — name the stage.
+// (design decision,.34 the NV test mod). Never discard that silently — name the stage.
 function describeConvertFailure(tail) {
   const text = String(tail || '');
   const wroteNames = parseConvertedPluginWrites(text);
@@ -8973,10 +8973,10 @@ function describeConvertFailure(tail) {
         + 'before a converted plugin was written.',
   };
 }
-// v0.3.32 (live testing .31): convert_mod finds source Data via the
+// an earlier build (live testing.31): convert_mod finds source Data via the
 // install record / F34_SOURCE(_DATA) env (INSTALLER-NOTES Q2). With
 // --out staging installs that record held an EMPTY path, so the NV test mod
-// failed 'FalloutNV.esm not found in :'. Always pass the configured
+// failed 'FalloutNV.esm not found in:'. Always pass the configured
 // source root + Data explicitly.
 function buildConvertModEnv(settings, origin) {
   const root = origin === 'fo3' ? settings.fo3Path
@@ -8986,7 +8986,7 @@ function buildConvertModEnv(settings, origin) {
     env.F34_SOURCE = root;
     env.F34_SOURCE_DATA = path.join(root, 'Data');
   }
-  // v0.3.33 (live testing .32): source Data + master were right, but
+  // an earlier build (live testing.32): source Data + master were right, but
   // convert_mod then looked for Fallout4.esm under the INSTALLER's
   // own payload\\game\\Data (dev-layout default when no FO4 Data env
   // is set). Strings audit of f34conv.exe 0.9.213: DATA_ENV maps
@@ -9009,17 +9009,17 @@ function buildConvertModEnv(settings, origin) {
     env.F34_ROOT_NV = settings.fnvPath;
     env.F34_FNV_DATA = path.join(settings.fnvPath, 'Data');
   }
-  // v0.3.35: texconv/ffmpeg helpers in payload/bin (see
+  // an earlier build: texconv/ffmpeg helpers in payload/bin (see
   // buildConvertModArgs). Env + PATH only, never CLI args; PATH
   // prepend preserves the inherited PATH for child processes.
   const bin = installerBinDir(settings);
   if (bin) {
-    // v0.3.50 evidence (f34conv.exe 0.9.213 strings, f34/paths.py):
+    // an earlier build evidence (f34conv.exe 0.9.213 strings, f34/paths.py):
     // TEXCONV = env F34_TEXCONV or TOOLS_DIR/texconv.exe, TOOLS_DIR =
     // env F34_TOOLS_DIR or <repo>/_tools (absent in shipped layout,
     // helpers live in payload/bin). F34P_* is the installer-entry
     // config mapping; convert_mod children read F34_* directly, which
-    // is why .42-.49 still hit WinError 2 in _write_dds. Set both.
+    // is why.42-.49 still hit WinError 2 in _write_dds. Set both.
     env.F34_TEXCONV = path.join(bin, 'texconv.exe');
     env.F34_FFMPEG = path.join(bin, 'ffmpeg.exe');
     env.F34_TOOLS_DIR = bin;
@@ -9035,7 +9035,7 @@ function sourceMasterFor(origin) {
   return origin === 'fo3' ? 'Fallout3.esm'
     : origin === 'fnv' ? 'FalloutNV.esm' : '';
 }
-// convert_mod writes <work>/<game>/modconv.log (live testing .32:
+// convert_mod writes <work>/<game>/modconv.log (live testing.32:
 // modconv-work\\fnv\\modconv.log), NOT <work>/modconv.log — the old
 // tailer/Open-log path pointed at a file that never exists.
 function modconvLogPath(workDir, origin) {
@@ -9060,7 +9060,7 @@ function resolveLogFile(candidates, statFn) {
   });
   return best;
 }
-// Open log (v0.3.33, live testing .32: click did nothing, file not in
+// Open log (an earlier build, live testing.32: click did nothing, file not in
 // Temp\\fallout34-vortex). Resolve the ACTUAL latest log, open via
 // Electron shell, fall back to util.opn, then Explorer select.
 // Never silent: failure notification names the path tried.
@@ -9121,7 +9121,7 @@ function openLogFile(api, progress, hooks) {
   };
   return tryNext(0);
 }
-// Open log location (v0.3.34): Explorer
+// Open log location: Explorer
 // opens the containing folder with the actual log file selected
 // (per-game modconv-work\<fnv|fo3>\modconv.log or installer log,
 // same resolution as Open log). Never silent.
@@ -9271,7 +9271,7 @@ function classifyOriginEvidence(evidence) {
     || masters.some((m) => /^falloutnv34(_\d+)?\.(esm|esl)$/.test(m));
   if (fo3Side && fnvSide) return 'f34';
   if (ev.explicitOrigin === 'f34') return 'f34';
-  // Original-game master is decisive (v0.3.17): a plugin mastering
+  // Original-game master is decisive: a plugin mastering
   // FalloutNV.esm/Fallout3.esm is an unconverted NV/FO3 mod even if
   // routed install overwrote its domain attribute to fallout4
   // (an NV MCM row). Cross-game evidence is converted masters.
@@ -9323,7 +9323,7 @@ function pendingConversions(mods, records, installerVersion) {
     if (!m.enabled || (m.origin !== 'fo3' && m.origin !== 'fnv')) return false;
     if (m.id === BASE_MOD_ID) return false;
     const rec = (records || {})[m.id];
-    // v0.3.49 atomic conversion: a complete record whose staging
+    // an earlier build atomic conversion: a complete record whose staging
     // holds converted output only is done, even though staging hash
     // (converted files) differs from record sourceHash (originals).
     // Comparing those two hashes made converted mods look pending
@@ -9331,7 +9331,7 @@ function pendingConversions(mods, records, installerVersion) {
     const state = conversionStateForDescriptor(m, rec);
     if (state.partial) return true;
     if (state.complete && !state.stagingOriginalNames.length) {
-      // v0.5.7 loose-only bypass: no converter ran, so an installer
+      // an earlier build loose-only bypass: no converter ran, so an installer
       // update never reconverts it. A changed staging hash against
       // the recorded output hash means the mod was updated/reinstalled.
       if (rec && rec.looseBypass) {
@@ -9341,7 +9341,7 @@ function pendingConversions(mods, records, installerVersion) {
       return !!(installerVersion && rec && rec.installerVersion
         && rec.installerVersion !== installerVersion);
     }
-    // v0.3.53: output-only staging (converted plugin, no original)
+    // an earlier build: output-only staging (converted plugin, no original)
     // is never reconverted, record or no record — reconversion
     // would feed converted output back as source and destroy the
     // preserved original cache. Record recovery rebuilds the
@@ -9364,13 +9364,13 @@ function pendingConversions(mods, records, installerVersion) {
 //   ids are strings; collections transform throws without it, and
 //   nexus_integration makeFileUID returns undefined without one, so a
 //   fileId-less repo reference can stall Install Dependencies).
-// - v0.6.31: verified fileId -> pinned repo, NO downloadHint
+// - an earlier build: verified fileId -> pinned repo, NO downloadHint
 //   (collection shape). A browse hint unshifts an external-page
 //   lookup ahead of the Nexus repo lookup (dependencies.ts
 //   gatherDependenciesGraph), producing the Attention external-
 //   page prompt instead of Download manually/Skip (live 22:05
 //   EST). Browse hint only where fileId is genuinely unknown.
-// - v0.6.33: reference.logicalFileName is the per-mod discriminator
+// - an earlier build: reference.logicalFileName is the per-mod discriminator
 //   Vortex's gather dedupe needs. tagDuplicates/lookupFulfills
 //   (dependencies.ts) decides one gathered dependency makes
 //   another redundant by gameId/fileMD5/fileSize/logicalFileName/
@@ -9393,7 +9393,7 @@ function pendingConversions(mods, records, installerVersion) {
 //   attributes.referenceTag/referenceTags. We stamp that tag on any
 //   installed mod whose Nexus modId matches (stampRequiredModTags),
 //   so manually-installed copies also turn the rule green.
-// v0.6.26 preset known conflict resolution: Fallout 34 base and
+// an earlier build preset known conflict resolution: Fallout 34 base and
 // FallUI - Inventory both ship Data\\MCM\\Settings\\FallUI.ini;
 // unresolved, Play is blocked on a fresh run. Vortex conflict
 // rules are mod rules type after/before (reducers/mods.ts
@@ -9446,7 +9446,7 @@ function ensureFallUiConflictRule(api) {
     return false;
   }
 }
-// v0.6.30: conflict rule alone cannot stop External Changes.
+// an earlier build: conflict rule alone cannot stop External Changes.
 // Base mod deploys as type f34-base, FallUI as default type; Vortex
 // deploys per type with separate manifests, so both own
 // Data\MCM\Settings\FallUI.ini and whichever hardlink is not in
@@ -9458,7 +9458,7 @@ function ensureFallUiConflictRule(api) {
 // loser copy never deploys and only one manifest entry exists.
 // Correct action shape setFileOverride(gameId, modId, files[])
 // replaces the array (actions/mods.ts); merge existing, dispatch
-// only on change (needToDeploy churn lesson v0.6.29). A user rule
+// only on change (needToDeploy churn lesson an earlier build). A user rule
 // making FallUI win flips the override onto the base mod.
 function ensureFallUiFileOverride(api) {
   try {
@@ -9528,7 +9528,7 @@ function dependencyRules(fo4Version) {
       tag: requiredModTag(m),
       versionMatch: '*',
     };
-    // v0.6.31: pinned repo reference, NO downloadHint, mirroring
+    // an earlier build: pinned repo reference, NO downloadHint, mirroring
     // collection rules. A browse hint unshifts an external-page
     // lookup ahead of the Nexus repo lookup in Vortex
     // gatherDependenciesGraph, so Install Dependencies showed
@@ -9556,7 +9556,7 @@ function dependencyRules(fo4Version) {
     }
     return rule;
   });
-  // v0.7.33: transitive dependencies of required mods carry
+  // an earlier build: transitive dependencies of required mods carry
   // base-mod requires rules too, so Vortex native dependency
   // install/enable treats PPPL/pbt as prerequisites, not extras.
   const dependencyRulesForRequired = PREREQUISITE_DEPENDENCY_MODS
@@ -9589,7 +9589,7 @@ function dependencyRules(fo4Version) {
     });
   return [...requiredRules, ...dependencyRulesForRequired];
 }
-// Pre-v0.6.31 browse-hint shape, kept only so reset/migration
+// Pre-an earlier build browse-hint shape, kept only so reset/migration
 // removal lists can still name those rules.
 function legacyBrowseDependencyRules(fo4Version) {
   return REQUIRED_FO4_MODS.map((m) => {
@@ -9615,7 +9615,7 @@ function legacyBrowseDependencyRules(fo4Version) {
     };
   });
 }
-// Diff-sync required rules on the base mod by tag (v0.6.31),
+// Diff-sync required rules on the base mod by tag,
 // same contract as optional sync: unchanged = zero dispatches,
 // Vortex-augmented fields + user ignored preserved, user rules
 // untouched, old browse rules migrated to pinned repo shape.
@@ -9675,9 +9675,9 @@ function syncRequiredDependencyRules(api, fo4Version) {
   }
   return result;
 }
-// v0.6.28: optional components are baked into the base mod's
+// an earlier build: optional components are baked into the base mod's
 // files, so their prerequisites are dependency rules ON the base
-// mod. v0.6.31 shape: tag reference (fulfilment via stamped
+// mod. an earlier build shape: tag reference (fulfilment via stamped
 // referenceTags) + pinned repo where fileId verified, browse
 // hint only where fileId unknown. Rules exist only
 // while the component is ticked or applied; sync is diff-based,
@@ -9712,7 +9712,7 @@ function optionalDependencyRules(selectedIds) {
         tag: optionalPrerequisiteTag(req),
         versionMatch: '*',
       };
-      // v0.6.31: verified fileId -> pinned repo reference, NO
+      // an earlier build: verified fileId -> pinned repo reference, NO
       // downloadHint (collection shape; browse hint caused the
       // external-page Attention prompt live 22:05 EST, even
       // though the direct links supplied were correct).
@@ -9929,7 +9929,7 @@ function missingRequiredMods(modsById) {
   const found = installedRequiredKeys(modsById);
   return REQUIRED_FO4_MODS.filter((m) => !found.has(m.key));
 }
-// Per-required-mod state in the Fallout 34 profile ONLY (v0.3.18,
+// Per-required-mod state in the Fallout 34 profile ONLY (an earlier build,
 // design decision: prerequisites should only reflect what is present in the
 // fallout 34 game and profile"). modsById must be the fallout34
 // game's mods; profile is the active/last-active Fallout 34
@@ -9951,7 +9951,7 @@ function requiredModProfileStates(modsById, profile, opts) {
     if (!mod) return;
     const id = mod.id || key;
     if (id === BASE_MOD_ID) return;
-    // v0.3.19 hardening (design decision: XDI/HighFPS/LevelUpMenuEx still read
+    // an earlier build hardening (design decision: XDI/HighFPS/LevelUpMenuEx still read
     // Present with only a test mod+MCM+markers in Mods): a state-only or
     // deleted entry must never count. The mod must be visible in
     // THIS profile's modState, and its staging folder must exist.
@@ -9983,11 +9983,11 @@ function requiredModProfileStates(modsById, profile, opts) {
   return states;
 }
 
-// Per-required-source-mod state in the Fallout 34 profile (v0.4.10):
+// Per-required-source-mod state in the Fallout 34 profile:
 // same profile/staging evidence rule as requiredModProfileStates, so
 // an installed+enabled source mod whose plugin has not deployed into
 // source Data yet reads deploy-needed, never missing.
-// v0.5.10 nesting: opts.evidenceNames(dir) supplies staging plugin
+// an earlier build nesting: opts.evidenceNames(dir) supplies staging plugin
 // names including the nested 'Source Files' folder; a glob match
 // sets evidence=true (prerequisite present without anything deployed
 // loose) and also identifies manual installs with no Nexus modId.
@@ -10083,7 +10083,7 @@ function stampRequiredModTags(api) {
   return stamped;
 }
 
-// Repair Nexus identity attributes (v0.3.23, live testing:
+// Repair Nexus identity attributes (an earlier build, live testing:
 // F4SE Present in our Prerequisites but Vortex native Suggestions
 // said Buffout/SSR/HighFPS missing F4SE). Native
 // modRequirementsCheck counts enabled mods with
@@ -10093,20 +10093,20 @@ function stampRequiredModTags(api) {
 // is built from the requirement's own game domain ('fallout4' for
 // F4SE 42147). Routed installs under the fallout34 target can lose
 // source/domainName/downloadGame (same loss stampOriginOnInstall
-// already works around); v0.3.23/.27 repair restored
+// already works around); an earlier build/.27 repair restored
 // source/domainName/modId but NOT downloadGame, so F4SE's installed
 // UID stayed fallout34-scoped and never matched the fallout4-scoped
 // requirement — flagged missing forever, repair idempotent no-op
-// (live testing through v0.3.33). v0.3.34 stamps downloadGame = Nexus
+// (live testing through an earlier build). an earlier build stamps downloadGame = Nexus
 // domain too. Repair is evidence-only: existing modId matching a
 // known required mod, staging/type evidence, or the mod's own
 // download record Nexus ids. Never invents a modId/fileId; fileId
 // only from the download record.
 function downloadNexusIds(dl) {
   // Every shape Vortex itself reads (lookupFromDownload /
-  // downloadToModRef, source-checked v0.6.4): meta.details,
+  // downloadToModRef, source-checked an earlier build): meta.details,
   // nexus.ids, ids -- plus the older flat spots. Reading only
-  // nexus.ids (pre-.6.4) missed meta.details records, so fileId
+  // nexus.ids (earlier) missed meta.details records, so fileId
   // repair never landed and collection Resume re-downloaded
   // installed members as duplicate variants.
   const info = (dl && dl.modInfo) || {};
@@ -10148,8 +10148,8 @@ function repairNexusIdentity(api, archiveId) {
       const dlGame = dl ? downloadSourceGame(dl) : '';
       const dlDomain = dlGame === 'falloutnv' ? 'newvegas' : dlGame;
       const existingModId = Number(attrs.modId) || 0;
-      // Staging evidence (v0.3.27): F4SE still flagged missing
-      // after v0.3.23 repair, so modId/download evidence alone was
+      // Staging evidence: F4SE still flagged missing
+      // after an earlier build repair, so modId/download evidence alone was
       // not reaching it live. A staging folder containing
       // f4se_loader.exe + Data/Scripts/F4SE.pex, or the f34-fo4-root
       // type only F4SE gets, IS F4SE (Nexus 42147) by construction.
@@ -10172,7 +10172,7 @@ function repairNexusIdentity(api, archiveId) {
             || m.modIds.includes(dlIds.modId));
       const knownSource = REQUIRED_SOURCE_MODS.find(
         (m) => m.modId === existingModId || m.modId === dlIds.modId);
-      // Recommended collection members (v0.6.4): same identity
+      // Recommended collection members: same identity
       // repair as required mods, domain from the catalog row,
       // only when no domain evidence contradicts it.
       const knownRecommended = OPTIONAL_BUT_RECOMMENDED_MODS.find(
@@ -10210,10 +10210,10 @@ function repairNexusIdentity(api, archiveId) {
         source: 'nexus', domainName: domain, downloadGame: domain, modId,
       };
       if (dlIds.fileId) want.fileId = dlIds.fileId;
-      // v0.4.16: installed required rows showed no uploader avatar/
-      // link data while pending recommended rows did (live .4.15).
+      // an earlier build: installed required rows showed no uploader avatar/
+      // link data while pending recommended rows did (live an earlier build).
       // Pending rows render from rule.extra (COLLECTION_MOD_DETAILS,
-      // v0.4.15); installed rows render from the installed mod's own
+      // an earlier build); installed rows render from the installed mod's own
       // attributes, which routed installs often lack uploader data
       // in. Stamp the same verified detail onto the installed mod:
       // uploader account/id/avatar/url corrected to the verified
@@ -10257,7 +10257,7 @@ function repairNexusIdentity(api, archiveId) {
 }
 
 // ---------------------------------------------------------------------------
-// Per-mod dependency entries (v0.3.4): missing-masters-style Health
+// Per-mod dependency entries: missing-masters-style Health
 // Check. IHealthCheckResult is a single result (no issues array —
 // src/renderer/src/types/IHealthCheck.ts), so one check is registered
 // per required mod; each entry names the missing mod, what requires
@@ -10310,7 +10310,7 @@ function buildDependencyEntries(inputIn) {
   const entries = [];
   REQUIRED_FO4_MODS.forEach((m) => {
     // Present means installed AND enabled in the Fallout 34
-    // profile (design ruling v0.3.18), plus — for installer-blocking
+    // profile (design ruling an earlier build), plus — for installer-blocking
     // mods — its files deployed into the dedicated copy. Files
     // merely existing in the dedicated copy (Fallout 4 profile
     // deployment, unmanaged leftovers) are reported as not
@@ -10362,7 +10362,7 @@ function buildDependencyEntries(inputIn) {
       version: requiredModVersion(m, version),
       url: requiredModFileUrl(m, version),
       // Workshop Framework OG also needs Old-Gen Replacers (the user
-      // verified file_id 413987, v0.3.20): second exact link, OG only.
+      // verified file_id 413987, an earlier build): second exact link, OG only.
       extraUrl: (m.key === 'workshop-framework'
         && runtime.key === 'og' && m.oldGenReplacersFileId)
         ? `${nexusModUrl('fallout4', m.modIds[0])}`
@@ -10386,10 +10386,10 @@ function buildDependencyEntries(inputIn) {
   });
   REQUIRED_SOURCE_MODS.forEach((m) => {
     const inSourceData = sourceModPresent(m, settings, input.listDir);
-    // v0.4.10: installed+enabled in profile but plugin not yet in
+    // an earlier build: installed+enabled in profile but plugin not yet in
     // source Data = deployment pending (game/profile switch purges
     // deployment until Apply/Deploy), not a missing mod.
-    // v0.5.10 nesting: nothing deploys loose any more, so present
+    // an earlier build nesting: nothing deploys loose any more, so present
     // also = installed+enabled with plugin evidence in staging
     // 'Source Files'. A plugin already in source Data (manual /
     // unmanaged install) still counts: the installer consumes it
@@ -10448,13 +10448,13 @@ function buildDependencyEntries(inputIn) {
                 + 'Do not switch games to install it.',
     });
   });
-  // v0.7.33: dependencies of required mods are required too.
+  // an earlier build: dependencies of required mods are required too.
   // PPPL (via LevelUpMenuEx) and PipboyTabs (via FallUI) stayed
   // disabled on a fresh profile because no entry/rule/enable plan
   // named them, even though their required parents were enabled.
   entries.push(...prerequisiteDependencyEntries(
     input.dependencyPresence || {}));
-  // v0.6.26: ticked/applied optional-component prerequisites are
+  // an earlier build: ticked/applied optional-component prerequisites are
   // required entries too (Health Check + Check setup surface).
   entries.push(...optionalPrerequisiteEntries(
     input.optionalSelected || [], input.optionalPresence || {}));
@@ -10498,7 +10498,7 @@ function dependencyEntriesUncached(api) {
     const ver = attrs.version || attrs.modVersion || '';
     if (match && ver) installedVersions[match.key] = String(ver);
   });
-  // WSFW identifier DLL evidence (v0.3.29): deployed copy in the
+  // WSFW identifier DLL evidence: deployed copy in the
   // dedicated Data F4SE plugins folder, or a copy still sitting
   // in the Workshop Framework mod's staging folder (pre-deploy).
   // Only meaningful on NG — wrongVariantDetail scopes it there.
@@ -10583,7 +10583,7 @@ function dependencyEntriesUncached(api) {
           : dataLower.has(lower) || f4seLower.has(lower)
             || rootLower.has(lower);
       });
-      // v0.7.33: deployed evidence from another profile must not
+      // an earlier build: deployed evidence from another profile must not
       // mask an installed-but-disabled copy in THIS profile;
       // otherwise Install required mods reads it present and
       // never enables it on a fresh profile.
@@ -10616,7 +10616,7 @@ function dependencyEntriesUncached(api) {
         exists: (f) => {
           try { return nodeFs.existsSync(f); } catch (err) { return false; }
         },
-        // v0.5.10: staging root (pre-migration) + nested
+        // an earlier build: staging root (pre-migration) + nested
         // 'Source Files' plugin names, cached evidence scans.
         evidenceNames: (dir) => [...new Set([
           ...pluginEvidenceInModDir(dir).names,
@@ -10642,7 +10642,7 @@ function missingDependencyEntries(api) {
 // the signature clears once everything is present so a later removal
 // notifies again.
 let lastMissingSignature = '';
-// v0.6.30: dedupe only while visible/unacted. Previously the
+// an earlier build: dedupe only while visible/unacted. Previously the
 // signature was set on send and never cleared on act/dismiss/
 // cancel/failure, so one click silenced that missing set for the
 // whole session (live 21:46 EST: cancelled three installs,
@@ -10666,7 +10666,7 @@ function isUserCancelError(err) {
   const text = `${(err && err.name) || ''} ${(err && err.message) || err || ''}`;
   return /UserCanceled|ProcessCanceled|cancel/i.test(text);
 }
-// v0.6.32 (live report 22:10 EST): Vortex's native "Some mod
+// an earlier build (live report 22:10 EST): Vortex's native "Some mod
 // dependencies are not fulfilled" notification is the sole
 // surface for prerequisites carried as base-mod requires
 // rules. Our duplicate still-missing / missing-prerequisites
@@ -10687,14 +10687,14 @@ function nativeRuleCoveredDependency(entry) {
     && (entry.state === 'missing' || entry.state === 'disabled');
 }
 
-// v0.6.35 regression fix (live 22:28 EST): v0.6.34 claimed
+// an earlier build regression fix (live 22:28 EST): an earlier build claimed
 // base-mod unfulfilled rules and sent our own bottom
 // notification, but both notifications stacked again. Vortex
 // checkRulesFulfilled only consults result[0] of the
 // unfulfilled-rules emitAndAwait, so another handler's false
 // (registered before ours) wins and our claim return is
 // ignored in Vortex 2.10.1; legitimate suppression is not
-// available to this extension. Restore v0.6.32: Vortex native
+// available to this extension. Restore an earlier build: Vortex native
 // notification is the sole surface, handler never claims and
 // never sends ours for rule-covered prerequisites. After a
 // cancel/skip-all pass (cancel changes no mods, so Vortex
@@ -10742,10 +10742,10 @@ function handleUnfulfilledRules(api, profileId, modId, rules) {
     stampOptionalPrerequisiteTags(api);
   }
   // Never claim: return false so Vortex native notification
-  // is the only one (v0.6.32 sole surface, restored).
+  // is the only one (an earlier build sole surface, restored).
   return false;
 }
-// v0.6.36 (22:33-22:34 EST clarification): neither popup in
+// an earlier build (22:33-22:34 EST clarification): neither popup in
 // the native path is ours. Vortex native notification -> native
 // Unresolved mod-list popup (keep both: "get rid of yours
 // and keep vortexs native one") -> clicking Install Dependencies
@@ -10758,7 +10758,7 @@ function handleUnfulfilledRules(api, profileId, modId, rules) {
 // list -> Install Dependencies -> straight download prompts.
 // No legitimate API/event suppresses the memo (batch-context
 // remember is internal to Vortex modules; claim suppression
-// regressed in v0.6.34). Scoped auto-confirm instead: subscribe
+// regressed in an earlier build). Scoped auto-confirm instead: subscribe
 // to the store, match the memo dialog EXACTLY (type, title,
 // bbcode marker, parameters.modName === base mod, remember
 // checkbox, action labels), then resolve it as Install exactly
@@ -10770,13 +10770,13 @@ function handleUnfulfilledRules(api, profileId, modId, rules) {
 // dialog should never paint. Any mismatch/uncertainty: leave
 // the dialog alone (fail safe). Other mods/dialogs untouched.
 // Native notification is never dismissed or replaced.
-// internal build v0.6.37 live mismatch: matcher never fired.
+// an earlier build live mismatch: matcher never fired.
 // Vortex InstallManager.showMemoDialog builds bbcode via
 // t('{{modName}} requires...', {replace:{modName:name}}), so
 // dispatched bbcode is ALREADY substituted: 'Fallout 34
 // requires the following dependencies:<br/>[h4]Require
 // Download & Install[/h4]...' — placeholder never present.
-// v0.6.36 required placeholder, fail-safe left dialog.
+// an earlier build required placeholder, fail-safe left dialog.
 // Accept substituted exact form (and placeholder form for
 // older/other Vortex builds), everything else exact.
 function dependencyMemoMismatchReasons(dialog) {
@@ -10855,7 +10855,7 @@ function autoConfirmDependencyMemoDialogs(api) {
     if (typeof cb !== 'function') {
       // Vortex showDialog dispatches SHOW_MODAL_DIALOG BEFORE
       // registering DialogCallbacks[id] (actions/notifications
-      // .ts), so synchronous store subscriber sees dialog with
+      //.ts), so synchronous store subscriber sees dialog with
       // no callback yet and no later dispatch retries it.
       // Defer one tick and re-scan; callback exists by then.
       if (!memoCallbackRetryIds.has(dialog.id)) {
@@ -10921,7 +10921,7 @@ function notifyInstallStillMissing(api, names, reason, retry, title) {
 function notifyMissingDependencies(api, entries, force) {
   if (!isFallout34Active(api)) return false;
   // Rule-covered prerequisites: Vortex native unfulfilled
-  // notification only (v0.6.32). Ours names only what native
+  // notification only. Ours names only what native
   // cannot see (source mods, Dead Money, wrong variant, or
   // entries with no rule kind, e.g. disabled-prerequisite
   // reconciliation while the base mod itself is off).
@@ -11004,7 +11004,7 @@ const FO4_MASTERS = [
 ];
 
 // ---------------------------------------------------------------------------
-// Missing-master gating (v0.3.9, the design ruling: "I don't
+// Missing-master gating (an earlier build, the design ruling: "I don't
 // think that the converted mods will be able to tell the plugin about
 // their missing masters, we'll have to make sure the masters are
 // installed before conversion otherwise the game will crash without
@@ -11116,11 +11116,11 @@ function masterEntryKey(entry) {
 // is one of Cobalt's required source mods (plugin glob match),
 // the Mods tab when the provider is installed but disabled, else
 // the dependent mod's own Nexus page when Vortex recorded its Nexus
-// identity (v0.3.11, the design ruling: recommend visiting the mod's
+// identity (an earlier build, the design ruling: recommend visiting the mod's
 // Nexus page and downloading the prerequisites shown there before
 // downloading). Only when that identity is unavailable does Fix
 // fall back to a Nexus search for the master plugin's filename
-// stem in the origin game's domain (v0.3.10). A filename does not
+// stem in the origin game's domain. A filename does not
 // prove Nexus identity, so the fallback is labelled a search,
 // never an exact page. Search URL format verified
 // against published examples for the fallout3/newvegas domains:
@@ -11311,7 +11311,7 @@ function descriptorProvidedNames(desc, records) {
   });
   // Required source mods: staging holds ORIGINALS destined for
   // source Data. Their raw names are not deployable FO4 plugins and
-  // must not satisfy (or be validated as) FO4 masters (v0.3.26).
+  // must not satisfy (or be validated as) FO4 masters.
   // Converted-suffix names from originals above remain for
   // conversion-master resolution.
   if (!isRequiredSourceDescriptor(desc)) {
@@ -11326,7 +11326,7 @@ function descriptorProvidedNames(desc, records) {
 }
 
 // ---------------------------------------------------------------------------
-// Atomic conversion state (v0.3.49, live testing: Bounty System_F34.esp
+// Atomic conversion state (an earlier build, live testing: Bounty System_F34.esp
 // AND original Bounty System.esp both enabled in dedicated load order).
 // A converted plugin is deployable ONLY with a complete-success record
 // (exit 0, output installed atomically). Converted output with no such
@@ -11342,13 +11342,13 @@ function isConvertedPluginName(name) {
 function originalPluginNameForConverted(name) {
   return String(name || '').replace(/_(?:F34|FNV34)(\.(?:esm|esp|esl))$/i, '$1');
 }
-// v0.3.51 (live .49/.50 logs): the converter names mod output after
+// an earlier build (live.49/.50 logs): the converter names mod output after
 // the mod FOLDER, not the plugin — original 'Bounty System.esp' in
 // folder 'Bounty System v1.0.0 - Initial Release 27783 1.0.0' wrote
 // '...27783 1.0_F34.esp'. Predicted plugin-name counterparts are
 // therefore not a completeness test. Converted output is any NEW
 // _F34/_FNV34 plugin in the output that was not in the source;
-// the converter log's 'wrote ..._F34.esp' lines name the actual
+// the converter log's 'wrote..._F34.esp' lines name the actual
 // files and are preferred for ordering/record mapping. Incomplete
 // means zero converted plugins, nothing else.
 function parseConvertedPluginWrites(text) {
@@ -11364,7 +11364,7 @@ function parseConvertedPluginWrites(text) {
   }
   return names;
 }
-// v0.3.56 (live .54/.55): source-cache lost the original plugin in
+// an earlier build (live.54/.55): source-cache lost the original plugin in
 // the External Changes delete chain; converter ran on an empty mod
 // folder, wrote an empty light 'carrier' plugin (+0 files, no
 // archives) and exit 0 was declared Conversion complete. False
@@ -11372,7 +11372,7 @@ function parseConvertedPluginWrites(text) {
 // a no-plugin/empty-carrier log, or carrier-only output (tiny
 // converted plugin(s), no archives, no other files) is a FAILURE.
 const CARRIER_PLUGIN_MAX_BYTES = 4096;
-// v0.5.6 (live Custom Vector Maps): a legitimate FO3/FNV mod may
+// an earlier build (live Custom Vector Maps): a legitimate FO3/FNV mod may
 // be texture/loose-only with NO plugin at all. The converter
 // explicitly supports that shape ('no plugin in the mod: X is an
 // empty light plugin carrying its archives'); the empty-source
@@ -11411,9 +11411,9 @@ function loosePayloadFilesInDir(dir, fsx) {
       .filter(isLoosePayloadFile);
   } catch (err) { return []; }
 }
-// v0.5.7 (live Custom Vector Maps report): the converter does NOT
+// an earlier build (live Custom Vector Maps report): the converter does NOT
 // carry loose assets for a no-plugin mod — it wrote the carrier
-// plugin with archives [] and files [] (+0 files), so .5.6 still
+// plugin with archives [] and files [] (+0 files), so an earlier build still
 // failed validation and deployment halted. Loose-only mods bypass
 // the converter entirely: original payload assets are installed
 // into staging as-is (normalised layout: wrapper/Data stripped,
@@ -11547,7 +11547,7 @@ function validateConvertedOutput(input) {
   const originalInOutput = outputPlugins.filter((name) => (
     !isConvertedPluginName(name)
     && sourceNames.has(name.toLowerCase())));
-  // v0.3.56 false-success guards, v0.5.6 loose-only exception:
+  // an earlier build false-success guards, an earlier build loose-only exception:
   // sourcePlugins explicitly empty is only source-missing when the
   // converter input also held no asset payload. A texture/loose-
   // only mod (Custom Vector Maps) legitimately converts to a
@@ -11693,7 +11693,7 @@ function descriptorPluginNameSets(desc, rec) {
     ...original.filter((name) => !isConvertedPluginName(name)),
     ...recordedOriginalNames,
     ...stagingOriginalNames,
-    // Folder-named converted output (v0.3.51) does not strip back to
+    // Folder-named converted output  does not strip back to
     // the original plugin name, so derivation is only a fallback
     // when no recorded originals exist.
     ...(recordedOriginalNames.length || (rec && rec.looseOnly)
@@ -11727,7 +11727,7 @@ function conversionStateForDescriptor(desc, rec, dataNames) {
     || dataConvertedNames.length > 0
     || pluginNamesOf(rec && rec.outputPlugins)
       .some(isConvertedPluginName);
-  // v0.3.53 (live .52): Bigguns converted successfully, then Deploy
+  // an earlier build (live.52): Bigguns converted successfully, then Deploy
   // reconverted it and both converted mods vanished from the load
   // order. Cause: a stale ORIGINAL plugin still sitting in dedicated
   // Data beside the converted plugin counted as both-present
@@ -11762,7 +11762,7 @@ function conversionStateForDescriptor(desc, rec, dataNames) {
     && rec.exitCode === 0);
   const explicitIncomplete = !!(rec && (rec.complete === false
     || (rec.exitCode !== undefined && rec.exitCode !== 0)));
-  // Legacy records (pre-v0.3.49) carry no complete flag. Infer
+  // Legacy records (earlier) carry no complete flag. Infer
   // completion only from clean evidence: record + converted staging
   // only + no original beside it in staging.
   const legacyComplete = !!(rec && !explicitIncomplete
@@ -11779,7 +11779,7 @@ function conversionStateForDescriptor(desc, rec, dataNames) {
     ...(desc && desc.loosePayloadNames || []),
     ...(desc && desc.payloadNames || []),
   ].filter(isLoosePayloadFile))];
-  // v0.5.6: loose-only conversion may install converted assets
+  // an earlier build: loose-only conversion may install converted assets
   // with a carrier plugin, or no plugin at all. Explicit complete
   // record + payload still in staging (or its BA2) is complete;
   // payload alone without a record is indistinguishable from an
@@ -12052,7 +12052,7 @@ function validateConvertedMasters(input) {
     if (!desc.enabled) return;
     if (pendingIds.has(desc.id)) return; // originals never deploy
     if (desc.origin === 'fo3' || desc.origin === 'fnv') {
-      // Only COMPLETE converted output is deployable (v0.3.49).
+      // Only COMPLETE converted output is deployable.
       // Mapping an awaiting original's name to its future
       // _F34/_FNV34 name, or partial output from a failed
       // conversion, must not satisfy another plugin's master.
@@ -12087,7 +12087,7 @@ function validateConvertedMasters(input) {
       // are satisfied by their converted counterparts once the
       // base exists — Fallout3.esm -> Fallout34.esm etc. Flagging
       // the original name after a successful base conversion was
-      // the v0.3.48 live false positive (awaiting FO3 mod whose
+      // the an earlier build live false positive (awaiting FO3 mod whose
       // original header names Fallout3.esm).
       if (mapped.kind === 'base'
         && (opts.basePending
@@ -12126,7 +12126,7 @@ function validateConvertedMasters(input) {
   const ownedNames = new Set();
   // Awaiting source mods: originals are not FO4 deployables and
   // must never be validated as such, including a stray copy that
-  // reached dedicated Data before conversion (v0.3.48 live:
+  // reached dedicated Data before conversion (an earlier build live:
   // Bounty System.esp flagged for Fallout3.esm). Record every
   // original/staging name as owned so the unmanaged-Data pass
   // below cannot re-flag it.
@@ -12146,7 +12146,7 @@ function validateConvertedMasters(input) {
     // not FO4 load-order plugins and their Fallout3.esm /
     // FalloutNV.esm masters are correct in source Data. Validating
     // them here falsely blocked all 8 at the first conversion
-    // completion (v0.3.26). Record names as owned so a stray copy
+    // completion. Record names as owned so a stray copy
     // in dedicated Data is not re-flagged as unmanaged either;
     // scanDataPlugins excludes such strays from the load order.
     if (isRequiredSourceDescriptor(desc)) {
@@ -12164,7 +12164,7 @@ function validateConvertedMasters(input) {
       // which deploys to source Data / holding, never dedicated
       // FO4 Data. Only converted output (_F34/_FNV34 or recorded
       // output) is validated here; originals are owned above so
-      // stray Data copies are not re-flagged (v0.3.48).
+      // stray Data copies are not re-flagged.
       if ((desc.origin === 'fo3' || desc.origin === 'fnv')
         && !/_(?:F34|FNV34)\.(?:esm|esp|esl)$/i.test(plugin.name)
         && !(((records[desc.id] || {}).outputPlugins) || [])
@@ -12260,7 +12260,7 @@ function renderPluginsTxt(orderedNames) {
 }
 
 // ---------------------------------------------------------------------------
-// File-Based Load Order (v0.3.8, approved. Vortex's
+// File-Based Load Order (an earlier build, approved. Vortex's
 // native Plugins tab is closed to a fallout34 game id (hardcoded
 // gamebryo table; PLUGINS-TAB-RESEARCH.md), so the sanctioned
 // registerLoadOrder framework provides the Load order tab in the same
@@ -12279,7 +12279,7 @@ const ORIGIN_LABELS = {
 function originLabel(origin) {
   return ORIGIN_LABELS[origin] || ORIGIN_LABELS.fo4;
 }
-// v0.5.5: Origin table columns use short labels so every value
+// an earlier build: Origin table columns use short labels so every value
 // fits one line at default column width. Long labels stay in
 // load-order tables / prose where width is ours to set.
 const ORIGIN_SHORT_LABELS = {
@@ -12308,7 +12308,7 @@ function lockedPluginRank(name) {
 // authoritative order spliced in after DLC masters (previous writer
 // behaviour, extracted so deserialize/deploy/serialize share it).
 
-// Master-before-dependent guarantee (v0.3.27, live testing post-conversion:
+// Master-before-dependent guarantee (an earlier build, live testing post-conversion:
 // F34_Settlements.esp category 4 seeded before its master
 // WorkshopFramework.esm category 5, LOOT/userlist left it last, and
 // validation then complained). Stable topological correction: Kahn
@@ -12351,7 +12351,7 @@ function enforceMasterOrderNames(names, plugins) {
 // actually persist: dedupe, locked masters top+enabled in sequence,
 // masters before dependents. Validate checks THIS, so Sort by Deploy
 // Order / stale FBLO state cannot produce an error dialog for an
-// order the extension immediately repairs (design decision, v0.3.26: console clean,
+// order the extension immediately repairs (design decision, an earlier build: console clean,
 // stale 'Load order failed validation' dialog on deploy).
 function correctLoadOrderEntries(entries, pluginsByName) {
   const seen = new Set(); const deduped = [];
@@ -12446,7 +12446,7 @@ function buildLoadOrderEntries(input) {
   const plugins = (opts.plugins || [])
     .filter((plugin) => plugin && plugin.name
       && String(plugin.name).toLowerCase() !== 'fallout4.esm'
-      // v0.3.49: originals + partial converted output never enter
+      // an earlier build: originals + partial converted output never enter
       // the load order, whatever stored/current order claims.
       && !isSourceOriginalPlugin(plugin, excluded));
   const byLower = new Map(plugins.map((plugin) => [
@@ -12519,7 +12519,7 @@ function buildLoadOrderEntries(input) {
     return {
       id: plugin.name,
       name: plugin.name,
-      // Blocked (missing master, v0.3.9): forced disabled in
+      // Blocked (missing master, an earlier build): forced disabled in
       // plugins.txt whatever the stored toggle says, until the
       // master is installed and the block clears.
       enabled: locked ? true
@@ -12547,8 +12547,8 @@ function buildLoadOrderEntries(input) {
 // "Load order failed validation" error notification (FBLO util
 // errorHandler), so missing/disabled masters must NOT be reported
 // here — they are handled by blocked-plugin state, the missing-
-// master notification and Fallout 34 tab rows (v0.3.16, the
-// v0.3.15 video: a test FO4 mod missing SS2 produced
+// master notification and Fallout 34 tab rows (an earlier build, the
+// an earlier build video: a test FO4 mod missing SS2 produced
 // that error). Returns undefined when valid, else
 // { invalid: [{ id, reason }] }.
 function validateLoadOrderEntries(prev, current, pluginsByName) {
@@ -12660,7 +12660,7 @@ const LOAD_ORDER_USAGE_INSTRUCTIONS = [
     + 'mod in the Mods tab to remove the whole mod.',
 ].join('\n\n');
 
-// Archive layout normalisation for the registerInstaller (v0.3.21).
+// Archive layout normalisation for the registerInstaller.
 // Live failure: DC Interiors archive wraps everything in a single
 // top folder ('DCInteriors_ComboEdition v2.9.2/...') with plugins at
 // the wrapper root — deployed one level too deep into FO3 Data, so
@@ -12706,7 +12706,7 @@ function normalizeArchiveFiles(files) {
     .filter((f) => !String(f).endsWith('/') && !String(f).endsWith('\\'))
     .map((f) => ({ source: f, norm: String(f).replace(/\\/g, '/') }));
   const wrapper = archiveWrapperFolder(entries.map((e) => e.norm));
-  // F4SE (v0.3.21): loader/DLLs belong in the game ROOT, scripts in
+  // F4SE: loader/DLLs belong in the game ROOT, scripts in
   // Data\Scripts. Preserve the Data/ prefix in staging and deploy
   // via f34-fo4-root (dedicated-copy root); stripping Data/ and
   // deploying to Data put f4se_loader.exe in Data, so the gate's
@@ -12730,7 +12730,7 @@ function isSupportedArchive(files, gameId) {
     || /(^|\/)Data\//i.test(f.replace(/\\/g, '/')));
 }
 
-// Mod-type deploy targets (v0.2.1 fixes from early live testing).
+// Mod-type deploy targets (an earlier build fixes from early live testing).
 //
 // Bug 1: the convert inbox used to live INSIDE the staging folder
 // (<staging>\.f34-convert-inbox); Vortex's staging scan treated it as an
@@ -12819,7 +12819,7 @@ function openFallout34Page(api) {
   }
 }
 
-// v0.7.34 : Check setup no longer initiates downloads
+// an earlier build: Check setup no longer initiates downloads
 // itself. Its button opens the Fallout 34 Prerequisites
 // collection in native Added Collections; the user clicks
 // Resume there and Vortex's native collection flow installs
@@ -12865,7 +12865,7 @@ async function openPrerequisitesCollection(api) {
     return { opened: false, reason: 'inactive', enabled };
   }
   try {
-    // v0.7.35: canonical native Resume event (CollectionList
+    // an earlier build: canonical native Resume event (CollectionList
     // routes its Resume button through resume-collection).
     // Driver starts even when every Required mod is installed,
     // reaching collection-complete optional popup.
@@ -12888,12 +12888,12 @@ async function openPrerequisitesCollection(api) {
   }
 }
 
-// The dependency surface (v0.6.29). Live report 2026-12-16:
+// The dependency surface. Live report 2026-12-16:
 // the old custom required-mods dialog was a wall of orange per-mod
 // buttons over a wall of text. Install required mods now acts the
 // same way collections install: one explicit click hands the
 // Fallout 34 base mod's live requires rules (base required mods +
-// ticked optional-component prerequisites, v0.6.28) to Vortex's
+// ticked optional-component prerequisites, an earlier build) to Vortex's
 // native install-from-dependencies flow, which prompts/downloads/
 // installs/enables missing mods one by one through its own UI,
 // browse downloadHint to the exact pinned file, free-account
@@ -13191,7 +13191,7 @@ async function installRequiredMods(api, entriesOverride, hooks) {
     await deployModsAndWait(api);
     deployed = true;
   }
-  // v0.6.30: rescan attempted installs. Emit resolving is not
+  // an earlier build: rescan attempted installs. Emit resolving is not
   // success if user cancelled inside Vortex flow; still-missing
   // re-arms notification with reason + Retry, never silenced.
   let stillMissing = [];
@@ -13207,7 +13207,7 @@ async function installRequiredMods(api, entriesOverride, hooks) {
       stillMissing = failures.filter((f) => f.name)
         .map((f) => ({ key: f.key, name: f.name }));
     }
-    // v0.6.32: no duplicate still-missing notification for
+    // an earlier build: no duplicate still-missing notification for
     // rule-covered prerequisites; Vortex native unfulfilled
     // notification (More -> Unresolved -> Install
     // Dependencies) is the sole surface after cancel/failure.
@@ -13255,7 +13255,7 @@ async function installRequiredMods(api, entriesOverride, hooks) {
 // Back-compat name for the harness / older callers.
 const installMissingDependencies = installRequiredMods;
 
-// v0.6.30 missing-master install: same native Vortex flow as
+// an earlier build missing-master install: same native Vortex flow as
 // collection installs / Install required mods. Known provider:
 // exact pinned file browse prompt. Unknown provider: browse
 // prompt on dependent page / search with clear instruction to
@@ -13389,7 +13389,7 @@ async function listAddressLibraryBins(fo4Path) {
   }
 }
 
-// Central detection (v0.3.5): Fallout4.exe version via Vortex's
+// Central detection: Fallout4.exe version via Vortex's
 // 'exe-version', falling back to a lone Address Library bin filename
 // (version-1-11-240-0.bin) when the exe version is unreadable —
 // multiple bins (All-in-One) are ambiguous and infer nothing.
@@ -13468,7 +13468,7 @@ function conversionPreconditions(settings, api) {
   }
   // With an api, the gate also requires installer-blocking
   // dependencies to be installed+enabled in the Fallout 34
-  // profile (v0.3.18); without one it is the file-only check
+  // profile; without one it is the file-only check
   // dependencyEntries uses to report filesInDedicatedCopy.
   let managedDependencyKeys;
   if (api) {
@@ -13524,7 +13524,7 @@ async function checkNextGen(fo4Path) {
     : { ok: false, detail: `Detected game version: undetected. Could not confirm a supported runtime (1.10.163 / 1.10.984 / 1.11.x): exe version unreadable.${binsNote}` };
 }
 
-// Categorised setup issues (v0.2.2). live testing: one giant warning
+// Categorised setup issues. live testing: one giant warning
 // notification listing ~14 missing mods + version warning is not how
 // Vortex presents problems — Health Check does. Issues are collected
 // per category and presented as registered health checks when the API
@@ -13656,7 +13656,7 @@ async function collectSetupIssuesUncached(api, discovery) {
   }
 
   const effectiveSettings = { ...settings, dedicatedFo4Path: fo4Path };
-  // Per-mod dependency entries (v0.3.4): installer-blocking mods by
+  // Per-mod dependency entries: installer-blocking mods by
   // deployed files (precondition gate), the rest by profile presence,
   // source mods by plugin in source Data.
   const depEntries = dependencyEntries(api);
@@ -13670,7 +13670,7 @@ async function collectSetupIssuesUncached(api, discovery) {
         + `${e.runtimeLabel}; required version: ${e.version}`);
     });
   if (deployNeeded.length > 0) {
-    // v0.4.10: one deployment-pending line, not N false-missing
+    // an earlier build: one deployment-pending line, not N false-missing
     // lines. Installed+enabled mods whose files have not landed
     // yet (game/profile switch, purge) only need Deploy/Apply.
     issues.dependencies.push(
@@ -13699,7 +13699,7 @@ async function collectSetupIssuesUncached(api, discovery) {
   if (baseConversionPending(api, effectiveSettings)) {
     const gate = conversionPreconditions(effectiveSettings, api);
     if (!gate.ok) {
-      // Waiting state, not a failure (v0.3.1): conversion starts once
+      // Waiting state, not a failure: conversion starts once
       // the folders / required mods are in place. Dependency-rule
       // prompts on the Fallout 34 base mod are how the user fixes it.
       issues.conversions.push('Fallout 34 conversion waiting on '
@@ -13717,7 +13717,7 @@ async function collectSetupIssuesUncached(api, discovery) {
         : 'Base games not converted yet — finish setup, then Convert now.');
     }
   }
-  // Missing masters (v0.3.9): per-master Health Check entries are
+  // Missing masters: per-master Health Check entries are
   // registered dynamically; the category line feeds the one summary
   // notification / fallback presentation.
   try {
@@ -13759,7 +13759,7 @@ function issueNotifications(issues) {
     });
 }
 
-// Check setup section data (v0.3.46, live: the summary notification
+// Check setup section data (an earlier build, live: the summary notification
 // said "see the Fallout 34 tab" but the tab printed no problem
 // detail anywhere). Pure builder over collectSetupIssues output:
 // every category, every problem line, an exact followable
@@ -13824,7 +13824,7 @@ function buildSetupCheckData(issues) {
       title: ISSUE_CATEGORIES[cat].title,
       fixLabel: ISSUE_CATEGORIES[cat].fixLabel,
       instruction: SETUP_CHECK_GUIDANCE[cat].instruction,
-      // v0.4.10: deployment-pending-only dependencies get a Deploy
+      // an earlier build: deployment-pending-only dependencies get a Deploy
       // button, not Install (nothing is actually missing).
       action: (cat === 'dependencies' && src[cat].length === 1
         && /^Deployment pending:/.test(src[cat][0]))
@@ -13852,7 +13852,7 @@ function buildSetupCheckData(issues) {
 let healthChecksRegistered = false;
 const notifiedSignatures = new Set();
 
-// ONE summary notification for everything setup-related (v0.3.3: the
+// ONE summary notification for everything setup-related (an earlier build: the
 // first-manage produced four stacked notifications). Setup issues,
 // conversion-waiting and Vortex's unfulfilled-rules all funnel here,
 // deduped by signature; details live in Health Check, and the action
@@ -13910,7 +13910,7 @@ function presentSetupIssues(api, issues, force) {
     if (depEntries.some((e) => e.missing)) {
       if (force) rearmMissingNotifications();
       const sent = notifyMissingDependencies(api, depEntries, force);
-      // Masters are not shadowed by prerequisites (v0.6.30).
+      // Masters are not shadowed by prerequisites.
       try {
         const masters = missingMasterEntries(api);
         if (masters.length) {
@@ -13919,7 +13919,7 @@ function presentSetupIssues(api, issues, force) {
         }
       } catch (err) { /* Check setup still lists them */ }
       // Rule-covered prerequisites are Vortex native
-      // notification's job (v0.6.32); only return early when
+      // notification's job; only return early when
       // nothing else needs our summary.
       const otherSpecs = specs.filter(
         (spec) => spec.category !== 'dependencies'
@@ -13966,12 +13966,12 @@ function presentSetupIssues(api, issues, force) {
 }
 
 async function prepareForModding(api, discovery, force) {
-  // Late base mod (v0.3.4, design decision: no empty base mod in the list): the
+  // Late base mod (an earlier build, design decision: no empty base mod in the list): the
   // base mod is NOT created at manage/activate/setup. It appears when
   // base conversion is about to run, containing real output, with
   // rules attached then. Pre-conversion dependency presentation is
   // Health Check (per-mod entries) + native install + one notification.
-  // Migration removes an empty base mod left by v0.3.3 or earlier.
+  // Migration removes an empty base mod left by an earlier build or earlier.
   try {
     await removeEmptyBaseMod(api);
   } catch (err) {
@@ -13985,7 +13985,7 @@ async function prepareForModding(api, discovery, force) {
   }
   markConversionsStale(api, installerUpdateState(api, getSettings(api)));
   presentSetupIssues(api, issues, !!force);
-  // v0.3.46: return issues so the tab's Check setup section can
+  // an earlier build: return issues so the tab's Check setup section can
   // print exactly what the notification summarised.
   return { issues, fo4Path };
 }
@@ -13994,12 +13994,12 @@ async function prepareForModding(api, discovery, force) {
 // older Vortex without the API gets issueNotifications() instead.
 function makeHealthChecks(api) {
   const checks = [];
-  // One entry per required mod (v0.3.4, the missing-masters
+  // One entry per required mod (an earlier build, the missing-masters
   // requirement): IHealthCheckResult carries a single result, so
   // per-mod entries mean one registered check per dependency.
   // Category/severity match Vortex's native modRequirementsCheck
   // ('requirements' / warning). Fix runs the native dependency
-  // install (v0.6.29), guidance only for source mods / DLC.
+  // install, guidance only for source mods / DLC.
   const depCheck = (key, name, requiredBy, versionText, urlFor) => ({
     id: `fallout34-dependency-${key}`,
     name: `Fallout 34: ${name}`,
@@ -14151,7 +14151,7 @@ function makeHealthChecks(api) {
         },
       });
     });
-  // v0.3.53 annotation: Vortex's native Suggestions still list the
+  // an earlier build annotation: Vortex's native Suggestions still list the
   // original Nexus author requirements of converted mods (FOSE for
   // a converted FO3 mod, ENB/Vivid Weathers for optional SSR/ENB
   // content). Those cannot be suppressed from an extension — the
@@ -14252,7 +14252,7 @@ function setPersistent(api, key, value) {
   api.store.dispatch({ type: ACT_SET_PERSISTENT, payload: { key, value } });
 }
 
-// Installer update detection (v0.3.7, ASAP ruling). Local only:
+// Installer update detection (an earlier build, ASAP ruling). Local only:
 // Cobalt's public GitHub repo is README-only (no VERSION file, no
 // version in README, commits are README edits) and the installer
 // itself is Discord-distributed; Discord reading would need auth/a
@@ -14403,14 +14403,14 @@ function activeFallout34Profile(api) {
   Object.values(profiles).forEach((prof) => {
     if (prof && prof.gameId === GAME_ID) candidates.push(prof);
   });
-  // Strict gameId (internal build v0.3.19): a profile without gameId, or another
+  // Strict gameId: a profile without gameId, or another
   // game's profile, must never supply modState — Vortex mod ids are
   // archive-derived and can collide across games.
   return candidates.find((prof) => prof && prof.id
     && prof.gameId === GAME_ID) || null;
 }
 
-// --- Native profile sync state (v0.3.12) ---
+// --- Native profile sync state  ---
 // Vortex owns storing/swapping plugins.txt and loadorder.txt once the
 // files are registered for fallout34 in main(). The extension owns the
 // contents, plus the per-profile load-order/toggle and blocked-plugin
@@ -14592,7 +14592,7 @@ function dispatchSetBaseModEnabled(api, profileId) {
 }
 
 
-// --- New-profile prerequisite enablement (v0.6.2) ---------------------
+// --- New-profile prerequisite enablement  ---------------------
 // Live: a second Fallout 34 profile starts with every installed mod
 // disabled. Activation force-enabled the base mod, whose dependency
 // rules then read unfulfilled (disabled mods do not fulfil them), so
@@ -14600,7 +14600,7 @@ function dispatchSetBaseModEnabled(api, profileId) {
 // our notification called installed mods "missing". Fix: prerequisites
 // are enabled BEFORE the base mod; the base mod is never
 // force-enabled while a required mod is disabled or not installed,
-// so no browse window can fire on startup. v0.6.3 (live ruling: no
+// so no browse window can fire on startup. an earlier build (live ruling: no
 // popups on startup at all): disabled prerequisites surface only as
 // the "Prerequisites disabled" notification with an Enable action —
 // never a dialog the user must answer before doing anything else.
@@ -14649,7 +14649,7 @@ function prerequisiteEnablePlan(modsById, profile, opts) {
     if (fo4) { consider(id, mod, fo4.key); return; }
     const src = REQUIRED_SOURCE_MODS.find((m) => m.modId === modId);
     if (src) { consider(id, mod, src.key); return; }
-    // v0.7.33: dependencies of required mods (PPPL/pbt) and
+    // an earlier build: dependencies of required mods (PPPL/pbt) and
     // ticked/applied optional-component prerequisites are
     // prerequisites of the base mod; a fresh profile enables
     // them with the required set. Recommended mods are not
@@ -14761,7 +14761,7 @@ function enablePrerequisitesInProfile(api, profileIn, opts) {
   return toEnable;
 }
 // Startup/profile-change reconciliation for disabled prerequisites.
-// Notification only (v0.6.3): no dialog on startup or profile switch.
+// Notification only: no dialog on startup or profile switch.
 // The base mod is never enabled past disabled/missing required mods
 // — that is the startup browse popup. Returns a status string for
 // the harness/log. When some prerequisites are genuinely missing
@@ -14826,14 +14826,14 @@ function enableBaseModInActiveProfile(api) {
   const wasEnabled = baseModEnabledInProfile(profile);
   if (wasEnabled) return true;
   dispatchSetBaseModEnabled(api, profile.id);
-  // No notification (v0.3.3 consolidation): the base mod's own
+  // No notification (an earlier build consolidation): the base mod's own
   // description says keep enabled; setup summary is the one surface.
   log('info', 'fallout34: enabled base mod in profile', profile.id);
   void baseModDisabledWarnedFor;
   return true;
 }
 
-// Late base mod migration (v0.3.4): v0.3.3 and earlier created the
+// Late base mod migration: an earlier build and earlier created the
 // base mod at first manage, where it sat empty in the mod list. If it
 // exists but holds no conversion output (no Fallout34.esm; staging
 // empty or only our placeholder README), remove it — it will be
@@ -14928,7 +14928,7 @@ async function ensureBaseMod(api) {
             + 'Keep enabled: it holds the converted games and carries '
             + 'the required-mod dependencies.',
           f34Base: true,
-          // v0.6.5: same warning-triangle fix as the collection.
+          // an earlier build: same warning-triangle fix as the collection.
           source: 'other',
         },
       });
@@ -14948,7 +14948,7 @@ async function ensureBaseMod(api) {
       api.store.dispatch(actions.setModType(GAME_ID, BASE_MOD_ID, 'f34-base'));
     } catch (err) { log('warn', 'fallout34: setModType base failed', err); }
   }
-  // v0.6.5: repair existing base mods created before source was
+  // an earlier build: repair existing base mods created before source was
   // stamped, so the Version-column warning clears on update.
   try {
     const baseAttrs = (mods[BASE_MOD_ID] || {}).attributes || {};
@@ -14974,8 +14974,8 @@ async function ensureBaseMod(api) {
         } catch (err) { /* old rule may not exist */ }
       });
   }
-  // v0.6.31: diff-sync required rules on every ensure (pinned
-  // repo shape; migrates v0.6.30 browse rules, zero dispatch
+  // an earlier build: diff-sync required rules on every ensure (pinned
+  // repo shape; migrates an earlier build browse rules, zero dispatch
   // when unchanged).
   syncRequiredDependencyRules(api,
     getFo4Version(getSettings(api).dedicatedFo4Path));
@@ -14984,7 +14984,7 @@ async function ensureBaseMod(api) {
     setPersistent(api, 'dependencyRulesVersion', 5);
     log('info', 'fallout34: attached dependency rules v5 to base mod');
   }
-  // v0.6.28: optional-component prerequisites as base-mod rules,
+  // an earlier build: optional-component prerequisites as base-mod rules,
   // diff-synced on every ensure (tick before base exists is a
   // no-op; rules materialise when the base appears).
   syncOptionalDependencyRules(api);
@@ -14995,7 +14995,7 @@ async function ensureBaseMod(api) {
 // Installer invocation: silent, --out into the base mod staging folder,
 // --appdata scratch, F34_PACKAGING env. No installer.ini editing, ever.
 // Progress parsed defensively from stdout; log plugin order stored.
-// Returns a result object and NEVER dialogs (v0.3.1 single-surface rule:
+// Returns a result object and NEVER dialogs (an earlier build single-surface rule:
 // the conversion pipeline owns all failure presentation).
 // ---------------------------------------------------------------------------
 let installerRunning = false;
@@ -15009,7 +15009,7 @@ async function tailFile(filePath, maxLines) {
   }
 }
 
-// v0.3.50 cancel: the currently running converter/installer child.
+// an earlier build cancel: the currently running converter/installer child.
 let activeConversionChild = null;
 let conversionCancelRequested = false;
 function mergeEnvCaseInsensitive(base, extra) {
@@ -15041,7 +15041,7 @@ function killProcessTree(child) {
     return true;
   } catch (err) { return false; }
 }
-// Cancel conversion (v0.3.50): confirmation explains progress is
+// Cancel conversion: confirmation explains progress is
 // removed and mods must convert again; Don't show again persists.
 // Killing the child makes the running unit fail, which runs the
 // atomic purge (partial output deleted, original + log kept) and
@@ -15073,7 +15073,7 @@ async function requestCancelConversion(api) {
   killProcessTree(activeConversionChild);
   return true;
 }
-// v0.6.26 hidden installer console: the root launcher is a GUI
+// an earlier build hidden installer console: the root launcher is a GUI
 // exe; windowsHide on it does not stop its console payload
 // (payload\\app\\f34conv.exe) allocating a NEW visible console.
 // Hosting the launch in a hidden cmd.exe console gives the
@@ -15129,7 +15129,7 @@ function spawnAndWait(exe, args, opts) {
 async function runInstallerSilent(api, opts) {
   const settings = getSettings(api);
   if (installerRunning) {
-    // Pipeline owns presentation (one progress notification, v0.3.6).
+    // Pipeline owns presentation (one progress notification, an earlier build).
     return { ok: false, alreadyRunning: true };
   }
   const missing = [];
@@ -15139,7 +15139,7 @@ async function runInstallerSilent(api, opts) {
   if (!settings.fnvPath) missing.push('Fallout: New Vegas folder');
   if (missing.length > 0) {
     // Pipeline gate normally catches this first; never dialog from here
-    // (single-surface rule, v0.3.1 — the pipeline owns presentation).
+    // (single-surface rule, an earlier build — the pipeline owns presentation).
     return { ok: false, missingFolders: missing };
   }
   if (settings.workFolder) await fs.ensureDirWritableAsync(settings.workFolder);
@@ -15148,7 +15148,7 @@ async function runInstallerSilent(api, opts) {
   await fs.ensureDirWritableAsync(appdataDir);
   if (outDir) await fs.ensureDirWritableAsync(outDir);
 
-  // v0.6.26 hidden CLI, mechanism verified against installer
+  // an earlier build hidden CLI, mechanism verified against installer
   // 0.9.213: root Fallout34Setup.exe is a GUI dispatcher that
   // CreateProcessW's payload\\app\\f34conv.exe (console) with
   // flags 0, so Windows allocates a new visible console and our
@@ -15169,7 +15169,7 @@ async function runInstallerSilent(api, opts) {
     { ...(opts || {}), logPath, outDir, appdataDir });
 
   installerRunning = true;
-  // v0.5.10: prerequisite originals nest in staging and deploy
+  // an earlier build: prerequisite originals nest in staging and deploy
   // nowhere; the installer reads them from source Data, so place
   // them there for this run only (removed in the finally below,
   // exactly the links created here).
@@ -15181,13 +15181,13 @@ async function runInstallerSilent(api, opts) {
   }
   setProgress(api, { logPath, logCandidates: [logPath] });
   log('info', 'fallout34: running installer', { exe, args });
-  // v0.3.24 live logging: a live photo shows the installer in
+  // an earlier build live logging: a live photo shows the installer in
   // its OWN visible console (payload\app\f34conv.exe) printing
-  // '[FO3] === plugin: ...' lines, while our spawn pipes stdout
+  // '[FO3] === plugin:...' lines, while our spawn pipes stdout
   // with windowsHide — the root launcher dispatches the payload
   // into a new console, so those lines never reach our pipe. The
   // --log file tail is therefore the live source; stdout/stderr
-  // merge is belt-and-braces. v0.6.26: console hidden via a
+  // merge is belt-and-braces. an earlier build: console hidden via a
   // hidden cmd.exe host (hiddenConsoleCommand); the plugin shows
   // the same information from the log tail + pipe.
   const emitLine = (line, source) => {
@@ -15256,7 +15256,7 @@ async function runInstallerSilent(api, opts) {
 // Automatic conversion pipeline (design decision: like deployment and
 // load-order sorting, conversion happens automatically. will-deploy is
 // awaited by Vortex (emitAndAwait), so the pipeline promise blocks
-// deployment until conversion finishes. v0.3.1: precondition gate first
+// deployment until conversion finishes. an earlier build: precondition gate first
 // (waiting state, deployment proceeds); genuine failure halts via a
 // controlled ProcessCanceled from the will-deploy handler — never an
 // unhandled rejection or stacked dialogs.
@@ -15272,7 +15272,7 @@ let pipelinePromise = null;
 function dirMtimeMs(dir) {
   try { return nodeFs.statSync(dir).mtimeMs; } catch (err) { return null; }
 }
-// Persisted dir-hash cache (v0.3.23): keyed by staging dir, validated
+// Persisted dir-hash cache: keyed by staging dir, validated
 // by root mtime (reinstall/replace recreates staging and bumps it).
 // Writes are batched/coalesced so a scan never dispatches per mod.
 let pendingHashCacheWrites = {};
@@ -15317,7 +15317,7 @@ function hashDirSync(dir, opts) {
     try { entries = nodeFs.readdirSync(d, { withFileTypes: true }); }
     catch (err) { return; }
     entries.sort((a, b) => a.name.localeCompare(b.name)).forEach((e) => {
-      // v0.3.55: kept originals never change conversion identity.
+      // an earlier build: kept originals never change conversion identity.
       if (!rel && e.isDirectory() && e.name === SOURCE_FILES_DIR) return;
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) walk(path.join(d, e.name), r);
@@ -15345,7 +15345,7 @@ function hashDirSync(dir, opts) {
   return hash;
 }
 
-// TES4 header read with stat-validated cache (v0.3.23): repeated
+// TES4 header read with stat-validated cache: repeated
 // scans (missing masters, load order, LOOT, page render) re-read
 // every plugin's first 64KB synchronously. mtime+size change (deploy
 // of a new version) misses and re-reads exactly that file.
@@ -15410,7 +15410,7 @@ function describeMods(api, profileId, opts) {
   const state = api.getState();
   const mods = ((state.persistent.mods || {})[GAME_ID]) || {};
   const profiles = (state.persistent.profiles) || {};
-  // v0.3.31 (live testing): default to the ACTIVE Fallout 34 profile.
+  // an earlier build (live testing): default to the ACTIVE Fallout 34 profile.
   // First-profile fallback hid newly enabled mods behind older sync
   // test profiles: status board (explicit profile) showed the FO3 test mod +
   // the NV test mod awaiting while Play/Convert-now saw them disabled.
@@ -15426,7 +15426,7 @@ function describeMods(api, profileId, opts) {
       ? pluginEvidenceInModDir(dir, 0, o)
       : { masters: [], names: [], archives: [] };
     let requiredSource = requiredSourceModForMod(mod, evidence.names);
-    // v0.5.10 prerequisite nesting: originals live under
+    // an earlier build prerequisite nesting: originals live under
     // 'Source Files', which the evidence scan deliberately skips
     // for converted user mods. For a required-source mod (Nexus
     // identity, source mod type, or nested plugin matching a
@@ -15456,14 +15456,14 @@ function describeMods(api, profileId, opts) {
     // sourceHash only decides (re)conversion of FO3/FNV user mods.
     // Hashing every staging folder recursively (incl. the converted
     // base mod: gigabytes, thousands of files) on every health
-    // check was the startup stall (v0.3.22).
+    // check was the startup stall.
     const needsHash = dir && !requiredSource
       && (origin === 'fo3' || origin === 'fnv');
     return {
       id, mod, dir, origin,
       pluginNames: evidence.names,
       archiveNames: evidence.archives || [],
-      // v0.5.6 loose-only state evidence (converted assets with
+      // an earlier build loose-only state evidence (converted assets with
       // no/carrier plugin). FO3/FNV only; hash walk already runs.
       loosePayloadNames: dir && (origin === 'fo3' || origin === 'fnv')
         ? loosePayloadFilesInDir(dir)
@@ -15521,10 +15521,10 @@ function pluginHeadersInModDir(dir, opts) {
   return [...top,
     ...nested.filter((p) => !seen.has(p.name.toLowerCase()))];
 }
-// Bounded recursive plugin evidence (v0.3.17): FOMOD installs can
+// Bounded recursive plugin evidence: FOMOD installs can
 // nest plugins below staging top/Data; origin backfill must still
 // find e.g. NV MCM's plugin and its FalloutNV.esm master.
-// Cached per staging dir + root mtime (v0.3.23): backfill, describe,
+// Cached per staging dir + root mtime: backfill, describe,
 // origin calc and owner mapping all walked the same trees per event.
 function pluginEvidenceInModDir(dir, depth, opts) {
   const o = opts || {};
@@ -15555,7 +15555,7 @@ function pluginEvidenceInModDir(dir, depth, opts) {
     const isDir = entry && typeof entry.isDirectory === 'function'
       ? entry.isDirectory() : false;
     if (isDir) {
-      // v0.3.55: kept originals are not staging plugins — counting
+      // an earlier build: kept originals are not staging plugins — counting
       // them would read a converted mod as both-present partial.
       if (level === 0 && name === SOURCE_FILES_DIR) return;
       const sub = pluginEvidenceInModDir(full, level + 1, o);
@@ -15578,7 +15578,7 @@ function pluginEvidenceInModDir(dir, depth, opts) {
   }
   return out;
 }
-// v0.5.10: plugin evidence inside a prerequisite mod's nested
+// an earlier build: plugin evidence inside a prerequisite mod's nested
 // 'Source Files' folder (root + Data/, bounded like the staging
 // scan). Empty when the folder does not exist (pre-migration
 // staging, converted mods without kept originals).
@@ -15603,7 +15603,7 @@ function enrichDescribedMods(api, described, records, opts) {
     if (!out.stagingPlugins) {
       out.stagingPlugins = desc.plugins
         || pluginHeadersInModDir(desc.dir, opts);
-      // v0.5.10: nested prerequisite originals are the mod's
+      // an earlier build: nested prerequisite originals are the mod's
       // plugins for master resolution (a dependent mod mastering
       // e.g. DCInteriors must still resolve its provider), even
       // though they never deploy or enter the FO4 load order.
@@ -15791,7 +15791,7 @@ function makeMissingMasterHealthCheck(api, entry) {
     },
     fix: async () => {
       if (!isFallout34Active(api)) return;
-      // v0.6.30 native install flow, never external download.
+      // an earlier build native install flow, never external download.
       const current = missingMasterEntries(api)
         .find((e) => e.key === entry.key) || entry;
       if (current.fixAction === 'mods' || !current.url) {
@@ -15828,7 +15828,7 @@ function refreshMissingMasterHealthChecks(api) {
   return entries;
 }
 // Refresh prerequisite + missing-master state on activation/startup
-// (v0.3.17, observation: pre-existing test mods showed no native
+// (an earlier build, observation: pre-existing test mods showed no native
 // Health Check flags at load; flags appeared only after reinstall —
 // native checks trigger on install/mods-changed, not reliably on
 // startup/profile load). Our surface must not inherit that timing:
@@ -15844,7 +15844,7 @@ function refreshPrerequisiteState(api, reason, entriesOverride) {
     const entries = entriesOverride || dependencyEntries(api);
     const missing = entries.filter((e) => e.missing);
     // Activation/profile/startup/manual refresh re-arms both
-    // surfaces while problems remain (v0.6.30).
+    // surfaces while problems remain.
     rearmMissingNotifications();
     notifyMissingDependencies(api, entries, false);
     const masters = refreshMissingMasterHealthChecks(api);
@@ -15871,7 +15871,7 @@ function refreshPrerequisiteState(api, reason, entriesOverride) {
   }
 }
 
-// Coalesced mod-operation refresh (v0.3.23): install/profile/game
+// Coalesced mod-operation refresh: install/profile/game
 // events arrive in bursts (did-install + health triggers + page
 // render + profile change), each previously running backfill +
 // source-type assignment + prerequisite/missing-master scans
@@ -15887,7 +15887,7 @@ const modOperationRefresh = makeCoalescedScheduler(
     try { backfillModOrigins(api); } catch (err) { /* logged inside */ }
     try { assignSourceModTypes(api); } catch (err) { /* logged inside */ }
     if (mode === 'masters') {
-      // v0.6.30 did-install must re-present, not only register
+      // an earlier build did-install must re-present, not only register
       // invisible Health Checks.
       refreshPrerequisiteState(api, reason);
     } else {
@@ -15920,7 +15920,7 @@ function baseConversionPending(api, settings) {
 }
 
 
-// --- Atomic conversion cleanup (v0.3.49) -------------------------------
+// --- Atomic conversion cleanup  -------------------------------
 // Failed/partial conversion evidence is deleted; original mod and
 // failed conversion log are kept. Data files are removed ONLY with
 // ownership evidence: a Vortex deployment-manifest entry sourced to
@@ -16005,7 +16005,7 @@ function removeArtifactsFromDir(dir, artifactNames, fsx) {
   });
   return removed;
 }
-// External Changes auto-confirm (v0.3.52): conversion swaps staging
+// External Changes auto-confirm: conversion swaps staging
 // content (original -> converted) and the installer rewrites base
 // staging/Data stamp files while Vortex deployment manifests still
 // describe the old deployment. On the next deploy Vortex therefore
@@ -16032,7 +16032,7 @@ function deploymentManifestTargets(api, settings) {
     targets.push(path.join(s.dedicatedFo4Path, 'Data'));
     targets.push(s.dedicatedFo4Path);
   }
-  // v0.5.10 prerequisite nesting: source mods used to deploy loose
+  // an earlier build prerequisite nesting: source mods used to deploy loose
   // into FO3/FNV Data; their manifests live there and must be
   // reconciled (entries dropped, links removed) or Vortex shows
   // External Changes for the nested staging. Only manifests with
@@ -16062,7 +16062,7 @@ function deploymentManifestTargets(api, settings) {
     return true;
   });
 }
-// v0.6.27: MCM settings files are player-owned. The game/MCM
+// an earlier build: MCM settings files are player-owned. The game/MCM
 // rewrites Data\\MCM\\Settings\\*.ini (e.g. FallUI.ini) when the
 // player changes settings; that updated file is the truth and
 // must persist across deploy/Play/profile switch. Reconcile
@@ -16099,7 +16099,7 @@ function reconcileExternalChanges(api, settings, hooks) {
     try { return f.statSync(file); } catch (err) { return null; }
   };
 
-  // v0.6.30 cross-manifest duplicate ownership: base type
+  // an earlier build cross-manifest duplicate ownership: base type
   // f34-base and default type both deploy Data\MCM\Settings\
   // FallUI.ini, each manifest owning the same dest. Processing
   // both ping-ponged the hardlink; the first-processed entry was
@@ -16210,7 +16210,7 @@ function reconcileExternalChanges(api, settings, hooks) {
           return;
         }
         const src = path.join(staging, source, ...parts);
-        // v0.6.26: Vortex deployedFilePath joins target+relPath;
+        // an earlier build: Vortex deployedFilePath joins target+relPath;
         // ignoring entry.target reconciled the wrong dest path
         // and left the real refchange for the dialog.
         const targetParts = String(entry.target || '')
@@ -16266,9 +16266,9 @@ function reconcileExternalChanges(api, settings, hooks) {
           changed = true;
           kept.push(entry);
         };
-        // v0.3.55: kept originals never deploy. If Vortex linked
+        // an earlier build: kept originals never deploy. If Vortex linked
         // them before file overrides landed, drop dest + entry.
-        // v0.5.10: same for the prerequisite README (staging-root
+        // an earlier build: same for the prerequisite README (staging-root
         // label, file-overridden; previously deployed loose into
         // source Data) and, via the source-missing branch below,
         // for pre-nesting prerequisite files whose staging copy
@@ -16288,7 +16288,7 @@ function reconcileExternalChanges(api, settings, hooks) {
           return;
         }
         if (!srcStat) {
-          // v0.6.27: player settings survive even if staging copy
+          // an earlier build: player settings survive even if staging copy
           // was removed (conversion swap): recreate staging from
           // the deployed settings file instead of deleting it.
           if (isMcmSettingsIniPath(relPath) && dstStat
@@ -16305,7 +16305,7 @@ function reconcileExternalChanges(api, settings, hooks) {
           return;
         }
         if (!dstStat) {
-          // 'Links were deleted' (v0.3.54, live .53): the deployed
+          // 'Links were deleted' (an earlier build, live.53): the deployed
           // hardlink is gone but staging holds the converted file.
           // Dropping the entry was not enough — Vortex's external
           // check can run before will-deploy, so the dialog still
@@ -16378,7 +16378,7 @@ function reconcileExternalChanges(api, settings, hooks) {
           return;
         }
         if (isMcmSettingsIniPath(relPath)) {
-          // v0.6.27: deployed player settings are truth, even
+          // an earlier build: deployed player settings are truth, even
           // when staging default is newer (fresh conversion).
           // Identical content needs no action beyond retime.
           let identical = false;
@@ -16411,7 +16411,7 @@ function reconcileExternalChanges(api, settings, hooks) {
           return;
         }
         if (srcStat.mtimeMs >= dstStat.mtimeMs) {
-          // v0.5.9 (live loose-only bypass): staging swap replaced
+          // an earlier build (live loose-only bypass): staging swap replaced
           // the staging file (new inode, same relPath); dropping
           // the deployed dest here left Vortex's external check
           // seeing a manifest entry whose link was deleted --
@@ -16438,7 +16438,7 @@ function reconcileExternalChanges(api, settings, hooks) {
           }
           return;
         }
-        // v0.6.26: Fallout 34 base-mod files revert to staging
+        // an earlier build: Fallout 34 base-mod files revert to staging
         // (standing rule Revert -> Confirm, never Save/Use newer).
         // The game/installer rewriting a deployed base file must
         // not silently become the new staging content.
@@ -16584,7 +16584,7 @@ function purgeConversionWork(api, settings, desc, hooks) {
   try { holding = h.holdingRoot || holdingRoot(api); } catch (err) {}
   const candidates = [];
   if (holding) {
-    // v0.3.54: on success keep convert-out as the recovery copy —
+    // an earlier build: on success keep convert-out as the recovery copy —
     // if staging is later emptied (External Changes Save choice),
     // converted output restores from here without reconversion.
     if (!keepConvertOut) {
@@ -16610,7 +16610,7 @@ function purgeConversionWork(api, settings, desc, hooks) {
   });
   return removed;
 }
-// v0.3.53 record recovery: staging holds only converted output
+// an earlier build record recovery: staging holds only converted output
 // (+ BA2) but the complete record is missing/incomplete — rebuild
 // it instead of reconverting. Also restore deployable mod type for
 // every complete conversion (a converted mod left f34-pending
@@ -16618,7 +16618,7 @@ function purgeConversionWork(api, settings, desc, hooks) {
 // and remove stale ORIGINAL plugins from dedicated Data for
 // complete mods (manifest-owned/hardlink evidence only; unmanaged
 // copies stay excluded from load order, never deleted blindly).
-// v0.3.54 empty-staging recovery: External Changes 'Save' on a
+// an earlier build empty-staging recovery: External Changes 'Save' on a
 // links-deleted entry deleted the converted staging files, leaving
 // an empty (redundant) mod folder. If converted output survives in
 // convert-out or the converter work run, restore it to staging —
@@ -16639,7 +16639,7 @@ function recoverEmptyStaging(api, described, records, settings, hooks) {
     const stagingPlugins = pluginHeadersInModDir(desc.dir)
       .map((pl) => pl.name);
     if (stagingPlugins.length) return; // not empty of plugins
-    // v0.5.6: asset-only converted staging is not empty.
+    // an earlier build: asset-only converted staging is not empty.
     const existingRec = (records || {})[desc.id];
     if (existingRec && existingRec.complete && existingRec.looseOnly
       && loosePayloadFilesInDir(desc.dir, f).length) return;
@@ -16660,7 +16660,7 @@ function recoverEmptyStaging(api, described, records, settings, hooks) {
     const source = sources.find((candidate) => {
       try {
         if (!f.existsSync(candidate)) return false;
-        // v0.3.56: never recover a carrier-only output (empty light
+        // an earlier build: never recover a carrier-only output (empty light
         // plugin, no archives/files) as a completed conversion.
         const inspected = inspectConvertedOutputDir(candidate, f);
         return (inspected.converted.length > 0
@@ -16729,7 +16729,7 @@ function recoverEmptyStaging(api, described, records, settings, hooks) {
   }
   return result;
 }
-// v0.3.56: a mod already declared converted whose staging is
+// an earlier build: a mod already declared converted whose staging is
 // carrier-only AND whose source cache holds no original plugin is
 // a false success (empty converter input). Purge the carrier,
 // delete the record, return the mod to awaiting with reinstall
@@ -16984,23 +16984,23 @@ function cleanupPartialConversions(api, described, records, settings,
   return result;
 }
 
-// v0.3.55 Keep original files: mirror the preserved source cache
+// an earlier build Keep original files: mirror the preserved source cache
 // into staging/'Source Files' for converted user mods (backfill for
 // mods converted before the option existed), or remove that folder
 // when the option is off. Awaiting mods are untouched — originals
 // already sit at staging root and a running conversion must not be
 // disturbed. Deployment exclusion is the game-level
-// ignoreDeploy pattern (v0.6.20). Vortex fileOverrides are
+// ignoreDeploy pattern. Vortex fileOverrides are
 // absolute destination paths a mod wins conflicts with --
 // the relative 'Source Files/...' overrides dispatched
-// before v0.6.20 excluded nothing and are cleared here;
+// before an earlier build excluded nothing and are cleared here;
 // reconcile still drops any legacy deployed 'Source Files'
 // manifest entry as a belt-and-braces guard.
 function setSourceFilesOverrides(api, desc, relFiles, override) {
   if (!actions || typeof actions.setFileOverride !== 'function'
     || !api || !api.store) return 0;
   void override;
-  // v0.6.30 correct action shape setFileOverride(gameId, modId,
+  // an earlier build correct action shape setFileOverride(gameId, modId,
   // files[]) replaces the array; the old (path, false) calls
   // no-oped, leaving bogus relative overrides in place. Clear
   // only our legacy relative entries, preserve absolute ones
@@ -17020,7 +17020,7 @@ function setSourceFilesOverrides(api, desc, relFiles, override) {
     return 1;
   } catch (err) { return 0; }
 }
-// internal build v0.3.59: old-format converted staging can still hold original
+// an earlier build: old-format converted staging can still hold original
 // archives/plugins beside converted output (duplicate of the
 // Source Files copy). Remove root originals that exist in the
 // preserved source set; never touch converted _F34/_FNV34 output,
@@ -17055,7 +17055,7 @@ function syncSourceFilesForMod(api, desc, settings, hooks) {
   }
   const dest = path.join(desc.dir, SOURCE_FILES_DIR);
   const keep = !settings || settings.keepOriginalFiles !== false;
-  // internal build v0.3.59 cleanup runs regardless of the keep setting: converted
+  // an earlier build cleanup runs regardless of the keep setting: converted
   // staging root holds converted output only.
   {
     const records0 = h.records || {};
@@ -17127,7 +17127,7 @@ function syncSourceFiles(api, described, records, settings, hooks) {
 }
 
 // ---------------------------------------------------------------------------
-// v0.5.10 prerequisite nesting: required FO3/FNV source mods
+// an earlier build prerequisite nesting: required FO3/FNV source mods
 // (ATMOS/DC Interiors/Street Lights/ILO/Mesh Improvement, baked
 // into the base mod by the installer) keep their staging contents
 // under 'Source Files' exactly like converted mods' kept originals,
@@ -17412,7 +17412,7 @@ async function convertOneMod(api, settings, desc, onProgress) {
   const records = { ...(getPersistent(api).conversionRecords || {}) };
   const existing = records[desc.id];
   const existingState = conversionStateForDescriptor(desc, existing);
-  // v0.3.56: carrier-only staging is not a complete conversion to
+  // an earlier build: carrier-only staging is not a complete conversion to
   // preserve on failure, whatever the record claims.
   const stagingCarrierOnly = desc.dir && nodeFs.existsSync(desc.dir)
     ? inspectConvertedOutputDir(desc.dir).carrierOnly : false;
@@ -17420,8 +17420,8 @@ async function convertOneMod(api, settings, desc, onProgress) {
   // Staging is source only when it actually holds originals (first
   // conversion, reinstall/update, or partial cleanup restored it).
   // A complete converted staging must never overwrite the preserved
-  // original cache on reconversion (v0.3.49).
-  // v0.5.7: a loose-only bypass mod updated/reinstalled in staging
+  // original cache on reconversion.
+  // an earlier build: a loose-only bypass mod updated/reinstalled in staging
   // has no original plugin to signal source; staging hash differing
   // from the recorded output hash is that signal, so the cache is
   // refreshed from staging instead of reinstalling stale assets.
@@ -17462,7 +17462,7 @@ async function convertOneMod(api, settings, desc, onProgress) {
     invalidateHealthSnapshots();
     clearPerfScanCaches();
   };
-  // v0.5.10: a user mod may master a prerequisite plugin (e.g.
+  // an earlier build: a user mod may master a prerequisite plugin (e.g.
   // DCInteriors); the converter resolves masters from source Data,
   // where nested prerequisites no longer deploy loose. Place them
   // there for this conversion only (removed in the finally).
@@ -17483,9 +17483,9 @@ async function convertOneMod(api, settings, desc, onProgress) {
         + 'original source cache is missing. Reinstall the mod, '
         + 'then convert again.');
     }
-    // Converter input is originals only (v0.3.51): a partial
+    // Converter input is originals only: a partial
     // _F34/_FNV34 plugin left in staging/cache was fed back in as a
-    // second mod plugin ('loadorder: ..._F34.esp skipped, masters
+    // second mod plugin ('loadorder:..._F34.esp skipped, masters
     // not loaded'). Strip converted artifacts from the cache copy.
     const strippedPartials = stripConvertedPluginsFromDir(cacheDir);
     if (strippedPartials.length) {
@@ -17498,7 +17498,7 @@ async function convertOneMod(api, settings, desc, onProgress) {
     const sourcePayloadFiles = loosePayloadFilesInDir(cacheDir);
     const looseOnly = !sourcePlugins.length
       && sourcePayloadFiles.length > 0;
-    // v0.3.56 preflight, v0.5.6 loose-only exception: converter
+    // an earlier build preflight, an earlier build loose-only exception: converter
     // input must contain original plugin(s) OR asset payload. An
     // empty source-cache otherwise produces an empty carrier
     // plugin and a false Conversion complete; a texture/loose-
@@ -17521,7 +17521,7 @@ async function convertOneMod(api, settings, desc, onProgress) {
     catch (err) { /* fresh */ }
     await fs.ensureDirWritableAsync(outDir);
     if (looseOnly) {
-      // v0.5.7 bypass: converter writes carrier +0 files for
+      // an earlier build bypass: converter writes carrier +0 files for
       // no-plugin mods (live report archives/files empty), so it
       // is never spawned. Original loose assets install directly
       // to staging, no carrier plugin, record complete.
@@ -17615,7 +17615,7 @@ async function convertOneMod(api, settings, desc, onProgress) {
       try { return { f, data: nodeFs.readFileSync(f) }; }
       catch (err) { return { f, data: null }; }
     });
-    // v0.3.50 helper preflight: never start a conversion that will
+    // an earlier build helper preflight: never start a conversion that will
     // die mid-way on a missing texconv/ffmpeg. Log resolved paths.
     const helperPaths = [env.F34_TEXCONV, env.F34_FFMPEG].filter(Boolean);
     const missingHelpers = helperPaths.filter(
@@ -17671,10 +17671,10 @@ async function convertOneMod(api, settings, desc, onProgress) {
       });
     }
     // Complete-success validation before anything installs
-    // (v0.3.51): converted output is any new _F34/_FNV34 plugin
+    //: converted output is any new _F34/_FNV34 plugin
     // not in the source — the converter names it after the mod
     // folder, not the plugin, so predicted counterparts must not
-    // gate success. Log 'wrote ...' names are preferred. Zero
+    // gate success. Log 'wrote...' names are preferred. Zero
     // converted plugins is the only incomplete shape; an original
     // plugin copied into output is removed, not a failure.
     const outputPlugins = listOutputPluginNames(outDir);
@@ -17721,7 +17721,7 @@ async function convertOneMod(api, settings, desc, onProgress) {
     // after exit 0 + validation. Record carries complete/exitCode;
     // only then does the mod type become deployable default.
     replaceDirWithCopy(outDir, desc.dir);
-    // v0.3.55: kept originals beside converted output (excluded
+    // an earlier build: kept originals beside converted output (excluded
     // from deployment/hash/evidence; see syncSourceFilesForMod).
     try {
       syncSourceFilesForMod(api, desc, settings,
@@ -17777,7 +17777,7 @@ async function convertOneMod(api, settings, desc, onProgress) {
   }
 }
 
-// Waiting presentation (v0.3.1): preconditions unmet is not a failure.
+// Waiting presentation: preconditions unmet is not a failure.
 // Automatic (will-deploy) runs get ONE concise, deduped notification and
 // deployment proceeds; manual Convert now gets ONE dialog listing what
 // is missing, without invoking the installer.
@@ -17786,7 +17786,7 @@ function presentConversionWaiting(api, reason, gate, queue) {
   const missingDeps = gate.missingDependencies || [];
   const deployNeeded = gate.deployNeededDependencies || [];
   const missingFolders = gate.missingFolders || [];
-  // Gate and Prerequisites must agree (v0.3.30): drop cached
+  // Gate and Prerequisites must agree: drop cached
   // snapshots so the tab rescans deployed-file state instead of
   // showing Present from before a purge.
   invalidateHealthSnapshots();
@@ -17815,7 +17815,7 @@ function presentConversionWaiting(api, reason, gate, queue) {
   if (reason === 'will-deploy') {
     // Conversion never began, so focus is NOT stolen (design decision: focus
     // switches "when conversion begins"). Same single summary surface
-    // as setup issues (v0.3.3), deduped by missing set. The progress
+    // as setup issues, deduped by missing set. The progress
     // tab still records the waiting state for anyone who opens it.
     setProgress(api, {
       ...idleProgress(), status: 'waiting', reason,
@@ -17858,7 +17858,7 @@ function presentConversionWaiting(api, reason, gate, queue) {
   });
 }
 
-// Base conversion deferred (v0.6.13): deployment proceeds, focus
+// Base conversion deferred: deployment proceeds, focus
 // is not stolen, one deduped notice. The waiting state names what
 // setup still lacks (collection members missing/disabled) or, when
 // collection + prerequisites are ready, that Convert now is the
@@ -17919,7 +17919,7 @@ function presentBaseConversionDeferred(api, queue, setup) {
   } catch (err) { /* Conversion tab carries the state */ }
 }
 
-// Missing-master presentation (v0.3.9): ONE surface, same restraint
+// Missing-master presentation: ONE surface, same restraint
 // as everywhere else. Conversion tab names each skipped mod and its
 // missing masters plainly; Health Check carries the per-master
 // entries with fixes; one deduped notification. Manual/Play focus
@@ -18015,9 +18015,9 @@ function presentMissingMasters(api, reason, opts) {
   });
 }
 
-// The pipeline NEVER throws (v0.3.1): outcomes are returned as
+// The pipeline NEVER throws: outcomes are returned as
 // { converted } | { waiting, gate } | { halted, error } and exactly one
-// surface is presented per outcome. v0.3.6 surface: the Conversion tab
+// surface is presented per outcome. an earlier build surface: the Conversion tab
 // (focus switches there when conversion begins; success switches back
 // to the prior page if the user is still on the tab; error/waiting
 // stays) plus ONE progress notification updated in place and ONE
@@ -18030,22 +18030,22 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
   const h = hooks || {};
   pipelinePromise = (async () => {
     const settings = getSettings(api);
-    // Late base mod (v0.3.4): no creation here. The base mod is
+    // Late base mod: no creation here. The base mod is
     // created below only after the precondition gate passes and base
     // conversion is actually pending — never while waiting.
     let records = { ...(getPersistent(api).conversionRecords || {}) };
     // Fresh scan: will-deploy conversion gate must never decide on
-    // a cached descriptor/hash (v0.3.23 cache correctness boundary).
+    // a cached descriptor/hash (an earlier build cache correctness boundary).
     let described = enrichDescribedMods(api,
       (h.describeMods || describeMods)(api, profileId, { fresh: true }),
       records, { fresh: true });
     let dataHeaders = h.dataPluginHeaders !== undefined
       ? h.dataPluginHeaders
       : dataPluginHeadersSync(api, settings, { fresh: true });
-    // Atomic conversion (v0.3.49): purge partial converted output
+    // Atomic conversion: purge partial converted output
     // before anything deploys or converts. Original + log kept;
     // mod returns to awaiting and reconverts cleanly below.
-    // v0.3.54: reconcile before anything else — Vortex's external
+    // an earlier build: reconcile before anything else — Vortex's external
     // check can precede will-deploy, so stale manifest entries
     // (links deleted etc.) must already be auto-confirmed, and an
     // emptied staging restored, before deployment is considered.
@@ -18053,7 +18053,7 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
     catch (err) {
       log('warn', 'fallout34: external-change reconcile failed', err);
     }
-    // v0.5.10 prerequisite nesting (migration + fresh installs):
+    // an earlier build prerequisite nesting (migration + fresh installs):
     // nest before anything deploys/converts; reconcile inside the
     // nest drops the old loose source-Data deployment silently.
     try {
@@ -18135,7 +18135,7 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
         ? h.dataPluginHeaders
         : dataPluginHeadersSync(api, settings, { fresh: true });
     }
-    // v0.3.55: label prerequisite folders; backfill/remove kept
+    // an earlier build: label prerequisite folders; backfill/remove kept
     // originals per setting. Awaiting mods untouched, so a running
     // or queued conversion is never disturbed by either.
     try { ensurePrerequisiteReadmes(described); }
@@ -18159,7 +18159,7 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
     const computePostValidation = (pendingIdsOverride, reuseInitial) => {
       if (h.validateConverted) return h.validateConverted(api);
       // Nothing converted: initial fresh scan is still authoritative;
-      // re-describing every mod here doubled deploy cost (v0.3.23).
+      // re-describing every mod here doubled deploy cost.
       if (reuseInitial && !h.describeMods) {
         return validateConvertedMasters({
           described, records,
@@ -18291,7 +18291,7 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
       };
       return lastPipelineOutcome;
     }
-    // v0.6.13 setup gate: prerequisites ready is not permission
+    // an earlier build setup gate: prerequisites ready is not permission
     // to start the hours-long base conversion. Only Convert now
     // (manual) or Play (explicit deploy) starts it; a deployment
     // -- collection phase switch, auto-deploy, manual Deploy --
@@ -18437,7 +18437,7 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
             cancelErr.cancelled = true;
             throw cancelErr;
           }
-          // v0.3.32: one mod failing must not strand the rest of
+          // an earlier build: one mod failing must not strand the rest of
           // the queue (the FO3 test mod sat pending after the NV test mod failed).
           setQueueStatus(desc.id, 'failed');
           modFailures.push({ desc, err });
@@ -18544,8 +18544,8 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
 // from will-deploy halts deployment without the unhandled-error stack
 // dialog. Fallback: a named error with the same shape.
 function deploymentCanceledError(message) {
-  // v0.3.42: do NOT construct util.ProcessCanceled/UserCanceled.
-  // Live through .41 both direct `new` and Reflect.construct still
+  // an earlier build: do NOT construct util.ProcessCanceled/UserCanceled.
+  // Live through.41 both direct `new` and Reflect.construct still
   // surfaced as Vortex Error dialogs ('Class constructor
   // ProcessCanceled cannot be invoked without new', executable
   // f4se_loader) — the class identity crossing the vortex-api shim
@@ -18553,7 +18553,7 @@ function deploymentCanceledError(message) {
   // Vortex source (shared errors/base): identity lives in
   // data.kind, not the class prototype, because prototype identity
   // does not survive every boundary; internal code checks
-  // .data.kind. So throw a plain Error carrying the exact
+  //.data.kind. So throw a plain Error carrying the exact
   // VortexError wire shape: name + data.kind + isTransient.
   const err = new Error(message);
   err.name = 'ProcessCanceled';
@@ -18568,7 +18568,7 @@ function isDeploymentCanceled(err) {
     || err.name === 'ProcessCanceled');
 }
 
-// Auto-retry after deployment (v0.3.30, live testing:
+// Auto-retry after deployment (an earlier build, live testing:
 // gate waited deploy-needed at will-deploy (deployment purged /
 // not yet landed), deployment then restored the dependency
 // files, but nothing re-ran conversion — two test mods (one FO3, one NV)
@@ -18578,7 +18578,7 @@ function isDeploymentCanceled(err) {
 // conversion, then deployment lands converted output. One retry
 // per waiting signature; a still-failing gate never loops.
 let conversionRetrySignature = '';
-// v0.3.57 Convert mods automatically (default off). Vortex gives
+// an earlier build Convert mods automatically (default off). Vortex gives
 // will-deploy no source, so explicit intent is tracked: Play and
 // Convert now mark their deploys explicit; install/reinstall/enable
 // arms a one-shot suppression for the auto-deploy that follows
@@ -18631,7 +18631,7 @@ function maybeRetryConversionAfterDeploy(api, profileId, hooks) {
     const outcome = h.outcome !== undefined
       ? h.outcome : lastPipelineOutcome;
     if (!outcome || !outcome.waiting || !outcome.gate) return false;
-    // v0.6.13: a deploy-needed retry must never become the
+    // an earlier build: a deploy-needed retry must never become the
     // explicit start of base conversion. Play/Convert now carry
     // their own explicit deploy/manual pipeline; a plain
     // deployment leaves base conversion deferred.
@@ -18671,7 +18671,7 @@ function maybeRetryConversionAfterDeploy(api, profileId, hooks) {
   }
 }
 
-// v0.6.18: deployment must never hang Vortex's collection
+// an earlier build: deployment must never hang Vortex's collection
 // finalizing step. The collection-complete popup's buttons are
 // disabled while finalizing ("Finalizing installation -
 // deploying mods and applying collection rules..."), so a
@@ -18697,21 +18697,21 @@ function withDeployTimeout(promise, ms, label) {
 const WILL_DEPLOY_SETUP_TIMEOUT_MS = 90000;
 const DID_DEPLOY_TIMEOUT_MS = 90000;
 
-// v0.6.19: setup-phase deployment must settle immediately.
+// an earlier build: setup-phase deployment must settle immediately.
 // Vortex's phase engine deploys between collection phases and
 // blocks installs while deploying (InstallManager isDeploying /
 // deployedPhases walk): the optional phase is only admitted
 // after the required phase's deployment settles, and the
 // collection-complete popup's Install optional mods click
 // re-runs install-dependencies into that same gate. Live AE
-// setup on v0.6.18: required Enabled, Campsite Not installed,
+// setup on an earlier build: required Enabled, Campsite Not installed,
 // "Downloading 558.7 MB / 558.7 MB, Waiting to install" -- the
 // click registered but the optional phase never started,
 // because our will-deploy ran the full conversion pipeline
 // scan (capped at 90s) and did-deploy ran LOOT/profile-file
 // work (another 90s) on every setup deployment. Neither is
 // needed before the base exists: conversion is deferred until
-// Convert now / Play by design (v0.6.13), and the load order
+// Convert now / Play by design, and the load order
 // is recomputed then. So a non-explicit deployment while the
 // base conversion is pending takes a light synchronous pass
 // only -- reconcile, prerequisite nesting, pending typing,
@@ -18756,7 +18756,7 @@ function setupPhaseDeployPass(api, profileId, settings) {
   } catch (err) {
     log('warn', 'fallout34: setup-phase deploy pass failed', err);
   }
-  // v0.6.22: setup-only. A collection postprocess / setup
+  // an earlier build: setup-only. A collection postprocess / setup
   // deployment must not enter the conversion pipeline at all:
   // no deferred presentation, no progress/notification churn.
   // Conversion starts only from Convert now / Play.
@@ -18778,8 +18778,8 @@ function makeWillDeployHandler(api, pipeline) {
     if (!profile || profile.gameId !== GAME_ID) return;
     const settings = getSettings(api);
     if (resetInProgress) return;
-    // v0.6.22: classify setup deployments FIRST, regardless of
-    // the auto-convert toggle. Live .6.21 log: the popup click's
+    // an earlier build: classify setup deployments FIRST, regardless of
+    // the auto-convert toggle. Live an earlier build log: the popup click's
     // postprocess deploy hit the auto-convert-off branch and ran
     // reconcile/nesting/progress presentation -- the conversion
     // decision pipeline -- during collection setup.
@@ -18806,7 +18806,7 @@ function makeWillDeployHandler(api, pipeline) {
       clearAutoConvertSuppression();
       log('info', 'fallout34: automatic conversion off; '
         + 'install/enable deploy does not convert', {});
-      // v0.5.10: nest prerequisites before this deploy too, so a
+      // an earlier build: nest prerequisites before this deploy too, so a
       // fresh install never deploys loose even with conversion off.
       try {
         const described = describeMods(api, profileId, { fresh: true });
@@ -18867,8 +18867,8 @@ function makeWillDeployHandler(api, pipeline) {
         result = await run(api, 'will-deploy', profileId);
       }
     } catch (err) {
-      // v0.3.53: never throw a canceled error from will-deploy.
-      // Live through .52 Vortex's runner surfaced it as an Error
+      // an earlier build: never throw a canceled error from will-deploy.
+      // Live through.52 Vortex's runner surfaced it as an Error
       // dialog ('Class constructor ProcessCanceled cannot be
       // invoked without new', executable f4se_loader) whatever
       // shape we threw. Deployment proceeding is safe by
@@ -18903,7 +18903,7 @@ function makeWillDeployHandler(api, pipeline) {
 }
 
 // ---------------------------------------------------------------------------
-// Native profile sync (v0.3.12, adopted: main()
+// Native profile sync (an earlier build, adopted: main()
 // registers the shared Fallout 4 plugins.txt + loadorder.txt as
 // Fallout 34 profile files, so Vortex itself stores a copy in each
 // Fallout 34 profile and swaps copies on profile switches — the same
@@ -18986,7 +18986,7 @@ function isFallout34Active(api) {
 // their FO3/FNV origin; everything else in the mixed list is FO4.
 const originCalcCache = new Map();
 function modOrigin(api, mod) {
-  // Total/defensive (v0.3.16): this runs inside the Mods table
+  // Total/defensive: this runs inside the Mods table
   // calc, so a throw here takes the whole Mods page down with
   // "Failed to render" (testing, first mod rows).
   // Never throw; malformed mod/attrs/staging degrade to Fallout 4.
@@ -19049,7 +19049,7 @@ function makeOriginTableAttribute(api) {
   // REQUIRED ({} = readonly; TableDetail dereferences
   // attribute.edit.*), there is no `isFilterable` (filtering is
   // `filter: ITableFilter`), and native columns carry
-  // condition/isToggleable/isDefaultVisible. v0.3.8-v0.3.15 omitted
+  // condition/isToggleable/isDefaultVisible. earlier builds omitted
   // `edit` and invented `isFilterable: true`; with no mod rows the
   // page rendered, with test mods rows it went red "Failed to
   // render" (testing).
@@ -19100,7 +19100,7 @@ function makeOriginTableAttribute(api) {
     isGroupable: true,
     isToggleable: true,
     isDefaultVisible: true,
-    // v0.5.5: ITableAttribute has no width field (Vortex source);
+    // an earlier build: ITableAttribute has no width field (Vortex source);
     // noShrink keeps column from narrowing while scrolling, and
     // short labels keep values one line.
     noShrink: true,
@@ -19134,7 +19134,7 @@ function pluginOwnerMap(api, describedIn, recordsIn, dataNames) {
   const excluded = excludedSourcePluginNames(
     described, records, dataNames);
   // Only complete converted output owns a load-order plugin
-  // (v0.3.49): partial output and originals own nothing here.
+  //: partial output and originals own nothing here.
   described.forEach((desc) => {
     const rec = records[desc.id];
     if ((desc.origin === 'fo3' || desc.origin === 'fnv')
@@ -19196,7 +19196,7 @@ async function scanDataPlugins(api) {
     described, records, dataNames);
   const owners = pluginOwnerMap(api, described, records, dataNames);
   // Originals and partial converted output never belong in
-  // dedicated Data load order / plugins.txt / LOOT (v0.3.49 live:
+  // dedicated Data load order / plugins.txt / LOOT (an earlier build live:
   // Bounty System_F34.esp and original Bounty System.esp both
   // enabled). Exclusion here is immediate; manifest-owned file
   // cleanup runs in the conversion pipeline before deployment.
@@ -19204,7 +19204,7 @@ async function scanDataPlugins(api) {
   const names = dataNames.filter(
     (f) => !excluded.has(f.toLowerCase()));
   // Batched parallel header reads with stat-validated cache
-  // (v0.3.23): was one sequential awaited 64KB read per plugin on
+  //: was one sequential awaited 64KB read per plugin on
   // every load-order write / LOOT sort / serialize.
   const plugins = new Array(names.length);
   const readOne = async (name, index) => {
@@ -19238,7 +19238,7 @@ async function scanDataPlugins(api) {
     plugins[index] = {
       name,
       // LOOT must never be handed dummy/corrupt plugin files: empty
-      // marker .esp files used in staged testing and truncated
+      // marker.esp files used in staged testing and truncated
       // downloads have no TES4 header and are excluded from libloot
       // load/sort, then retained in the final order with a warning.
       headerValid: !!header,
@@ -19456,7 +19456,7 @@ const pendingProfileWrites = new Map();
 function writeProfileFiles(api, explicitEntries, options) {
   const opts = typeof options === 'string'
     ? { profileId: options } : (options || {});
-  // Coalesce queued duplicate writes (v0.3.23): profile/gamemode/
+  // Coalesce queued duplicate writes: profile/gamemode/
   // serialize/did-deploy bursts queued identical recomputes. Key
   // includes snapshot generation, so a deploy/install invalidation
   // between requests never merges into a pre-change write; explicit
@@ -19571,7 +19571,7 @@ function guardPendingFallout4Profile(api, targetProfileId, options) {
   });
   return { copied, pendingId };
 }
-// One-time migration from v0.3.11 swap state to native profile sync.
+// One-time migration from an earlier build swap state to native profile sync.
 // Idempotent and conservative: existing stored copies are not
 // overwritten from legacy data; the only overwrite is seeding the
 // active Fallout 34 profile from freshly recomputed contents.
@@ -19705,7 +19705,7 @@ function makeLoadOrderGameInfo(api) {
 
 
 // ---------------------------------------------------------------------------
-// LOOT sorting (v0.3.13, the design ruling: "Have the
+// LOOT sorting (an earlier build, the design ruling: "Have the
 // installers load order be fed to loot as the default load order but
 // loot should handle it itself from there."
 //
@@ -19759,7 +19759,7 @@ function lootListNeedsDownload(exists, mtimeMs, nowMs) {
   return !mtime || now - mtime > LOOT_LIST_STALE_MS;
 }
 // Minimal Fallout 34 group rules. Regex plugin names: LOOT treats a
-// name containing :\*?| as a regex, anchored and case-insensitive.
+// name containing:\*?| as a regex, anchored and case-insensitive.
 // Single-quoted YAML keeps backslashes literal. The default group is
 // redeclared after Fallout 34 Masters; LOOT merges group after-lists
 // across masterlist/userlist, and Fallout 34 Masters has no after
@@ -19893,7 +19893,7 @@ async function ensureLootLists(api, hooks) {
 }
 // node-loot calls onFork(`${__dirname}/async.js`, [ipcPath]): the
 // first argument IS the worker script and the second is its argv
-// array. Vortex core forwards exactly that shape. v0.3.13 wrongly
+// array. Vortex core forwards exactly that shape. an earlier build wrongly
 // prepended loot/index.js and passed the argv array nested, so
 // Vortex's runExecutable string-template pass hit a non-string arg
 // ("string.replace is not a function", testing) — and it
@@ -20384,7 +20384,7 @@ async function sortLoadOrderWithLoot(api, options, hooks) {
 let playFlowRunning = false;
 function userCanceledError(message) {
   // Plain Error, same reasoning as deploymentCanceledError
-  // (v0.3.42): data.kind 'user-canceled' is the identity Vortex
+  //: data.kind 'user-canceled' is the identity Vortex
   // checks; constructing util.UserCanceled produced Error dialogs.
   const err = new Error(message || 'canceled by user');
   err.name = 'UserCanceled';
@@ -20394,7 +20394,7 @@ function userCanceledError(message) {
   err.f34UserCanceled = true;
   return err;
 }
-// v0.3.53: Play block without throwing. Throwing UserCanceled /
+// an earlier build: Play block without throwing. Throwing UserCanceled /
 // ProcessCanceled (real class, Reflect, or plain wire shape) all
 // surfaced live as Vortex 'Failed to run tool' Error dialogs
 // ('Class constructor ProcessCanceled cannot be invoked without
@@ -20426,7 +20426,7 @@ function isFallout34Launch(api, input) {
     const cwd = String((input.options || {}).cwd || '');
     if (isPathInside(exe, dedicated) || isPathInside(cwd, dedicated)
       || cwd.toLowerCase() === String(dedicated).toLowerCase()) return true;
-    // v0.3.31: Vortex may hand the hook a bare/relative tool
+    // an earlier build: Vortex may hand the hook a bare/relative tool
     // executable (supportedTools declares 'f4se_loader.exe') with no
     // cwd. While Fallout 34 is the active game that launch is ours;
     // only an explicit absolute path elsewhere (main FO4) passes.
@@ -20441,14 +20441,14 @@ function isFallout34Launch(api, input) {
 }
 function checkPlayPending(api) {
   const settings = getSettings(api);
-  // v0.3.57: Play always converts first, automatic setting or not.
+  // an earlier build: Play always converts first, automatic setting or not.
   const records = getPersistent(api).conversionRecords || {};
   const described = enrichDescribedMods(api,
     describeMods(api, null, { fresh: true }), records, { fresh: true });
   const pending = pendingConversions(
     described, records, installerVersion(settings));
   const basePending = baseConversionPending(api, settings);
-  // Missing masters (v0.3.9): skipped enabled mods and blocked
+  // Missing masters: skipped enabled mods and blocked
   // plugins must surface on the Conversion tab instead of launching
   // into an unexplained crash or a silently disabled mod.
   let missingMasters = 0;
@@ -20475,7 +20475,7 @@ function checkPlayPending(api) {
     missingMasters,
   };
 }
-// Deploy-state persistence (v0.6.29, live report 2026-12-16:
+// Deploy-state persistence (an earlier build, live report 2026-12-16:
 // "have to deploy again everytime i open vortex, and sometimes
 // when switching profiles"). Mechanism, distinguished:
 //  - Hardlinks + vortex.deployment.json manifest persist across
@@ -20520,7 +20520,7 @@ function mergeRulePreservingVortexFields(cur, wanted) {
       ...wanted.downloadHint,
     };
   } else {
-    // v0.6.31 migration: wanted pinned-repo rule must drop the
+    // an earlier build migration: wanted pinned-repo rule must drop the
     // old browse hint, or Vortex keeps opening the external
     // page. Same for a stale repo reference.
     delete merged.downloadHint;
@@ -20532,7 +20532,7 @@ function mergeRulePreservingVortexFields(cur, wanted) {
     ...((cur && cur.extra) || {}),
     ...((wanted && wanted.extra) || {}),
   };
-  // v0.7.20: wanted exact/prefer with no versionMatch means
+  // an earlier build: wanted exact/prefer with no versionMatch means
   // omit it; do not let a stale pre-fix '*' (Latest) survive.
   const wantedPolicy = wanted && wanted.extra
     && wanted.extra.updatePolicy;
@@ -20691,7 +20691,7 @@ async function prepareLaunchInput(api, input, hooks) {
     SteamAppId: STEAMAPP_ID,
     ...(next.options.env || {}),
   };
-  // Play autosort (v0.3.13): after any convert/deploy the start hook
+  // Play autosort: after any convert/deploy the start hook
   // awaited, LOOT sorts before launch when the toggle is on. Failure
   // warns once and falls back to recomputing files unsorted — it never
   // blocks launch by itself (missing-master gating stays separate).
@@ -20718,7 +20718,7 @@ function playBlockReason(outcome, deployErr, recheck) {
   if (deployErr) return shortNotificationText(
       `Deployment failed: ${deployErr.message || deployErr}`);
   if (outcome && outcome.halted) {
-    // Short: full error detail is on the Conversion tab (v0.3.33).
+    // Short: full error detail is on the Conversion tab.
     return 'Conversion failed — see the Conversion tab.';
   }
   if (outcome && outcome.gate) {
@@ -20760,7 +20760,7 @@ function makeStartHook(api, hooks) {
     try {
       pending = await checkPending();
     } catch (err) {
-      // Never silent-bypass on a check error (v0.3.31).
+      // Never silent-bypass on a check error.
       log('error', 'fallout34: Play pending check failed; launch blocked', err);
       showMainPage(api, F34_PROGRESS_PAGE_ID);
       try {
@@ -20842,7 +20842,7 @@ function makeStartHook(api, hooks) {
     }
   };
 }
-// Convert now (v0.3.31, live testing .30: click did nothing visible).
+// Convert now (an earlier build, live testing.30: click did nothing visible).
 // Always a visible outcome: conversion starts, or a notification +
 // Conversion-tab status line naming the exact reason. Gate
 // deploy-needed-only: deploy once first, then convert — no silent
@@ -20982,7 +20982,7 @@ async function launchFallout34(api) {
 }
 
 // ---------------------------------------------------------------------------
-// Clean reset / uninstall (v0.3.7, design decision: testing-grade, repeatable full
+// Clean reset / uninstall (an earlier build, design decision: testing-grade, repeatable full
 // conversion). Two levels:
 // - Reset conversion: keep settings/downloads/mod entries; purge
 //   deployment, remove base conversion + records, restore FO3/NV
@@ -21480,7 +21480,7 @@ async function showResetDialog(api, level) {
 }
 
 // ---------------------------------------------------------------------------
-// Full uninstallation (v0.6.0; scope corrected v0.6.6). Distinct
+// Full uninstallation (v0.6.0; scope corrected an earlier build). Distinct
 // from Reset conversion and Remove management above, which
 // deliberately keep mods/downloads: this removes every Fallout 34
 // trace except the installer folder and this extension itself
@@ -21508,7 +21508,7 @@ const UNINSTALL_PERSISTENT_KEYS = [
   'installerUpdateSignature', 'staleConvertedCheck', 'blockedPlugins',
   'blockedPluginsByProfile', 'autoConvertDefaultMigratedV57',
   'collectionDownloadId', 'collectionRegisteredProfiles',
-  'prerequisiteEnablePromptedProfiles', // legacy v0.6.2 prompt state
+  'prerequisiteEnablePromptedProfiles', // legacy an earlier build prompt state
   'sourceHashCache', 'lastLootSort', 'userCollectionPending',
   'collectionWizardSettings', 'collectionWizardByCollection',
 ];
@@ -21618,7 +21618,7 @@ function buildUninstallPlan(input) {
     // Profile folders live at userData/<gameId>/profiles/<id>
     // (Vortex profile_management), inside the folder above.
   }
-  // Explicit dedicated traces (v0.6.10 live leftovers), whatever
+  // Explicit dedicated traces (an earlier build live leftovers), whatever
   // the work-folder setting says: the default work cache and the
   // installer's success log inside the dedicated copy.
   if (dedicated) {
@@ -21716,7 +21716,7 @@ function buildUninstallPlan(input) {
     ],
   };
 }
-// Robust delete (v0.6.10, live leftovers: Fallout34_Work cache and
+// Robust delete (an earlier build, live leftovers: Fallout34_Work cache and
 // latest_successful log survived uninstall). A single rmSync
 // recursive aborts on the first read-only/locked file on Windows
 // and leaves the rest of the tree. Walk bottom-up instead: clear
@@ -21891,7 +21891,7 @@ function sweepSourceData(sweep, evidence, staging, fsx) {
   return removed;
 }
 
-// Dedicated-folder sweep (v0.6.6): remove Fallout 34 traces only,
+// Dedicated-folder sweep: remove Fallout 34 traces only,
 // leaving a clean Fallout 4 copy intact. Evidence, in order:
 // (1) deployment-manifest destinations captured before purge (every
 // file Vortex deployed for Fallout 34, root + Data) — purge should
@@ -22010,10 +22010,10 @@ function sweepDedicatedFolder(dedicated, staging, evidence, fsx) {
 }
 
 
-// Uninstall log (v0.6.11): one file in the user's Downloads
+// Uninstall log: one file in the user's Downloads
 // folder per uninstall attempt, appended synchronously line by
 // line so the log survives even if Vortex crashes mid-uninstall
-// (live internal build v0.6.10: "callback is not a function" after mods were
+// (live an earlier build: "callback is not a function" after mods were
 // removed, with no record of how far it got). Records the plan,
 // every completed action, every failure, and the verification
 // leftovers.
@@ -22123,7 +22123,7 @@ async function defaultRemoveMods(api, modIds) {
   // state (Vortex mod_management eventHandlers.onRemoveMods).
   // Signature is remove-mods(gameId, modIds, callback, options) —
   // callback BEFORE options, like remove-mod(gameId, modId,
-  // callback). v0.6.10 passed options third and the callback
+  // callback). an earlier build passed options third and the callback
   // fourth; Vortex removed the mods, then tried to call the
   // options object: live "callback is not a function"
   // unrecoverable crash mid-uninstall.
@@ -22159,7 +22159,7 @@ function profileStillPresent(api, profileId) {
   const profiles = ((api.getState().persistent || {}).profiles) || {};
   return !!profiles[profileId];
 }
-// Delete one profile in Vortex's native order (v0.6.10, live:
+// Delete one profile in Vortex's native order (an earlier build, live:
 // profiles survived uninstall; action shapes source-checked at
 // Vortex HEAD 87eb8e9): willRemoveProfile marks pendingRemove so
 // profile-file refresh skips the dying profile, setNextProfile
@@ -22212,7 +22212,7 @@ function defaultDeleteProfile(api, profileId) {
       + `trying: ${tried.join(', ')}`);
   }
 }
-// Stop Vortex managing Fallout 34 (v0.6.9): profiles are already
+// Stop Vortex managing Fallout 34: profiles are already
 // deleted by the uninstall order (managed status derives from
 // them, and deleting the last active profile switches the active
 // game away); this forgets the rest — discovery/root location,
@@ -22226,7 +22226,7 @@ function stopManagingFallout34(api) {
   const profiles = ((state.persistent || {}).profiles) || {};
   const activeId = (((state.settings || {}).profiles) || {})
     .activeProfileId;
-  // Independent attempts with raw-dispatch fallbacks (internal build v0.6.10):
+  // Independent attempts with raw-dispatch fallbacks:
   // an action creator this Vortex does not export, or one that
   // throws, must not block forgetting the rest.
   const attempt = (fn) => { try { fn(); } catch (err) { /* next */ } };
@@ -22570,7 +22570,7 @@ async function executeUninstallPlan(api, plan, hooks) {
     } catch (err) {
       recordFailure(`Strip shared plugin lists: ${err.message}`);
     }
-    // Disk pass, run twice (internal build v0.6.10): mod/profile removal and the
+    // Disk pass, run twice: mod/profile removal and the
     // profile switch it triggers can recreate holding/user-data
     // folders after the first pass, and locked/read-only trees
     // need the robust delete. Second pass is idempotent.
@@ -22636,7 +22636,7 @@ async function executeUninstallPlan(api, plan, hooks) {
     if (logger) logger.log('STEP', 'Disk pass (second)');
     await diskPass('second');
     // Roots/discovery are forgotten only once everything else is
-    // clean (internal build v0.6.10): clearing them on a partial uninstall left
+    // clean: clearing them on a partial uninstall left
     // no way to re-run and finish the job.
     const stateClearLeftover = (line) => /discovery path|manually set|active managed game|deleted Fallout 34 profile|root location still remembered|last-active-profile|extension record not cleared/
       .test(line);
@@ -22856,7 +22856,7 @@ function emitAsync(api, event, ...args) {
   // index.ts) and must be called through api.emitAndAwait, as
   // core does (queryDLInfo, guessModID). Emitting them through
   // api.events.emit with a trailing callback produced the
-  // "Invalid event handler" notifications (v0.3.15, x2).
+  // "Invalid event handler" notifications (an earlier build, x2).
   if (api && typeof api.emitAndAwait === 'function') {
     return Promise.race([
       Promise.resolve(api.emitAndAwait(event, ...args)),
@@ -22903,7 +22903,7 @@ async function importOne(api, candidate) {
 }
 
 // ---------------------------------------------------------------------------
-// Download routing race fix (v0.3.15, testing: a test mod of
+// Download routing race fix (an earlier build, testing: a test mod of
 // the Commonwealth downloaded while Fallout 34 was active, Vortex
 // prompted "already installed — Replace existing mod on all
 // profiles" against his Fallout 4 copy).
@@ -22979,7 +22979,7 @@ function downloadRouteDecision(input) {
   if (!downloadSourceGame(i.dl)) return 'ignore';
   return 'route';
 }
-// v0.6.20: selected optional mods whose download record is
+// an earlier build: selected optional mods whose download record is
 // paused (the free-user prompt was skipped in an earlier
 // session) wedge Vortex's InstallDriver: reconstruct marks
 // the session member 'downloading', driveSelectedOptionals
@@ -23020,8 +23020,8 @@ function pausedSelectedOptionalDownloads(rules, downloads, mods) {
   return [...new Set(out)];
 }
 const resumedOptionalDownloadIds = new Set();
-// v0.6.23 native optional pass. Source-verified Vortex
-// 2.10.1 (tag 0514276) + the live .6.22 log:
+// an earlier build native optional pass. Source-verified Vortex
+// 2.10.1 (tag 0514276) + the live an earlier build log:
 // installRecommended() itself selects the recommends rules
 // (durable ignored:false) and resyncs session members to
 // pending -- that part always worked; session rule copies
@@ -23148,7 +23148,7 @@ function sessionRequiredAllInstalledEnabled(api, session) {
 function decisionTagsKey(tags) {
   return (tags || []).slice().sort().join(',');
 }
-// Pure decision, harness-simulated with the exact .6.22
+// Pure decision, harness-simulated with the exact an earlier build
 // logged state: durable recommends ignored:false, session
 // status pending, session rule ignored:true,
 // recommendationsArg:false, required all installed.
@@ -23182,14 +23182,14 @@ function optionalRepairDecision(input) {
   return { ...base, repair: true,
     reason: 'empty-required-pass-native-recommendations' };
 }
-// v0.6.24 pre-popup guard. Live .6.23 log: registration
+// an earlier build pre-popup guard. Live an earlier build log: registration
 // reset every recommends rule to ignored:true, yet by the
 // Resume dependency pass all seven were already selected
 // (durable ignored:false, session pending, review not
 // reached), so Vortex's completion poll drove their
 // download prompts during the required phase, before the
 // collection-complete popup. Skipping them reset the
-// selection and the popup click then worked (the .6.23
+// selection and the popup click then worked (the an earlier build
 // native hand-off, first live success -- do not regress
 // it). Whatever re-selects them between registration and
 // Resume, the required pass is the last boundary before
@@ -23263,7 +23263,7 @@ function repairOptionalSelectionAtPopup(api, args) {
   const selection = optionalSelectionSnapshot(
     collection.rules || [], session);
   const installedTags = installedCollectionTags(api, session);
-  // v0.6.24: hold selected optionals for the popup when a
+  // an earlier build: hold selected optionals for the popup when a
   // required pass starts before review (see
   // preReviewOptionalDeselectDecision). Deselect only; the
   // required pass itself is never cancelled or altered.
@@ -23464,7 +23464,7 @@ function observeDownloads(api, prevFiles, curFiles) {
   catch (err) { activeGameId = ''; }
   const settings = getSettings(api);
   Object.keys(cur).forEach((dlId) => {
-    // v0.3.23: downloads state changes on every progress tick;
+    // an earlier build: downloads state changes on every progress tick;
     // unchanged records (same object reference) need no work.
     if (prev[dlId] && prev[dlId] === cur[dlId]) return;
     if (routedDownloadIds.has(dlId)) {
@@ -23592,7 +23592,7 @@ function sourceGameToOrigin(game) {
     : (game === 'falloutnv' || game === 'newvegas') ? 'fnv'
       : game === 'fallout4' ? 'fo4' : null;
 }
-// Stamp f34Origin at install (v0.3.17, testing: NV MCM
+// Stamp f34Origin at install (an earlier build, testing: NV MCM
 // showed Origin Fallout 4). Routed installs lose/overwrite Nexus
 // domain attributes under the fallout34 target, so the routed
 // download's source game is the authoritative evidence; plugin
@@ -23665,7 +23665,7 @@ function backfillModOrigins(api) {
   }
 }
 // Backfill required-source mod types for entries already in the
-// profile (installed before v0.3.20, imported, or type changed by
+// profile (installed before an earlier build, imported, or type changed by
 // hand). Descriptors optional; without them reads mods state and
 // matches on Nexus identity only. Returns assigned mod ids.
 function assignSourceModTypes(api, described) {
@@ -23696,9 +23696,9 @@ function assignSourceModTypes(api, described) {
   return assigned;
 }
 // Assign f34-pending the moment a FO3/FNV mod lands in Fallout 34
-// (v0.3.16): pipeline will-deploy assignment can lose to Vortex's
+//: pipeline will-deploy assignment can lose to Vortex's
 // post-install auto-deploy, letting an original NV plugin reach
-// dedicated Data / the load order pre-conversion (the v0.3.15
+// dedicated Data / the load order pre-conversion (the an earlier build
 // video listed The Mod Configuration Menu.esp). Origin evidence:
 // mod attributes/domain, else the routed download's source game.
 function assignPendingTypeOnInstall(api, gameId, archiveId) {
@@ -23716,8 +23716,8 @@ function assignPendingTypeOnInstall(api, gameId, archiveId) {
       const mod = mods[id] || {};
       if (id === BASE_MOD_ID) return;
       if (archiveId && mod.archiveId && mod.archiveId !== archiveId) return;
-      // F4SE: root deployment (v0.3.21). Only on (re)install, when
-      // staging layout is the new root-preserving one; pre-v0.3.21
+      // F4SE: root deployment. Only on (re)install, when
+      // staging layout is the new root-preserving one; earlier
       // installs must be reinstalled, not just retyped.
       if (Number((mod.attributes || {}).modId) === 42147) {
         if (mod.type !== 'f34-fo4-root'
@@ -23772,7 +23772,7 @@ function handleDidInstallMod(api, gameId, archiveId) {
   if (gameId === GAME_ID) stampCollectionMemberIdentity(api);
   stampOriginOnInstall(api, gameId, archiveId);
   assignPendingTypeOnInstall(api, gameId, archiveId);
-  // v0.5.10: fresh prerequisite install nests under Source Files
+  // an earlier build: fresh prerequisite install nests under Source Files
   // right away (identification still sees the just-installed root
   // plugins), before Vortex's post-install auto-deploy can deploy
   // anything loose. Reinstall/update lands at root over the old
@@ -23854,7 +23854,7 @@ async function importBridgeAction(api) {
 // restrained buttons. Uses Vortex theme CSS variables with fallbacks so
 // it follows the active theme. Presentation only — same settings keys.
 // ---------------------------------------------------------------------------
-// Prerequisites rows for the Fallout 34 tab (v0.3.15). This section
+// Prerequisites rows for the Fallout 34 tab. This section
 // is the working missing-masters-style surface requested: —
 // missing mod + required-by + exact file + Fix button — because
 // Vortex 2.10.1's Health Check page hardcodes only its two native
@@ -23883,7 +23883,7 @@ function prerequisiteRows(entries) {
     noAction: !!e.noAction,
   }));
 }
-// v0.7.34: plain Required/Recommended labels in the Fallout 34
+// an earlier build: plain Required/Recommended labels in the Fallout 34
 // tab. Both groups carry the same "Fallout 34 Prerequisites"
 // label in the Mods Collection column, so nothing there tells
 // a new user why Recommended mods stay disabled on a fresh
@@ -23902,7 +23902,7 @@ function prerequisiteLabelRows(requiredEntries, recommendedEntries) {
   }));
   return [...required, ...recommended];
 }
-// Tab organisation (v0.3.41): one home for prerequisites on the
+// Tab organisation: one home for prerequisites on the
 // Fallout 34 tab, split into collapsible subsections so the page
 // stays clean as catalogs grow. Pure helpers, harness-tested.
 // Collapsed subsections render no rows at all (lazy), so a large
@@ -23927,7 +23927,7 @@ function filterCatalogRows(rows, query) {
   return (rows || []).filter((r) => [r.name, r.requiredBy, r.note,
     r.detail, r.version].join(' ').toLowerCase().includes(q));
 }
-// Scroll container (v0.3.17, design decision: the Fallout 34 tab needs
+// Scroll container (an earlier build, design decision: the Fallout 34 tab needs
 // a scroll bar still so i cant see everything on the page").
 // height:100% failed live: Vortex 2.10.1's main-page parent has no
 // definite height, so 100% resolved to content height, the page
@@ -23959,7 +23959,7 @@ const PAGE_SCROLL_CSS = `
     box-sizing:border-box; }
 `;
 
-// --- Fallout 34 Collections sidebar tab (v0.7.9) ---
+// --- Fallout 34 Collections sidebar tab  ---
 // Design ruling: collection browser + install-from-zip live in a
 // separate sidebar tab; installed collections show only in
 // native Collections, creation stays in Workshop, no hub/dummy
@@ -24519,11 +24519,11 @@ function makeFallout34PageComponent(api) {
       this.setupCheckListeners = [];
     }
     componentDidMount() {
-      // v0.3.46: Check setup section at the top prints the actual
+      // an earlier build: Check setup section at the top prints the actual
       // problems; load them when the tab opens (no notification —
       // collect only; the button below re-runs with presentation).
       this.loadSetupCheck(false);
-      // v0.4.10: re-run automatically once deployment/switch state
+      // an earlier build: re-run automatically once deployment/switch state
       // settles. Live: switching FO4 -> Fallout 34 left deployment
       // pending; Check setup read 12 required mods missing, and
       // only Deploy + manual Check setup cleared it. Vortex events
@@ -24549,7 +24549,7 @@ function makeFallout34PageComponent(api) {
       };
       this.setupCheckMounted = true;
       if (typeof api.onStateChange === 'function') {
-        // v0.7.35: disabling Fallsouls in Mods must not leave a
+        // an earlier build: disabling Fallsouls in Mods must not leave a
         // stale all-pass result until Deploy/manual recheck.
         [['persistent', 'profiles'],
           ['persistent', 'mods', GAME_ID]].forEach((path) => {
@@ -24601,7 +24601,7 @@ function makeFallout34PageComponent(api) {
       };
       const fail = () => {
         if (generation === this.setupCheckGeneration) {
-          // Keep last-good data, show retry line (v0.6.30).
+          // Keep last-good data, show retry line.
           this.setState({ setupChecking: false,
             setupCheckError: 'Check failed — press Check setup '
               + 'to retry. Problems listed above may be stale.' });
@@ -24631,11 +24631,11 @@ function makeFallout34PageComponent(api) {
           : selected.filter((x) => x !== id);
         this.props.onSetSetting('optionsSelected', next);
         this.props.onSetSetting('optionsTouched', true);
-        // v0.6.28: base-mod prerequisite rules follow the tick.
+        // an earlier build: base-mod prerequisite rules follow the tick.
         syncOptionalDependencyRules(api, { selectedIds: next });
       };
       const runtime = detectFo4Runtime(s.dedicatedFo4Path);
-      // v0.7.34: Prerequisites list with plain Required /
+      // an earlier build: Prerequisites list with plain Required /
       // Recommended labels (see prerequisiteLabelRows). The
       // Community Supported Mods section is removed; installed
       // mods still convert/route exactly as before.
@@ -24672,7 +24672,7 @@ function makeFallout34PageComponent(api) {
       try {
         installedComponents = detectInstalledOptionalComponents(api, s);
       } catch (err) { installedComponents = []; }
-      // v0.3.46: installed components render ticked automatically.
+      // an earlier build: installed components render ticked automatically.
       const effectiveSelected = effectiveOptionalSelection(
         selected, installedComponents);
       const setupCheck = this.state.setupCheck;
@@ -25055,7 +25055,7 @@ function makeFallout34PageComponent(api) {
 
 
 // ---------------------------------------------------------------------------
-// Conversion progress tab (v0.3.6, design decision: dedicated progress tab). A dedicated
+// Conversion progress tab (an earlier build, design decision: dedicated progress tab). A dedicated
 // per-game main page next to Fallout 34 — it is
 // tab, and a section inside the settings page could not receive focus
 // as its own destination or stay put on error. It is visible only
@@ -25065,7 +25065,7 @@ function makeFallout34PageComponent(api) {
 // Idle: last result, or "no conversion running".
 // ---------------------------------------------------------------------------
 
-// Idle Conversion-tab status (v0.3.27, request): when nothing is
+// Idle Conversion-tab status (an earlier build, request): when nothing is
 // running the tab is a status board, not one sentence. Pure data
 // builder (harness-tested) + live wrapper reusing cached describe /
 // dependency / missing-master scans; rendered sections/tables,
@@ -25196,9 +25196,9 @@ function buildConversionStatus(api) {
     return null;
   }
 }
-// v0.6.26 warnings display: one (latest) warning at a time,
+// an earlier build warnings display: one (latest) warning at a time,
 // replaced by the next; all warnings available expanded.
-// v0.6.26 Refresh button: drop cached status/health scans so the
+// an earlier build Refresh button: drop cached status/health scans so the
 // tab re-reads conversion/setup state from disk + Vortex state.
 function refreshConversionStatus() {
   conversionStatusCache = { at: 0, key: '', value: null };
@@ -25257,7 +25257,7 @@ function makeConversionProgressComponent(api) {
     constructor(props) {
       super(props);
       this.state = { now: Date.now() };
-      // v0.3.24 live log: follow the tail like a CLI until the user
+      // an earlier build live log: follow the tail like a CLI until the user
       // scrolls up to read; scrolling back to the bottom resumes.
       this.followLog = true;
       this.logEl = null;
@@ -25542,7 +25542,7 @@ function makeFindGame(api) {
   };
 }
 
-// Selector (Spine) icon cache invalidation (v0.3.3). Vortex's Spine
+// Selector (Spine) icon cache invalidation. Vortex's Spine
 // caches game images on disk for 3 days keyed by game id
 // (views/components/Spine/utils.ts: {userData}/icon_cache/
 // game_image_cache.json + {gameId}.jpg, IMAGE_TTL_MS 3 days, fresh
@@ -25600,7 +25600,7 @@ function main(context) {
   // mints a shortid; old-version removal only runs for Nexus modId
   // installs). The loader then inits this extension twice in one
   // renderer. Registering reducers/pages twice is never correct, and
-  // duplicate reducer defaults crashed renderer setup in v0.7.26.
+  // duplicate reducer defaults crashed renderer setup in an earlier build.
   // One init per renderer, however many state entries point here.
   const api = context.api;
   if (globalThis.__fallout34SupportInitializedApi === api) {
@@ -25608,7 +25608,7 @@ function main(context) {
     return;
   }
   globalThis.__fallout34SupportInitializedApi = api;
-  // Native profile sync (v0.3.12): register the shared Fallout 4
+  // Native profile sync: register the shared Fallout 4
   // plugin files for Fallout 34 synchronously during init, exactly
   // once each. This must be a non-optional call: during init Vortex's
   // extension-context proxy fabricates recorders, so typeof/optional
@@ -25620,7 +25620,7 @@ function main(context) {
   context.registerProfileFile('fallout34', () => Promise.resolve([loadOrderTxtPath(api)]));
   // Before the Spine first renders: drop our cached selector
   // image (see pruneSpineIconCache). Runs every init, so an
-  // updated logo asset (v0.3.28 cap-centred recompose) is picked
+  // updated logo asset (an earlier build cap-centred recompose) is picked
   // up on the restart after installing overtop — no 3-day TTL wait.
 
   context.registerReducer(['settings', GAME_ID], settingsReducer);
@@ -25648,7 +25648,7 @@ function main(context) {
         visible: fallout34Active,
         priority: 90,
       });
-    // Conversion progress tab (v0.3.6): dedicated per-game page so
+    // Conversion progress tab: dedicated per-game page so
     // focus can switch to it when conversion begins and stay on error.
     context.registerMainPage('refresh', 'Conversion',
       makeConversionProgressComponent(api), {
@@ -25657,7 +25657,7 @@ function main(context) {
         visible: fallout34Active,
         priority: 91,
       });
-    // Collection browser + import (v0.7.9): priority 11 sits
+    // Collection browser + import: priority 11 sits
     // directly under native Collections (priority 10 in Vortex
     // collections/index.ts), Fallout 34 active only.
     context.registerMainPage('download', 'Fallout 34 Collections',
@@ -25673,7 +25673,7 @@ function main(context) {
       makeFallout34PageComponent(api), undefined, fallout34Active);
   }
 
-  // Play flow (v0.3.6): intercept F4SE launch of the dedicated copy
+  // Play flow: intercept F4SE launch of the dedicated copy
   // before Vortex's check-deployment hook (priority 100). Pending
   // conversions -> Conversion tab -> convert -> deploy -> launch.
   if (typeof context.registerStartHook === 'function') {
@@ -25694,7 +25694,7 @@ function main(context) {
       const checks = makeHealthChecks(api);
       checks.forEach((hc) => context.registerHealthCheck(hc));
       healthChecksRegistered = true;
-      // v0.3.15 diagnostic: Vortex 2.10.1's Health Check PAGE only
+      // an earlier build diagnostic: Vortex 2.10.1's Health Check PAGE only
       // lists its two native checks (check-nexus-mod-requirements /
       // check-file-level-requirements; HealthCheckPage.tsx +
       // views/content/registry.ts hardcode them). Custom checks run
@@ -25714,7 +25714,7 @@ function main(context) {
     }
   }
 
-  // Load Order tab (v0.3.8): FBLO framework, same slot/hotkey as
+  // Load Order tab: FBLO framework, same slot/hotkey as
   // the native Plugins tab this game cannot join. Guarded for older
   // Vortex without registerLoadOrder.
   if (typeof context.registerLoadOrder === 'function') {
@@ -25729,7 +25729,7 @@ function main(context) {
   if (typeof context.registerTableAttribute === 'function') {
     try {
       context.registerTableAttribute('mods', makeOriginTableAttribute(api));
-      // v0.5.4: same Origin column in collection Mods list.
+      // an earlier build: same Origin column in collection Mods list.
       // CollectionPageView renders <Table tableId="collection-mods"
       // staticElements={mAttributes}> (Vortex source-checked);
       // registerTableAttribute is keyed by tableId, so this adds
@@ -25741,13 +25741,13 @@ function main(context) {
     }
   }
 
-  // Native Workshop collection creation (v0.7.3) + setup
-  // wizard (v0.7.4): register the Fallout 34 collection
+  // Native Workshop collection creation  + setup
+  // wizard: register the Fallout 34 collection
   // feature (load order + Workshop edit tab for local
   // export/import and the wizard, the native gaps), an Export
   // collection file action on editable collections, and a
   // wizard + import actions in the Collections action groups
-  // where this Vortex exposes them (v0.7.5: no collection entry
+  // where this Vortex exposes them (an earlier build: no collection entry
   // points remain on the Fallout 34 tab). Workshop Create itself has no
   // extension hook for a fourth option, so its three native
   // options are untouched; editing, required/recommended,
@@ -25791,7 +25791,7 @@ function main(context) {
     } catch (err) { /* group may not exist in this Vortex */ }
   });
   // Import collection file lives on the Fallout 34 Collections
-  // sidebar tab (v0.7.9), not on the Workshop Create card.
+  // sidebar tab, not on the Workshop Create card.
   context.registerGame({
     id: GAME_ID,
     name: 'Fallout 34',
@@ -25801,7 +25801,7 @@ function main(context) {
     // Spine selector + Games tile both resolve the single local
     // 'logo' (docs/game-art-assets.md); 'icon' is OS-shortcut only,
     // there is no separate selector asset field in Vortex 2.10.1.
-    // v0.3.28 (design decision: square cap-only selector like icon.png):
+    // an earlier build (design decision: square cap-only selector like icon.png):
     // gameart.jpg recomposed so its centre square (the Spine
     // centre-crop, per testing) is the bottle cap alone,
     // centred, on plain gradient — subtitle/skyline moved to the
@@ -25810,10 +25810,9 @@ function main(context) {
     logo: 'gameart.jpg',
     icon: 'icon.png',
     executable: () => 'f4se_loader.exe',
-    // FOMOD game-version checks (v0.3.20): Vortex 2.10.1
+    // FOMOD game-version checks: Vortex 2.10.1
     // SharedDelegates gets the version via getInstalledVersion ->
-    // resolveGameVersion, which prefers IGame.getGameVersion(
-    // gamePath, exePath) and otherwise reads the executable's
+    // resolveGameVersion, which prefers IGame.getGameVersion(    // gamePath, exePath) and otherwise reads the executable's
     // version — ours is f4se_loader.exe, whose version reads 0.0.0,
     // so ILO's FOMOD refused install ("requires v1.4.0.525... You
     // have 0.0.0", live testing. Report the dedicated
@@ -25862,7 +25861,7 @@ function main(context) {
       // No steamAppId / nexusPageId on purpose: either makes Vortex
       // resolve Fallout 4 Nexus/Steam art over our gameart.jpg.
       hashFiles: ['Fallout4.exe'],
-      // v0.6.20: 'Source Files' (kept originals / nested
+      // an earlier build: 'Source Files' (kept originals / nested
       // prerequisites) and the prerequisite README must never
       // deploy. The previous per-file setFileOverride calls
       // could not do this: Vortex fileOverrides are absolute
@@ -25913,7 +25912,7 @@ function main(context) {
     () => Promise.resolve(false),
     { name: 'Fallout 34 (managed by extension)', deploymentEssential: true },
 );
-  // F4SE root deployment (v0.3.21): loader/DLLs in dedicated-copy
+  // F4SE root deployment: loader/DLLs in dedicated-copy
   // root, Data\\Scripts under it. Staging preserves that layout
   // (normalizeArchiveFiles F4SE case); type assigned on install.
   context.registerModType(
@@ -25927,10 +25926,10 @@ function main(context) {
     () => Promise.resolve(false),
     { name: 'Fallout 4 root mod (deploys to dedicated copy root)' },
 );
-  // Required source mods (v0.3.20, nesting v0.5.10): installed
+  // Required source mods (an earlier build, nesting an earlier build): installed
   // inside Fallout 34; staging contents nest under 'Source Files'
   // and ignoreDeploy excludes them, so nothing deploys loose.
-  // v0.6.20: target is the holding folder, NOT source Data --
+  // an earlier build: target is the holding folder, NOT source Data --
   // deploying into FO3/FNV Data is what produced the External
   // Changes dialog when reconcile removed the links. The
   // installer/converter get the files via temporary
@@ -26073,27 +26072,27 @@ function main(context) {
   });
   context.registerAction('mod-icons', 104, 'open-ext', {},
     'Open source cache', openHolding('source-cache'), f34Only);
-  // v0.5.11: no right-click entries on FO3/NV mods (removed
+  // an earlier build: no right-click entries on FO3/NV mods (removed
   // at the user's request); conversion controls live on
   // the Conversion tab.
 
   context.once(() => {
     if (isFallout34Active(api)) {
-      // Defer + coalesce off the startup path (v0.3.22/23): Vortex's
+      // Defer + coalesce off the startup path (an earlier build/23): Vortex's
       // own health checks run at load and must not queue behind our
       // scans. Snapshot caches dedupe with any health check first.
       setTimeout(() => {
         if (!isFallout34Active(api)) return;
         pruneSpineIconCache(vortexUserDataDir());
         migrateAutoConvertDefault(api);
-        // v0.6.30: single-owner FallUI.ini + manifest dedupe
+        // an earlier build: single-owner FallUI.ini + manifest dedupe
         // before any auto/manual deploy can dialogue.
         ensureFallUiFileOverride(api);
         try { reconcileExternalChanges(api, getSettings(api)); }
         catch (err) { /* will-deploy reconcile remains */ }
         scheduleWorkshopSanitize(api);
         scheduleModOperationRefresh(api, 'startup', 'full');
-        // v0.6.29: leftover needToDeploy (extension update,
+        // an earlier build: leftover needToDeploy (extension update,
         // rule refresh) applies itself; no Deploy click on open.
         scheduleAutoDeployPendingDeployment(api, 'startup');
       }, 2000);
@@ -26109,16 +26108,16 @@ function main(context) {
     // returning true claims it, suppressing Vortex's generic
     // "Some mod dependencies are not fulfilled" notification
     // for that mod (mod-dependency-manager
-    // checkRulesFulfilled). v0.6.32  (live report 22:10 EST: "we dont
+    // checkRulesFulfilled). an earlier build  (live report 22:10 EST: "we dont
     // need the top version of the notif, only the bottom").
-    // v0.6.35: claim regressed (result[0] only); never claim,
+    // an earlier build: claim regressed (result[0] only); never claim,
     // native notification sole surface, recheck after cancel.
     if (typeof api.onAsync === 'function') {
       api.onAsync('unfulfilled-rules', (profileId, modId, rules) =>
         Promise.resolve(handleUnfulfilledRules(
           api, profileId, modId, rules)));
     }
-    // v0.6.36: remove only Vortex's second Install confirmation
+    // an earlier build: remove only Vortex's second Install confirmation
     // (memo dialog) for Fallout 34 base dependencies; native
     // notification + Unresolved mod-list popup stay native.
     installDependencyMemoWatcher(api);
@@ -26126,7 +26125,7 @@ function main(context) {
       // Stamp tags as mods land so rules turn green without a restart.
       api.events.on('did-install-mod', (gameId, archiveId) => {
         if (gameId !== GAME_ID || !isFallout34Active(api)) return;
-        // v0.6.26: reconcile before any following deploy's
+        // an earlier build: reconcile before any following deploy's
         // external-change check (mid-conversion downloads too).
         try { reconcileExternalChanges(api, getSettings(api)); }
         catch (err) { /* will-deploy reconcile remains */ }
@@ -26143,7 +26142,7 @@ function main(context) {
           log('warn', 'fallout34: routed archive move failed', err);
         }
         // Coalesced: backfill/assignment/missing-master refresh
-        // collapse across install bursts (v0.3.23).
+        // collapse across install bursts.
         if (gameId === GAME_ID) {
           scheduleModOperationRefresh(api, 'did-install-mod', 'masters');
         }
@@ -26188,7 +26187,7 @@ function main(context) {
         catch (err) { /* will-deploy reconcile remains */ }
         scheduleWorkshopSanitize(api);
         scheduleModOperationRefresh(api, 'profile-did-change', 'full');
-        // v0.6.29: if Vortex's switch deployment left work
+        // an earlier build: if Vortex's switch deployment left work
         // pending, apply it; unchanged profile needs nothing.
         scheduleAutoDeployPendingDeployment(api, 'profile-did-change');
         ensureCollectionRegistration(api, profile).catch((err) => log(
@@ -26238,7 +26237,7 @@ function main(context) {
         pruneSpineIconCache(vortexUserDataDir());
         migrateAutoConvertDefault(api);
         uninstallCompleted = false;
-        // v0.5.10 migration on activation: existing prerequisite
+        // an earlier build migration on activation: existing prerequisite
         // installs nest under Source Files and their old loose
         // source-Data deployment is reconciled away before the
         // user ever deploys — no External Changes dialog.
@@ -26299,26 +26298,26 @@ function main(context) {
       lastAutoDeployKey = '';
       invalidateHealthSnapshots();
       if (resetInProgress) return Promise.resolve();
-      // v0.6.19: setup-phase deployment settles immediately --
+      // an earlier build: setup-phase deployment settles immediately --
       // no LOOT sort or profile-file write while the base
       // conversion is pending and this is not the explicit
       // Convert now / Play deploy. The load order is recomputed
       // when conversion actually runs; holding deployment here
       // stalls Vortex's collection phase walk and the optional
-      // mods never start (live AE setup, v0.6.18).
+      // mods never start (live AE setup, an earlier build).
       if (setupPhaseDeployDecision({
         basePending: baseConversionPending(api, getSettings(api)),
         explicit: explicitConversionDeployDepth > 0,
       }).fastPath) {
-        // v0.6.30: still dedupe duplicate manifest ownership so
+        // an earlier build: still dedupe duplicate manifest ownership so
         // the next deploy's external check is single-owner.
         try { reconcileExternalChanges(api, getSettings(api)); }
         catch (err) { /* next deploy reconcile remains */ }
         return Promise.resolve();
       }
-      // v0.4.10: deployment settled — refresh prerequisite state so
+      // an earlier build: deployment settled — refresh prerequisite state so
       // a pre-deploy false-missing signature clears instead of
-      // lingering until the next switch/install. v0.6.22: only
+      // lingering until the next switch/install. an earlier build: only
       // outside setup; a collection postprocess deploy must not
       // trigger the full prerequisite scan/presentation.
       scheduleModOperationRefresh(api, 'did-deploy', 'full');
@@ -26359,7 +26358,7 @@ function main(context) {
           allowInactiveDuringSwitch:
             !!decision.allowInactiveDuringSwitch,
         });
-      // v0.3.30: deployment just restored dependency files the
+      // an earlier build: deployment just restored dependency files the
       // gate was waiting on — retry conversion automatically.
       return withDeployTimeout(work, DID_DEPLOY_TIMEOUT_MS,
         'did-deploy').then((raced) => {
@@ -26376,7 +26375,7 @@ function main(context) {
     });
     // Purge removes deployed dependency files without any mod
     // state change, so fingerprint-keyed snapshots would keep
-    // reading Present (v0.3.30 gate/prerequisites divergence).
+    // reading Present (an earlier build gate/prerequisites divergence).
     if (api.events && typeof api.events.on === 'function') {
       api.events.on('will-purge', () => {
         if (!isFallout34Active(api)) return;
@@ -26386,7 +26385,7 @@ function main(context) {
         catch (err) { /* dialog remains fallback */ }
       });
       api.events.on('did-purge', () => invalidateHealthSnapshots());
-      // v0.6.22 optional-selection boundary. will-install-
+      // an earlier build optional-selection boundary. will-install-
       // dependencies fires after Vortex filtered the rules but
       // before the gather; onCancel stops the empty pass so the
       // repaired rerun is the only recommendations gather.
@@ -26425,7 +26424,7 @@ function main(context) {
         }
       });
     }
-    // Download routing (v0.3.15 race fix): decide + mark compatible
+    // Download routing (an earlier build race fix): decide + mark compatible
     // games when the download first appears, and again synchronously
     // on did-finish-download, before Vortex's auto-install emit.
     if (typeof api.onStateChange === 'function') {

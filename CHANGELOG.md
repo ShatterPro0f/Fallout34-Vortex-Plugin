@@ -6,17 +6,9 @@ feature is pushed to GitHub with a changelog entry, for transparency.
 This extension is AI-written code, directed and live-tested by ShatterPro0f.
 It is a beta prototype: expect rough edges, and please report what breaks.
 
-Public version numbers increase once per GitHub release. Internal build
-numbers are kept in parentheses so the development record remains traceable:
+Public version numbers increase once per GitHub release.
 
-| Public release | Internal build |
-| --- | --- |
-| v0.7.0 | v0.7.36 |
-| v0.6.1 | v0.6.37 |
-| v0.6.0 | v0.6.25 |
-| v0.3.0 | v0.3.59 |
-
-## v0.7.0 — 2026-12-18 (internal build v0.7.36)
+## v0.7.0 — 2026-12-18
 
 The 0.7 series is the collection-creation release. It was built and
 live-tested through a full create, edit, export and import campaign on
@@ -154,7 +146,7 @@ Vortex 2.12.0.
 - **Custom Vector Maps in the Capital is untested.** The Mojave map fix is
   known; Capital behaviour still needs a live check.
 
-## v0.6.1 — 2026-12-16 (internal build v0.6.37)
+## v0.6.1 — 2026-12-16
 
 Built from the first full AE start-to-finish run and live-tested
 before release.
@@ -266,9 +258,9 @@ before release.
   install or a running conversion, and an unchanged, already
   deployed profile needs nothing.
 
-## v0.6.0 — 2026-12-16 (internal build v0.6.25)
+## v0.6.0 — 2026-12-16
 
-Everything since v0.3.0 (internal build v0.3.59, the previous GitHub push). The headline work is a
+Everything since v0.3.0, the previous GitHub release. The headline work is a
 native Vortex collection for the prerequisites, a complete uninstall, and a
 long series of live-tested fixes to make the collection behave like any
 other Vortex collection.

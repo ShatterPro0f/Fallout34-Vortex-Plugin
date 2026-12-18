@@ -5,7 +5,7 @@ does it. For installation and everyday use, see `README.md`. For what
 Fallout 34 itself is, see the installer readme:
 https://github.com/cobaltmods/Fallout34_Installer
 
-Current public release: **v0.7.0** (internal build v0.7.36).
+Current public release: **v0.7.0**.
 
 ## The problem it solves
 
