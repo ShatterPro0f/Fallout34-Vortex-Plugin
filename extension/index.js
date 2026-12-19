@@ -28,7 +28,7 @@ const { actions, fs, log, selectors, util } = require('vortex-api');
 const GAME_ID = 'fallout34';
 // Visible on the Fallout 34 tab + logged on activation so a stale
 // overtop install is provable from a screenshot/log.
-const EXTENSION_VERSION = '0.5.20';
+const EXTENSION_VERSION = '0.6.0';
 // Set only when a full uninstall verifies clean (an earlier build, live
 // leftovers): event handlers must not resurrect collection,
 // notifications or profile files afterwards. Cleared when a
@@ -5560,6 +5560,718 @@ function exportWorkshopCollection(api, collectionId, opts) {
   return { ok: true, path: filePath, manifest, capture,
     size: bytes.length };
 }
+
+// --- Optional GitHub upload (v0.6.0) ---
+// Publishing a collection is the only feature that involves a
+// GitHub account, and it is optional twice over: nobody has to
+// publish, and nobody who publishes has to sign in through this
+// extension (REGISTRY-PLAN.md 8.6). The sign-in flow below is
+// reachable only from the Upload action on an editable Workshop
+// collection while Fallout 34 is active. Browsing, Add/install,
+// collection creation, and export never invoke it — the harness
+// asserts that structurally.
+//
+// Submission route: the GitHub API cannot attach a file to an
+// issue, and the registry bot only downloads a zip attached to
+// the submission issue. So the signed-in path stages the zip as
+// a release asset on the creator's own fork of the registry
+// (tag f34-upload-*), then opens the submission issue as the
+// creator with a body in the issue-form shape pointing at that
+// asset. The bot accepts that URL only when its owner is the
+// issue author, so the identity/ownership rules are unchanged:
+// owner is still the issue author, never a typed name. The
+// staging release is a prerelease on the creator's fork and can
+// be deleted once the listing is published; the fork itself is
+// left in place for the next upload. Manual submission remains
+// an equal choice: export the zip and attach it to the form in
+// the browser, no sign-in through the extension at all.
+//
+// The OAuth app is a public client using the device flow: there
+// is no client secret anywhere in this extension, and the
+// access token is held in a local variable for the one upload
+// only — never stored, never logged.
+const GITHUB_OAUTH_CLIENT_ID = '';
+const GITHUB_UPLOAD_SCOPE = 'public_repo';
+const GITHUB_DEVICE_CODE_URL = 'https://github.com/login/device/code';
+const GITHUB_DEVICE_TOKEN_URL = 'https://github.com/login/oauth/access_token';
+const GITHUB_DEVICE_VERIFY_URL = 'https://github.com/login/device';
+const GITHUB_API_BASE = 'https://api.github.com';
+const GITHUB_UPLOADS_BASE = 'https://uploads.github.com';
+const REGISTRY_REPO_NAME = 'Fallout34-Collections';
+const REGISTRY_REPO_OWNER = 'ShatterPro0f';
+const UPLOAD_ZIP_MAX_BYTES = 4 * 1024 * 1024;
+const UPLOAD_STAGING_TAG_RE = /^f34-upload-[a-z0-9][a-z0-9-]{0,80}$/;
+const GITHUB_USERNAME_RE =
+  /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const UPLOAD_DIALOG_SIGN_IN = 'Sign in with GitHub and upload for me';
+const UPLOAD_DIALOG_MANUAL = 'Submit manually in my browser';
+const UPLOAD_DIALOG_CANCEL = 'Cancel';
+
+function githubUploadClientId(override) {
+  const value = typeof override === 'string'
+    ? override : GITHUB_OAUTH_CLIENT_ID;
+  return String(value || '').trim();
+}
+// The registry requires a three-part version (1.0.0). Workshop
+// collection versions are often shorter ("1.0"); pad the missing
+// parts with zeros. Anything that is not plain dotted numbers
+// (with an optional -/+ suffix) is refused rather than guessed.
+function normalizeUploadVersion(value) {
+  const text = String(value || '').trim().replace(/^v/i, '');
+  const match = /^([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?([-+][0-9A-Za-z.-]+)?$/
+    .exec(text);
+  if (!match) return '';
+  const parts = [match[1], match[2] || '0', match[3] || '0']
+    .map((part) => String(Number.parseInt(part, 10)));
+  return parts.join('.') + (match[4] || '');
+}
+function uploadPrefillFromState(api, collectionId) {
+  try {
+    const mods = (((api.getState().persistent || {}).mods || {})
+      [GAME_ID]) || {};
+    const collection = mods[collectionId];
+    if (!collection || collection.type !== 'collection') return null;
+    const attrs = collection.attributes || {};
+    return {
+      name: String(attrs.name || collection.id || '').trim()
+        || 'My Fallout 34 Collection',
+      version: normalizeUploadVersion(attrs.version
+        || attrs.modVersion) || '1.0.0',
+      summary: collectionSummaryFromAttributes(attrs),
+      registryCollectionId: validRegistryCollectionId(
+        attrs.f34RegistryCollectionId),
+    };
+  } catch (err) { return null; }
+}
+// Prefilled manual form. GitHub issue forms take field values as
+// query parameters named by field id (version, summary).
+function manualSubmissionUrl(prefill) {
+  const p = prefill || {};
+  const params = new URLSearchParams({
+    template: 'submit-collection.yml',
+    title: `[Collection] ${String(p.name || '').trim()}`.trim(),
+  });
+  const version = normalizeUploadVersion(p.version);
+  if (version) params.set('version', version);
+  const summary = String(p.summary || '').replace(/\s+/g, ' ')
+    .trim().slice(0, 280);
+  if (summary) params.set('summary', summary);
+  return `https://github.com/${REGISTRY_REPO_OWNER}/`
+    + `${REGISTRY_REPO_NAME}/issues/new?${params.toString()}`;
+}
+function stagingZipUrl(login, tag, fileName) {
+  return `https://github.com/${login}/${REGISTRY_REPO_NAME}`
+    + `/releases/download/${tag}/${fileName}`;
+}
+function validStagingZipUrl(url, login) {
+  const match = new RegExp('^https://github\\.com/'
+    + '([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)/'
+    + 'Fallout34-Collections/releases/download/'
+    + '(f34-upload-[a-z0-9][a-z0-9-]{0,80})/'
+    + '([A-Za-z0-9][A-Za-z0-9._-]*\\.zip)$').exec(String(url || ''));
+  if (!match || match[3].includes('..')) return false;
+  return !login || match[1].toLowerCase()
+    === String(login).toLowerCase();
+}
+// The submission issue body, in exactly the shape the registry
+// issue form produces (same headings), so the submit bot parses
+// an API-opened issue and a form-opened issue identically. The
+// summary is collapsed to one line so creator text can never
+// inject extra form sections.
+function buildSubmissionIssueBody(input) {
+  const o = input || {};
+  const version = normalizeUploadVersion(o.version);
+  if (!version) throw new Error('Collection version must look like 1.0.0.');
+  if (!validStagingZipUrl(o.zipUrl, o.login)) {
+    throw new Error('Staged collection zip address is not valid.');
+  }
+  // Heading markers are stripped too: a summary starting with
+  // ### would otherwise open a new form section for the bot.
+  const summary = String(o.summary || '').replace(/\s+/g, ' ')
+    .replace(/(^| )#{1,6} /g, '$1').trim().slice(0, 280);
+  return [
+    '### Collection version', '', version, '',
+    '### Collection summary (optional)', '',
+    summary || '_No response_', '',
+    '### Content notes (optional)', '', '_No response_', '',
+    '### Exported collection zip', '', o.zipUrl, '',
+    '### Confirmations', '',
+    '- [x] The zip is the untouched Vortex export and contains only '
+      + 'collection.json and gameart.jpg.',
+    '- [x] The collection does not carry the Fallout 34 base mod, the '
+      + 'required mods from the Prerequisites collection.',
+    '- [ ] Update only: I renamed this collection since its last '
+      + 'version (leave unticked for new collections and '
+      + 'same-name updates).',
+    '- [x] I understand my collection\'s contents are my '
+      + 'responsibility, listing does not verify that it works or '
+      + 'that its description is accurate, and listing grants '
+      + 'permission to host the manifest, art, and collection zip '
+      + 'here so the extension can show and download it.',
+    '',
+    'Submitted from the Fallout 34 Support extension Upload action; '
+      + 'the zip is staged as a release asset on my own fork because '
+      + 'the GitHub API cannot attach files to issues.',
+  ].join('\n');
+}
+// Pure request builders, so the harness can pin exactly what the
+// device flow sends: public client, no secret, one scope.
+function githubDeviceCodeRequest(clientId) {
+  return {
+    method: 'POST',
+    url: GITHUB_DEVICE_CODE_URL,
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: new URLSearchParams({
+      client_id: clientId, scope: GITHUB_UPLOAD_SCOPE,
+    }).toString(),
+  };
+}
+function githubDeviceTokenRequest(clientId, deviceCode) {
+  return {
+    method: 'POST',
+    url: GITHUB_DEVICE_TOKEN_URL,
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: new URLSearchParams({
+      client_id: clientId,
+      device_code: deviceCode,
+      grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+    }).toString(),
+  };
+}
+const GITHUB_REQUEST_HOSTS = new Set([
+  'github.com', 'api.github.com', 'uploads.github.com',
+]);
+// One https request to a pinned GitHub host. Returns
+// { status, headers, body, json }; non-2xx is data, not a throw,
+// because the device flow and fork polling read error bodies.
+// Error messages never include headers or bodies, so a token can
+// never ride out in a log line or dialog.
+function githubHttpsRequest(spec) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try { parsed = new URL(String((spec && spec.url) || '')); }
+    catch (err) {
+      reject(new Error('Invalid GitHub address.'));
+      return;
+    }
+    if (parsed.protocol !== 'https:'
+      || !GITHUB_REQUEST_HOSTS.has(parsed.hostname)) {
+      reject(new Error('Refused a non-GitHub address during upload.'));
+      return;
+    }
+    const body = spec.body === undefined || spec.body === null
+      ? null
+      : (Buffer.isBuffer(spec.body) ? spec.body
+        : Buffer.from(String(spec.body), 'utf8'));
+    const request = https.request(parsed, {
+      method: spec.method || 'GET',
+      headers: {
+        'User-Agent': 'Fallout34-Support-Vortex-Extension/'
+          + EXTENSION_VERSION,
+        ...(spec.headers || {}),
+        ...(body ? { 'Content-Length': body.length } : {}),
+      },
+    }, (response) => {
+      const chunks = [];
+      let total = 0;
+      response.on('data', (chunk) => {
+        total += chunk.length;
+        if (total > 2 * 1024 * 1024) {
+          request.destroy(new Error(
+            'GitHub answered with more data than expected.'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.on('end', () => {
+        const buffer = Buffer.concat(chunks);
+        let json = null;
+        try { json = JSON.parse(buffer.toString('utf8')); }
+        catch (err) { json = null; }
+        resolve({
+          status: response.statusCode || 0,
+          headers: response.headers, body: buffer, json,
+        });
+      });
+      response.on('error', reject);
+    });
+    request.setTimeout(30000, () => {
+      request.destroy(new Error('Timed out contacting GitHub.'));
+    });
+    request.on('error', reject);
+    if (body) request.write(body);
+    request.end();
+  });
+}
+function githubApiSpec(token, method, route, jsonBody) {
+  return {
+    method,
+    url: GITHUB_API_BASE + route,
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      Authorization: `Bearer ${token}`,
+      ...(jsonBody ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: jsonBody ? JSON.stringify(jsonBody) : null,
+  };
+}
+function uploadSleep(ms, hooks) {
+  const sleep = (hooks && hooks.sleep)
+    || ((delay) => new Promise((res) => setTimeout(res, delay)));
+  return sleep(ms);
+}
+// Poll the device token endpoint at GitHub's interval, honouring
+// slow_down (+5s), until approval, denial, or expiry. The token
+// is returned to the caller and kept nowhere else.
+async function pollGithubDeviceToken(input, hooks) {
+  const h = hooks || {};
+  const request = h.request || githubHttpsRequest;
+  const now = h.now || (() => Date.now());
+  const deadline = now() + Math.max(0,
+    Number(input.expiresInSec) || 900) * 1000;
+  let intervalMs = Math.max(1000,
+    (Number(input.intervalSec) || 5) * 1000);
+  for (;;) {
+    if (now() > deadline) {
+      return { ok: false, reason: 'expired',
+        message: 'The GitHub sign-in code expired before it was '
+          + 'approved. Nothing was uploaded; try Upload again.' };
+    }
+    await uploadSleep(intervalMs, h);
+    const response = await request(githubDeviceTokenRequest(
+      input.clientId, input.deviceCode));
+    const data = response.json || {};
+    if (data.access_token) {
+      return { ok: true, token: String(data.access_token) };
+    }
+    if (data.error === 'authorization_pending') continue;
+    if (data.error === 'slow_down') {
+      intervalMs += 5000;
+      continue;
+    }
+    if (data.error === 'expired_token') {
+      return { ok: false, reason: 'expired',
+        message: 'The GitHub sign-in code expired before it was '
+          + 'approved. Nothing was uploaded; try Upload again.' };
+    }
+    if (data.error === 'access_denied') {
+      return { ok: false, reason: 'denied',
+        message: 'GitHub sign-in was declined, so nothing was '
+          + 'uploaded. Browsing, installing, and this collection '
+          + 'are untouched.' };
+    }
+    return { ok: false, reason: 'device-flow-failed',
+      message: 'GitHub sign-in did not complete'
+        + (data.error ? ` (${String(data.error).slice(0, 60)})` : '')
+        + '. Nothing was uploaded.' };
+  }
+}
+function uploadStagingTag(registryCollectionId, suffix) {
+  const base = validRegistryCollectionId(registryCollectionId)
+    || 'collection';
+  const cleanSuffix = String(suffix || '').toLowerCase()
+    .replace(/[^a-z0-9-]/g, '').slice(0, 16)
+    || nodeCrypto.randomBytes(4).toString('hex');
+  const tag = `f34-upload-${base}-${cleanSuffix}`;
+  return UPLOAD_STAGING_TAG_RE.test(tag) ? tag : '';
+}
+function uploadAssetFileName(fileName) {
+  const base = String(fileName || 'collection.zip')
+    .split(/[\\/]/).pop()
+    .replace(/[^A-Za-z0-9._-]/g, '-').replace(/\.{2,}/g, '.');
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$/i.test(base)
+    ? base : 'collection.zip';
+}
+// Signed-in submission: stage the zip on the creator's fork,
+// then open the submission issue as the creator. The token is
+// used only inside this call. On failure after the staging
+// release exists, it is deleted again best-effort so a refused
+// upload leaves no orphan staging release behind (the fork is
+// kept; the next upload reuses it).
+async function submitCollectionZipViaGithub(input, hooks) {
+  const h = hooks || {};
+  const request = h.request || githubHttpsRequest;
+  const token = input.token;
+  const zipBytes = input.zipBytes;
+  if (!Buffer.isBuffer(zipBytes) || !zipBytes.length
+    || zipBytes.length > UPLOAD_ZIP_MAX_BYTES) {
+    return { ok: false, reason: 'zip-too-large',
+      message: 'The exported collection zip is larger than the '
+        + 'registry limit (4 MB), so it cannot be submitted. '
+        + 'Collection art is the usual cause.' };
+  }
+  const me = await request(githubApiSpec(token, 'GET', '/user'));
+  const login = me.json && String(me.json.login || '');
+  if (me.status !== 200 || !GITHUB_USERNAME_RE.test(login)) {
+    return { ok: false, reason: 'github-user-failed',
+      message: 'GitHub did not confirm the signed-in account, so '
+        + 'nothing was uploaded.' };
+  }
+  const isOwner = login.toLowerCase()
+    === REGISTRY_REPO_OWNER.toLowerCase();
+  if (!isOwner) {
+    // Ensure the creator's fork exists and really is a fork of
+    // the registry; a same-named unrelated repo is a hard stop,
+    // never something to write into.
+    let fork = await request(githubApiSpec(token, 'GET',
+      `/repos/${login}/${REGISTRY_REPO_NAME}`));
+    if (fork.status === 404) {
+      const created = await request(githubApiSpec(token, 'POST',
+        `/repos/${REGISTRY_REPO_OWNER}/${REGISTRY_REPO_NAME}/forks`,
+        {}));
+      if (created.status !== 202 && created.status !== 201) {
+        return { ok: false, reason: 'fork-failed',
+          message: 'GitHub would not create your fork of the '
+            + 'collection registry, so nothing was uploaded. '
+            + 'Manual submission in your browser still works.' };
+      }
+      const maxPolls = h.maxForkPolls || 30;
+      for (let i = 0; i < maxPolls && fork.status !== 200; i += 1) {
+        await uploadSleep(2000, h);
+        fork = await request(githubApiSpec(token, 'GET',
+          `/repos/${login}/${REGISTRY_REPO_NAME}`));
+      }
+    }
+    const parent = fork.json && fork.json.parent
+      && String(fork.json.parent.full_name || '');
+    if (fork.status !== 200 || !fork.json || fork.json.fork !== true
+      || parent.toLowerCase()
+        !== `${REGISTRY_REPO_OWNER}/${REGISTRY_REPO_NAME}`.toLowerCase()) {
+      return { ok: false, reason: 'fork-unavailable',
+        message: `Your GitHub account already has a repository `
+          + `named ${REGISTRY_REPO_NAME} that is not a fork of the `
+          + 'collection registry, so the extension will not write '
+          + 'to it. Rename or remove it, or submit manually in '
+          + 'your browser. Nothing was uploaded.' };
+    }
+  }
+  const fileName = uploadAssetFileName(input.fileName);
+  const tag = uploadStagingTag(input.registryCollectionId,
+    h.tagSuffix);
+  if (!tag) {
+    return { ok: false, reason: 'staging-tag-failed',
+      message: 'Could not prepare the upload staging name. '
+        + 'Nothing was uploaded.' };
+  }
+  const release = await request(githubApiSpec(token, 'POST',
+    `/repos/${login}/${REGISTRY_REPO_NAME}/releases`, {
+      tag_name: tag,
+      name: `Fallout 34 collection upload staging: ${input.name} `
+        + `${normalizeUploadVersion(input.version)}`,
+      body: 'Staging area for a Fallout 34 collection submission. '
+        + 'The registry checker downloads the zip from here; this '
+        + 'prerelease can be deleted once the collection is listed.',
+      prerelease: true,
+    }));
+  if (release.status !== 201 || !release.json
+    || !Number.isInteger(release.json.id)) {
+    return { ok: false, reason: 'staging-release-failed',
+      message: 'GitHub would not create the upload staging '
+        + 'release on your fork, so nothing was uploaded.' };
+  }
+  const releaseId = release.json.id;
+  const cleanupStaging = async () => {
+    try {
+      await request(githubApiSpec(token, 'DELETE',
+        `/repos/${login}/${REGISTRY_REPO_NAME}/releases/${releaseId}`));
+      await request(githubApiSpec(token, 'DELETE',
+        `/repos/${login}/${REGISTRY_REPO_NAME}/git/refs/tags/`
+        + encodeURIComponent(tag)));
+    } catch (err) { /* best effort */ }
+  };
+  const asset = await request({
+    method: 'POST',
+    url: `${GITHUB_UPLOADS_BASE}/repos/${login}/`
+      + `${REGISTRY_REPO_NAME}/releases/${releaseId}/assets`
+      + `?name=${encodeURIComponent(fileName)}`,
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/zip',
+    },
+    body: zipBytes,
+  });
+  const zipUrl = stagingZipUrl(login, tag, fileName);
+  if (asset.status !== 201
+    || !validStagingZipUrl(zipUrl, login)
+    || (asset.json && asset.json.browser_download_url
+      && String(asset.json.browser_download_url) !== zipUrl)) {
+    await cleanupStaging();
+    return { ok: false, reason: 'staging-asset-failed',
+      message: 'GitHub would not accept the collection zip on '
+        + 'your fork, so nothing was submitted.' };
+  }
+  let issueBody;
+  try {
+    issueBody = buildSubmissionIssueBody({
+      version: input.version, summary: input.summary,
+      zipUrl, login,
+    });
+  } catch (err) {
+    await cleanupStaging();
+    return { ok: false, reason: 'submission-body-failed',
+      message: String(err && err.message || err) };
+  }
+  const issue = await request(githubApiSpec(token, 'POST',
+    `/repos/${REGISTRY_REPO_OWNER}/${REGISTRY_REPO_NAME}/issues`, {
+      title: `[Collection] ${String(input.name || '').trim()}`.trim(),
+      body: issueBody,
+    }));
+  const issueUrl = issue.json
+    && String(issue.json.html_url || '');
+  if (issue.status !== 201
+    || !new RegExp('^https://github\\.com/'
+      + `${REGISTRY_REPO_OWNER}/${REGISTRY_REPO_NAME}`
+      + '/issues/[0-9]+$').test(issueUrl)) {
+    await cleanupStaging();
+    return { ok: false, reason: 'issue-failed',
+      message: 'The zip was staged on your fork but GitHub would '
+        + 'not open the submission, so nothing was submitted and '
+        + 'the staging release was removed again. Manual '
+        + 'submission in your browser still works.' };
+  }
+  return {
+    ok: true, login, issueUrl,
+    issueNumber: issue.json.number, zipUrl, stagingTag: tag,
+  };
+}
+function uploadDialogText(name) {
+  return 'Uploading is optional. You never need a GitHub account '
+    + 'to browse or install collections — not now, not later. '
+    + 'Signing in here only lets this extension submit '
+    + `"${name}" for you. Your password stays on GitHub's `
+    + 'website; this extension never sees it. GitHub will ask '
+    + 'permission to access your public repositories, which the '
+    + 'extension uses only to fork the collection registry to '
+    + 'your account, stage the exported zip there, and open the '
+    + 'submission as you. The sign-in is used for this one '
+    + 'upload and is not stored. Prefer not to? Choose '
+    + '"Submit manually in my browser" — the zip is exported to '
+    + 'your Downloads folder and the submission form opens '
+    + 'prefilled for you to attach it yourself. Either way, '
+    + 'submitting confirms the collection\'s contents are your '
+    + 'responsibility and listing does not verify that it works.';
+}
+// The Upload click, and only the Upload click. Every hook is
+// injectable so the harness can drive each choice without
+// Vortex, a browser, or GitHub.
+async function runCollectionUpload(api, collectionId, hooks) {
+  const h = hooks || {};
+  if (!isFallout34Active(api)) return { ok: false, reason: 'inactive' };
+  const showDialog = h.showDialog
+    || (api && typeof api.showDialog === 'function'
+      ? (type, title, content, buttons) => api.showDialog(
+        type, title, content, buttons)
+      : null);
+  if (!showDialog) return { ok: false, reason: 'no-dialog' };
+  const prefill = h.prefill || uploadPrefillFromState(api, collectionId);
+  if (!prefill) return { ok: false, reason: 'collection-not-found' };
+  const openUrl = h.openExternal || openExternal;
+  const exportCollection = h.exportCollection
+    || ((id) => exportWorkshopCollection(api, id,
+      { dir: userDownloadsDir() }));
+  let exported = null;
+  const ensureExported = () => {
+    if (!exported) exported = exportCollection(collectionId);
+    return exported;
+  };
+  const manual = async (version) => {
+    const result = ensureExported();
+    if (!result || !result.ok) {
+      return { ok: false, reason: 'export-failed', mode: 'manual' };
+    }
+    const url = manualSubmissionUrl({ ...prefill, version });
+    openUrl(url);
+    try {
+      api.sendNotification({
+        id: 'fallout34-collection-upload-manual',
+        type: 'info',
+        title: 'Attach the exported zip to submit',
+        message: `${path.basename(result.path)} is in your `
+          + 'Downloads folder. Attach it to the form that just '
+          + 'opened and submit; checking and publishing are '
+          + 'automatic.',
+      });
+    } catch (err) { /* best effort */ }
+    return { ok: true, mode: 'manual', path: result.path, url };
+  };
+  const choice = await showDialog('question',
+    'Upload to Fallout 34 Collections', {
+      text: uploadDialogText(prefill.name),
+      input: [{
+        id: 'version', value: prefill.version,
+        label: 'Collection version (bump it for updates)',
+      }],
+    }, [
+      { label: UPLOAD_DIALOG_CANCEL },
+      { label: UPLOAD_DIALOG_MANUAL },
+      { label: UPLOAD_DIALOG_SIGN_IN },
+    ]);
+  if (!isFallout34Active(api)) return { ok: false, reason: 'inactive' };
+  const action = choice && choice.action;
+  if (action !== UPLOAD_DIALOG_MANUAL
+    && action !== UPLOAD_DIALOG_SIGN_IN) {
+    // Cancel, dismissed, or anything unexpected: no export, no
+    // browser, no network. The collection and every other
+    // feature are exactly as they were.
+    return { ok: false, reason: 'cancelled' };
+  }
+  const version = normalizeUploadVersion(
+    (choice.input && choice.input.version) || prefill.version);
+  if (!version) {
+    await showDialog('error', 'Upload to Fallout 34 Collections', {
+      text: 'The collection version must look like 1.0.0. '
+        + 'Nothing was exported or uploaded.',
+    }, [{ label: 'Close' }]);
+    return { ok: false, reason: 'invalid-version' };
+  }
+  if (action === UPLOAD_DIALOG_MANUAL) return manual(version);
+  const clientId = githubUploadClientId(h.clientId);
+  if (!clientId) {
+    const setup = await showDialog('error',
+      'GitHub sign-in is not set up yet', {
+        text: 'Signing in through the extension is not available '
+          + 'in this build: the GitHub app registration for '
+          + 'Fallout 34 Support has not been completed, so there '
+          + 'is no sign-in to offer. Nothing was uploaded. '
+          + 'Browsing and installing collections never need '
+          + 'GitHub, and manual submission works right now: the '
+          + 'zip is exported to your Downloads folder and the '
+          + 'submission form opens prefilled.',
+      }, [
+        { label: UPLOAD_DIALOG_CANCEL },
+        { label: UPLOAD_DIALOG_MANUAL },
+      ]);
+    if (setup && setup.action === UPLOAD_DIALOG_MANUAL
+      && isFallout34Active(api)) {
+      return manual(version);
+    }
+    return { ok: false, reason: 'client-id-unset' };
+  }
+  const result = ensureExported();
+  if (!result || !result.ok) {
+    return { ok: false, reason: 'export-failed', mode: 'sign-in' };
+  }
+  const request = h.request || githubHttpsRequest;
+  let token = '';
+  try {
+    const device = await request(githubDeviceCodeRequest(clientId));
+    const deviceData = device.json || {};
+    if (device.status !== 200 || !deviceData.device_code
+      || !deviceData.user_code) {
+      throw new Error('GitHub would not start the sign-in. '
+        + 'Nothing was uploaded.');
+    }
+    const verifyUrl = String(deviceData.verification_uri
+      || GITHUB_DEVICE_VERIFY_URL);
+    const codeChoice = await showDialog('question',
+      'Sign in with GitHub', {
+        text: `Enter this code on GitHub's sign-in page:\n\n`
+          + `${String(deviceData.user_code)}\n\n`
+          + 'Your password is entered only on GitHub\'s website; '
+          + 'this extension never sees it. After you approve, '
+          + 'the extension submits the collection for you. '
+          + 'Cancelling uploads nothing.',
+      }, [
+        { label: UPLOAD_DIALOG_CANCEL },
+        { label: 'Open GitHub and wait for sign-in' },
+      ]);
+    if (!codeChoice
+      || codeChoice.action !== 'Open GitHub and wait for sign-in'
+      || !isFallout34Active(api)) {
+      return { ok: false, reason: 'cancelled' };
+    }
+    openUrl(verifyUrl === GITHUB_DEVICE_VERIFY_URL
+      ? verifyUrl : GITHUB_DEVICE_VERIFY_URL);
+    try {
+      api.sendNotification({
+        id: 'fallout34-collection-upload-waiting',
+        type: 'info',
+        title: 'Waiting for GitHub sign-in',
+        message: `Enter code ${String(deviceData.user_code)} on `
+          + 'the GitHub page that just opened.',
+      });
+    } catch (err) { /* best effort */ }
+    const polled = await pollGithubDeviceToken({
+      clientId,
+      deviceCode: String(deviceData.device_code),
+      intervalSec: deviceData.interval,
+      expiresInSec: deviceData.expires_in,
+    }, h);
+    if (!polled.ok) {
+      await showDialog('error', 'Upload to Fallout 34 Collections',
+        { text: polled.message }, [{ label: 'Close' }]);
+      return { ok: false, reason: polled.reason, mode: 'sign-in' };
+    }
+    token = polled.token;
+    if (!isFallout34Active(api)) {
+      return { ok: false, reason: 'inactive' };
+    }
+    const readFile = h.readFile
+      || ((filePath) => nodeFs.readFileSync(filePath));
+    const submitted = await submitCollectionZipViaGithub({
+      token,
+      zipBytes: readFile(result.path),
+      fileName: path.basename(result.path),
+      name: (result.manifest && result.manifest.info
+        && result.manifest.info.name) || prefill.name,
+      version,
+      summary: prefill.summary,
+      registryCollectionId: (result.manifest
+        && result.manifest.fallout34
+        && result.manifest.fallout34.registry
+        && result.manifest.fallout34.registry.collectionId)
+        || prefill.registryCollectionId,
+    }, h);
+    if (!submitted.ok) {
+      const fallback = await showDialog('error',
+        'Upload to Fallout 34 Collections', {
+          text: `${submitted.message} The exported zip is in `
+            + 'your Downloads folder if you want to submit '
+            + 'manually instead.',
+        }, [
+          { label: 'Close' },
+          { label: UPLOAD_DIALOG_MANUAL },
+        ]);
+      if (fallback && fallback.action === UPLOAD_DIALOG_MANUAL
+        && isFallout34Active(api)) {
+        return manual(version);
+      }
+      return { ok: false, reason: submitted.reason, mode: 'sign-in' };
+    }
+    log('info', 'fallout34: collection submitted to registry', {
+      issue: submitted.issueUrl, login: submitted.login,
+    });
+    await showDialog('info', 'Collection submitted', {
+      text: `"${prefill.name}" ${version} was submitted as `
+        + `@${submitted.login}. Checking and publishing are `
+        + 'automatic; the registry bot comments on the submission '
+        + `if anything needs fixing:\n\n${submitted.issueUrl}\n\n`
+        + 'The staging prerelease on your fork can be deleted '
+        + 'once the collection is listed.',
+    }, [{ label: 'Close' }]);
+    return { ok: true, mode: 'sign-in', ...submitted };
+  } catch (err) {
+    const message = String(err && err.message || err)
+      .slice(0, 300);
+    await showDialog('error', 'Upload to Fallout 34 Collections', {
+      text: `${message} The exported zip is in your Downloads `
+        + 'folder if you want to submit manually instead.',
+    }, [{ label: 'Close' }]);
+    return { ok: false, reason: 'upload-failed', mode: 'sign-in' };
+  } finally {
+    token = '';
+  }
+}
+// --- end optional GitHub upload ---
 
 // an earlier build (live 2026-12-17, wizard collection badge 13 / Mods
 // list empty): native ModsEditPage generateEntries drops a rule
@@ -28709,8 +29421,7 @@ function makeConversionProgressComponent(api) {
           h('p', { className: 'f34-status-line' },
             chip('Idle', 'ok'), h('span', null, statusText)),
           st ? h('div', { className: 'f34-next-line' },
-            `Next: ${st.nextAction} `
-            + `(Extension v${EXTENSION_VERSION})`) : null,
+            `Next: ${st.nextAction}`) : null,
           h('div', { className: 'f34-actions' },
             h('button', {
               className: 'btn btn-default',
@@ -29110,6 +29821,23 @@ function main(context) {
         (modIds) => {
           if (modIds && modIds[0]) {
             exportWorkshopCollectionInteractive(api, modIds[0]);
+          }
+        }, editableWorkshopCondition);
+    } catch (err) { /* group may not exist in this Vortex */ }
+  });
+  // v0.6.0: Upload sits beside Export on editable Workshop
+  // collections only, while Fallout 34 is active. Clicking it is
+  // the sole entry point to the optional GitHub sign-in; see
+  // runCollectionUpload. Native Vortex Upload is Nexus-only and
+  // there is no fallout34 Nexus domain, so this joins the native
+  // collection actions rather than replacing a native control.
+  ['collection-actions'].forEach((group) => {
+    try {
+      context.registerAction(group, 96, 'upload', {},
+        'Upload to Fallout 34 Collections',
+        (modIds) => {
+          if (modIds && modIds[0]) {
+            runCollectionUpload(api, modIds[0]);
           }
         }, editableWorkshopCondition);
     } catch (err) { /* group may not exist in this Vortex */ }
@@ -29930,6 +30658,14 @@ module.exports = {
     resolveWorkshopRuleTarget, workshopCollectionSelection,
     captureWorkshopCollection, stampRecoveredIdentities,
     exportWorkshopCollection, exportWorkshopCollectionInteractive,
+    GITHUB_OAUTH_CLIENT_ID, githubUploadClientId,
+    normalizeUploadVersion, uploadPrefillFromState,
+    manualSubmissionUrl, stagingZipUrl, validStagingZipUrl,
+    buildSubmissionIssueBody, githubDeviceCodeRequest,
+    githubDeviceTokenRequest, pollGithubDeviceToken,
+    uploadStagingTag, uploadAssetFileName,
+    submitCollectionZipViaGithub, uploadDialogText,
+    runCollectionUpload,
     openExportedCollectionLocation, forbiddenWorkshopRuleReason,
     sanitizeWorkshopCollections, scheduleWorkshopSanitize,
     collectionFeaturePlugins, makeCollectionFeature,

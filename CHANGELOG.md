@@ -8,303 +8,104 @@ It is a beta prototype: expect rough edges, and please report what breaks.
 
 Public version numbers increase once per GitHub release.
 
+## v0.6.0 — 2026-12-18
+
+- **Upload to Fallout 34 Collections** on editable Workshop
+  collections: sign in with GitHub and let the extension submit
+  for you, or submit manually in your browser. Browsing and
+  installing never need a GitHub account. (Sign-in needs the
+  GitHub app registration finished first; until then the dialog
+  says so and manual submission works.)
+- Conversion tab Next line no longer shows the extension version.
+- Changelog patch entries shortened.
+
 ## v0.5.20 — 2026-12-18
 
-- **Origin filter dropdown, done the Vortex way.** The Origin
-  filter now uses the same react-select control and
-  `select-compact` styling as Vortex's own table filters
-  (Category, Endorsed): dark field and menu, orange highlight,
-  white text, "All origins" shown in full. Options are
-  All origins, Fallout 3, New Vegas, and Fallout 4.
+- Origin filter dropdown now matches Vortex's own table filters.
 
 ## v0.5.19 — 2026-12-18
 
-- **Origin filter refined.** The dropdown under the Origin
-  header offers All origins, Fallout 3, New Vegas, and
-  Fallout 4 — full game names, styled like Vortex's native
-  table filters. TTW and Fallout 34 mods still appear under
-  All origins, and sorting by Origin is unchanged.
+- Origin filter shows full game names: All origins, Fallout 3, New Vegas, Fallout 4.
 
 ## v0.5.18 — 2026-12-18
 
-- **Origin filter dropdown.** The Origin column in the Mods
-  list has a dropdown under its header: All origins, Fallout 3,
-  New Vegas, TTW, Fallout 4, or Fallout 34. Sorting by Origin
-  still groups in game order, and cells still show the clean
-  FO3/NV/TTW/FO4/F34 label.
-- **Begin conversion.** The Convert now button is renamed
-  Begin conversion, with every reference updated to match.
-- **Conversion tab keeps its layout.** Nothing-to-convert and
-  awaiting-conversion messages appear as a card above the
-  Console instead of replacing the page. Running, finished,
-  failed, and waiting states use the same cards: status and
-  queue on the left, console on the right. The Back button is
-  removed; Refresh returns the tab to its default state and
-  leaves a running conversion undisturbed.
-- **Wording.** Optional components now say plainly that adding
-  one later runs the installer again to patch the base games
-  (mods are not reconverted, but expect conversion-like time).
-  Tab text describes how things work rather than how they
-  changed. Uninstall text says it leaves the installer and
-  clean Fallout 4, Fallout 3 and New Vegas folders.
+- Origin filter dropdown added to the Mods list.
+- Convert now renamed to Begin conversion.
+- Conversion tab layout and wording cleaned up.
 
 ## v0.5.17 — 2026-12-18
 
-- **Fallout 34 tab redesigned as cards.** Same design language
-  as the Conversion tab: each card shows its description with a
-  dropdown to open its contents. Order: Setup & paths (the
-  only card open on startup), Prerequisites, Optional
-  components, Conversion & deployment, Check setup, Tools &
-  actions.
-- **Prerequisites card simplified.** No mod list — a
-  description of what the prerequisites are and why they
-  matter, an installed count (for example "27 of 29 required
-  installed"), and one button: Resume Prerequisites
-  collection.
-- **Optional components clearer.** The card now says to tick
-  components before the initial conversion, and that they can
-  also be added later with Apply. Checkboxes are larger, in
-  their own rows, with an Installed tag on installed ones.
-- **Deployment options consolidated.** Conversion &
-  deployment and Downloads & deployment are one card, with
-  the LOOT sort option moved into it. Download routing to
-  Fallout 34 is required, so it is always on and no longer a
-  toggle; the import-offer and separate-plugin-files options
-  are removed and forced off.
-- **Conversion tab alignment.** The Console pane top now
-  aligns with the top of the status card, and Convert save
-  aligns with the left edge of Choose save file.
+- Fallout 34 tab redesigned as description cards with dropdowns.
+- Prerequisites and Optional components cards simplified.
 
 ## v0.5.16 — 2026-12-18
 
-- **Conversion tab console pane.** The right side of the
-  Conversion tab is now dedicated to the console whether a
-  conversion is running or not: live installer output during a
-  run, the last run's output afterwards, and an honest empty
-  state before the first run. A chevron button minimizes it to
-  a slim strip on the right edge and expands it again; the
-  choice is remembered. If it is minimized when a conversion
-  starts, it opens automatically.
-- **Converted mods dropdown counts everything converted.**
-  Opening it manually shows every mod in the mod list that has
-  been converted — disabled and stale-but-converted mods
-  included — and the count beside the title while closed is
-  that same exact total. The automatic post-completion open
-  still shows just the recently converted batch.
-- **Save file conversion card cleaned up.** Proper spacing:
-  description, file picker row with the chosen save shown as a
-  pill, destination choices as selectable cards under a
-  "Converted save goes to" label, then Convert save.
+- Conversion tab gets a persistent console pane (minimise/expand is remembered).
+- Converted mods dropdown shows every converted mod with an exact count.
 
 ## v0.5.15 — 2026-12-18
 
-- **Sort by Origin.** Click the Origin column header in the Mods
-  list (or a collection's Mods list) to group mods by origin in
-  game order: Fallout 3 first, then New Vegas, Fallout 4, and
-  Fallout 34 base/patch mods last. Click again to reverse.
-  Grouping by Origin follows the same order. (Vortex sorts column
-  values as text with no custom comparator, so Origin values now
-  carry a rank internally; the column still displays the clean
-  FO3/NV/FO4/F34 label.)
+- Mods list can sort and group by Origin in game order.
 
 ## v0.5.14 — 2026-12-18
 
-- **Conversion tab trimmed.** The Required source mods card is
-  gone (it duplicated the Fallout 34 tab's prerequisites) and
-  the LOOT card is gone (display only; LOOT sorting behaviour
-  unchanged). Converted mods is now a collapsed dropdown
-  between conversions — open it manually to see all converted
-  mods. When a conversion completes it opens by itself showing
-  just the recently converted mods, and once those are deployed
-  the recent list clears and it collapses again.
+- Conversion tab trimmed: status, save conversion, Base games, Converted mods dropdown.
 
 ## v0.5.13 — 2026-12-18
 
-- **Conversion tab modernized.** Card layout in the same vibe
-  as the Fallout 34 Collections tab: header status card with
-  state, last base conversion, Next line, and actions; Save
-  file conversion card unchanged; Base games card with the
-  plugin list collapsed behind a count; converted mods as
-  clean rows with origin/state chips instead of wide tables;
-  Awaiting/Blocked sections only when non-empty; compact
-  Required source mods and LOOT cards. No functionality
-  changes.
+- Conversion tab modernized to match the Collections tab. No functionality changes.
 
 ## v0.5.12 — 2026-12-18
 
-- **Save file conversion** section in the Conversion tab: pick a
-  Fallout 3, New Vegas, or TTW `.fos` save, choose Downloads or
-  the Fallout 34 save folder, and convert via the installer's
-  `--import-save`. Originals are never overwritten; output names
-  are suffixed on collision. Guarded invocation: if the
-  installer produces no converted save, it fails plainly and
-  touches nothing.
+- Save file conversion added to the Conversion tab (Fallout 3 / New Vegas / TTW saves).
 
 ## v0.5.11 — 2026-12-18
 
-- **Security hardening for collection files and the registry.**
-  A collection name from an imported or registry-added file can
-  no longer escape the staging/downloads folders: path
-  separators, `..`, reserved Windows names, trailing dots and
-  over-long names are refused with a plain error, and the
-  resolved folder is containment-checked before anything is
-  written. Collection zips are bounded against zip bombs
-  (file/entry/total/inflated size caps, entry-count cap,
-  duplicate entries refused, inflation run with a hard output
-  limit), and manifest mod/rule counts and text lengths are
-  capped. External (non-Nexus) source URLs must be https on a
-  public host — no embedded credentials, localhost/LAN
-  addresses, or URL shorteners — and a Nexus `source.url` must
-  be that mod's own Nexus files page. Registry and LOOT
-  downloads follow redirects only within their pinned GitHub
-  locations (plus GitHub release storage for the collection
-  zip); cached registry index/detail data is revalidated on
-  every read, and the Add temp file uses a sanitized,
-  unguessable name created exclusively. Download records with
-  dot segments in their file name are refused on import, and
-  the hidden-console launcher refuses paths/arguments
-  containing a double quote or `%` instead of letting cmd.exe
-  reinterpret them. The browsing disclosure now states plainly
-  what GitHub sees (IP address, timing, requested file,
-  extension name/version) and that Resume-installed mods can
-  contain plugins/DLLs, so only trusted collections should be
-  added. Final release of the 0.5 series.
-- **External mods report their real download size.** The
-  archive size is captured when a download finishes and
-  recorded on the mod at install (`f34ArchiveFileSize`), so
-  exports carry `fileSize` for external/third-party mods even
-  after the archive is deleted. An archive still present in a
-  download folder is measured directly (link escapes refused).
-  The installed folder is never measured: a mod installed
-  before this build with its archive gone exports no size,
-  and the tile total stays an honest floor (≥) until it is
-  downloaded/installed again.
+- Security hardening for collection files, registry downloads, and external mod links.
+- External mods now report their real download size in exports.
 
 ## v0.5.10 — 2026-12-18
 
-- Prerequisites Recommended rows still showed Ignored in
-  v0.5.9: the registration check read the active profile
-  through the wrong lookup (per-game map used as a profile
-  id), so it never saw the mods as enabled, and the
-  post-session sync covered only player collections. A
-  final-state Prerequisites sync now runs after registration
-  and after install sessions, so installed-and-enabled
-  Recommended mods read Enabled; not-installed No Thanks
-  still reads Ignored. Awaiting live retest.
+- Installed Recommended prerequisites no longer show as Ignored.
 
 ## v0.5.9 — 2026-12-18
 
-- Prerequisites Recommended mods that are installed and enabled no
-  longer show Ignored; the stale-selection reset now applies only
-  when the mod is not installed and enabled. A No Thanks on a
-  not-installed mod still reads Ignored.
+- Installed, enabled Recommended prerequisites no longer show as Ignored.
 
 ## v0.5.8 — 2026-12-18
 
-- **No empty Instructions buttons on external mods.** External
-  entries carried a present-but-empty `instructions` field
-  through import, and Vortex renders an Instructions button
-  for it opening "No content provided" even though the
-  creator never added instructions. Empty/placeholder
-  instructions are now stripped at capture, export, import,
-  and activation sync of existing copies; only real creator
-  instructions produce a button. Awaiting live retest.
+- External mods without instructions no longer get an empty Instructions button.
 
 ## v0.5.7 — 2026-12-18
 
-- **Enabled Recommended rows no longer read Ignored.**
-  Vortex collection rows derive Ignored from the rule's
-  `ignored` flag regardless of profile enabled state, and
-  its install driver re-stamps `ignored: true` on
-  Recommended rules during a session even after preparation
-  selected and enabled them (T51b/Wasteland Novice Enabled
-  in Mods, Ignored in collection rows, live 2026-12-18).
-  Sync now sets `ignored: false` for installed-and-enabled
-  Recommended members on activation and after install
-  sessions end. A not-installed Recommended keeps the
-  user's No Thanks. Awaiting live retest.
+- Enabled Recommended collection rows no longer read Ignored.
 
 ## v0.5.6 — 2026-12-18
 
-- **Resume hang diagnosed from Vortex log.** External direct
-  rules referenced numeric download IDs, so Vortex found no
-  download for them and tried re-downloading GameBanana files
-  despite installed copies, hanging at Checking Dependencies.
-  Preparation now points external rules at the installed local
-  mod, enables installed Recommended members as well as
-  Required (Vortex resets selected-but-disabled optionals to
-  skipped), repairs duplicate Workshop/Added copies together,
-  dispatches the raw `SET_MOD_ENABLED` action when vortex-api
-  does not export the creator, and logs preparation invoked /
-  enabled / selected / readback lines. Export names prefer
-  mod attribute/download names over local IDs
-  (homemadeppsh_3). Awaiting live retest.
+- Fixed Resume hanging on external direct-download mods; cleaner mod names in exports.
 
 ## v0.5.5 — 2026-12-18
 
-- **Resume preparation at the Resume boundary.** The v0.5.4 repair
-  only ran on activation/import and only enabled Required members
-  of already-enabled collections, so resuming a disabled
-  collection still hung at Checking Dependencies with its
-  Required mod disabled and Recommended mods Ignored.
-  Preparation now hooks `resume-collection` and
-  `will-install-dependencies` (before Vortex gathers
-  dependencies): installed-but-disabled Required members are
-  enabled, and installed Recommended members are selected
-  (`ignored: false` — merely clearing the flag leaves them
-  undecided, and Vortex defaults undecided optionals to
-  skipped). Awaiting live retest.
-- **Clean mod names in browse detail and exports.** Nexus
-  archive-filename decorations (mod ID, version, timestamp, hash
-  tails) are stripped: "Cinnamon Sweetrolls (ESL-BA2) 111780 …"
-  reads "Cinnamon Sweetrolls", "T51b DX-5912" reads "T51b DX".
+- Resume preparation fixed for disabled collections and Recommended mods.
+- Mod names in browse detail and exports cleaned of archive-filename clutter.
 
 ## v0.5.4 — 2026-12-18
 
-- **Resume no longer wedges on stale state.** A stale ignored flag
-  left by a cancelled Resume is now cleared on installed
-  Recommended mods as well as Required, so the native optional
-  popup offers them again instead of showing Ignored forever.
-  Installed-but-disabled Required members of an enabled collection
-  are enabled during preparation. Rule repair never mutates a
-  collection under a live install session, so it cannot restart
-  Vortex's dependency check mid-Resume.
+- Resume no longer wedges on stale Ignored flags or disabled Required mods.
 
 ## v0.5.3 — 2026-12-18
 
-- **Description doubling fixed.** Exports no longer append install
-  instructions to the collection description — creator text only,
-  instructions travel separately. Browse detail strips every
-  appended copy from older listings (including whitespace-rewrapped
-  ones), collapses repeated paragraphs, and re-sanitizes cached
-  detail written before the fix.
+- Collection descriptions no longer double up with install instructions.
 
 ## v0.5.2 — 2026-12-18
 
-- **Real download sizes.** Exports stamp each mod's archive size
-  (`fileSize`, bytes, from the creator's download record; omitted
-  when unknown, never invented). Browse cards show the total mod
-  download size — as a floor (\u2265) when some sizes are unknown —
-  instead of the tiny collection-file size, and the detail page
-  lists each mod's size with the total in its header.
-- **Detail page redesign.** Native-style header with portrait art,
-  summary and meta chips, prominent Add button, clean
-  Description / Install instructions / Mods sections with compact
-  mod rows, and no repeated text blocks.
+- Browse cards and detail show real total mod download sizes.
+- Collection detail page redesigned.
 
 ## v0.5.1 — 2026-12-18
 
-- **Native-style collection tiles.** Registry browse now populates
-  as portrait 464×580 cards with name/author/revision overlay and
-  hover View/Add actions, like Vortex's own collections browser,
-  instead of wide list rows. Detail instructions no longer repeat.
-- **External mods named properly.** Direct-download mods that
-  arrived named only by file ID (e.g. 223237) now show their real
-  names in exports, detail lists, conversion status and
-  notifications via the display-name fallback chain.
-- Removed the Collection browsing section from the Fallout 34 tab;
-  consent and Turn off browsing live on the Fallout 34
-  Collections tab.
+- Registry browse uses native-style portrait collection tiles.
+- External mods show their real names instead of file IDs.
 
 ## v0.5.0 — 2026-12-18
 
@@ -337,34 +138,16 @@ detail view, and Add collection proven working.
 
 ## v0.4.3 — 2026-12-18
 
-- **Concise notifications.** Wizard create/update, import, and export
-  notifications are one short line; left-out mods are named, never
-  shown as numeric IDs, and tutorial text stays in the Workshop tab
-  and README instead of popups.
+- Wizard, import, and export notifications shortened to one line.
 
 ## v0.4.2 — 2026-12-18
 
-- **Conversion starts only on Play or Convert now.** Deploying —
-  including Vortex's automatic deployment after installing, enabling,
-  removing a mod, or resuming a collection — no longer starts
-  conversion. Deployment proceeds with the safe set, awaiting mods
-  stay in the holding folder, and one concise notification says Play
-  or Convert now will convert them. The automatic-conversion toggle
-  is removed; no setting overrides this.
+- Conversion starts only on Play or Convert now — never on deploy.
 
 ## v0.4.1 — 2026-12-18
 
-- **Collection ID stamping.** Every Workshop/wizard collection gets a
-  random collection ID (`f34-` plus 12 characters), stored on the
-  collection and stamped into every export as
-  `fallout34.registry.collectionId`. Existing collections are assigned
-  one on export or wizard update; the ID is stable across renames and
-  re-exports, and imported collections keep theirs. This is what the
-  collections registry uses to recognize updates.
-- **Collection summary.** The wizard's first step now asks for an
-  optional collection summary (up to 280 characters, the short browse
-  tile text), stored with the collection and stamped into exports as
-  `fallout34.summary`.
+- Collections get a stable registry ID stamped into exports.
+- Wizard asks for an optional collection summary for browse tiles.
 
 ## v0.4.0 — 2026-12-18
 

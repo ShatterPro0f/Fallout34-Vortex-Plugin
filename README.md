@@ -128,8 +128,10 @@ Updating works the same way: paste over, restart.
   notification — recipients are assumed to have them installed
   first, and no mod is forced onto a collection; a wizard
   choice to include them is stored and respected. Share with
-  **Export collection file** in Workshop instead of Upload
-  (there is no Nexus fallout34 domain; Upload will fail), and
+  **Export collection file** in Workshop, or publish to the
+  registry with **Upload to Fallout 34 Collections** beside it
+  (not Vortex's native Upload — there is no Nexus fallout34
+  domain; that one will fail), and
   import a shared zip with **Import collection file** on the
   Workshop Create a collection card in the Collections tab
   (not on a collection tile): its Import window takes a
@@ -215,9 +217,28 @@ against the registry before importing it into Added Collections.
 - **Creators' responsibility.** Collections are community-made;
   listing does not mean a collection was tested or its description
   verified. Contents are the original creators' responsibility.
-- **Publish yours:** export your collection in Workshop, then
-  submit the zip through the registry's Submit a collection form —
-  checking and publishing are automatic, nothing runs on your PC.
+- **Publish yours (optional):** on your editable Workshop
+  collection, choose **Upload to Fallout 34 Collections**. The
+  dialog offers two equal choices. **Submit manually in my
+  browser** exports the zip to your Downloads folder and opens
+  the registry's submission form prefilled; you sign in on
+  GitHub yourself and attach the zip. **Sign in with GitHub and
+  upload for me** shows a short code to approve on GitHub's own
+  sign-in page (your password stays on GitHub's website; the
+  extension never sees it, and the sign-in is used for that one
+  upload and not stored), then the extension forks the registry
+  to your account, stages the zip there, and opens the
+  submission as you. GitHub asks permission to access your
+  public repositories for that fork/stage/submit work. Either
+  way, checking and publishing are automatic, and only your
+  GitHub account can publish updates to your collection — bump
+  the version in the upload dialog for updates. Browsing and
+  installing never need a GitHub account or sign-in; publishing
+  is the only place one enters, and only if you choose it.
+  **Setup pending:** sign-in through the extension needs the
+  Fallout 34 Support GitHub app registration finished first;
+  until a build carries that registration, the dialog says so
+  plainly and manual submission is the working door.
 - **Security posture.** Registry data is treated as untrusted:
   collection names and paths are containment-checked, zips are
   bounded against zip bombs, external source URLs must be https
