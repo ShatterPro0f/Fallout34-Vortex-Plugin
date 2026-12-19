@@ -5,7 +5,7 @@ can set it up, install Fallout 3, New Vegas, and Fallout 4 mods in one
 profile, and play — all from inside Vortex, without touching your
 regular Fallout 4 setup.
 
-**Current public release: v0.5.4**.
+**Current public release: v0.5.20**.
 
 For what Fallout 34 is, how conversion works, and installer options,
 see the installer readme:
@@ -30,8 +30,9 @@ https://github.com/cobaltmods/Fallout34_Installer
 - Fallout 34 gets a **dedicated copy of Fallout 4** and its own Vortex
   profiles. Your main Fallout 4 game is never touched.
 - Fallout 3, New Vegas, and Fallout 4 mods live in **one mod list**.
-  Fallout 3 / New Vegas mods convert only when you press Play or
-  Convert now — never on deploy, install, or remove.
+  Fallout 3 / New Vegas mods convert when you press Play or
+  Begin conversion. Deploying, installing, and removing leave
+  them awaiting conversion.
 - **Play does the right thing**: it converts anything new, deploys,
   sorts your load order, then launches. If something can't convert, it
   tells you why instead of launching without your mods.
@@ -75,8 +76,8 @@ Updating works the same way: paste over, restart.
    Recommended and start as Not installed; they only show
    Ignore if you choose No Thanks. Downloads land in the
    Fallout 34 profile automatically. Deploy once at the end —
-   deploying does not start conversion.
-5. **Convert.** When setup and your mod list are finished, click **Convert now** on the Conversion tab and watch it for
+   deploying leaves mods awaiting conversion.
+5. **Convert.** When setup and your mod list are finished, click **Begin conversion** on the Conversion tab and watch it for
    live progress. If anything required is missing, it stops and says
    what to fix. Don't deploy or purge while it runs.
 6. **Play.**
@@ -86,7 +87,7 @@ Updating works the same way: paste over, restart.
 - **Fallout 4 mods:** install them in the Fallout 34 profile as usual.
 - **Fallout 3 / New Vegas mods:** use the **Get mods** menu to open the
   right Nexus page; downloads route into Fallout 34 automatically.
-  Install, then Deploy or Play — conversion happens first. Check the
+  Install, then press Play or Begin conversion — conversion happens first. Check the
   mod page's requirements first: if a mod needs another mod (a
   "master"), install that too, or conversion holds it back and
   explains why.
@@ -95,8 +96,8 @@ Updating works the same way: paste over, restart.
 - **Removing Fallout 34 entirely:** Tools & actions > **Uninstall
   Fallout 34**. It deletes all Fallout 34 mods, downloads,
   profiles and records, sweeps Fallout 34 files out of the dedicated
-  folder leaving a clean Fallout 4 copy there, sweeps Fallout 34
-  files out of the Fallout 3 / New Vegas Data folders, and stops
+  folder and the Fallout 3 / New Vegas folders, leaving clean
+  Fallout 4, Fallout 3 and New Vegas folders, and stops
   Vortex managing Fallout 34 — it returns to Unmanaged with every
   root location forgotten, like a fresh setup. The installer,
   this extension, your main
@@ -161,9 +162,39 @@ Updating works the same way: paste over, restart.
   including dependencies of required mods and prerequisites of
   ticked optional components. Recommended mods stay your choice.
   Nothing needs downloading again, and no popup interrupts startup.
-- **Status:** the Conversion tab shows what's converted, waiting, or
-  blocked (and why). **Open log** / **Open log location** open the
-  converter log and its folder.
+- **Status:** the Conversion tab is a card layout: a status card
+  with the Next step and actions (**Begin conversion**, **Apply
+  optional components**, **View setup**, **Refresh**), a Base
+  games card with its plugin list collapsed behind a count, and
+  a **Converted mods** dropdown — collapsed between conversions
+  with an accurate count in its title, opening to show every
+  converted mod in the mod list. When a conversion completes it
+  opens by itself showing just the recently converted mods, then
+  clears and collapses once they are deployed. Messages such as
+  "Nothing to convert" appear as a card above the Console; the
+  page keeps its layout in every state. **Refresh** returns the
+  tab to its default state and never disturbs a running
+  conversion.
+- **Console pane:** the right side of the Conversion tab is
+  dedicated to the console whether a conversion is running or
+  not — live installer output during a run, the last run's
+  output afterwards. A chevron button minimises it to a slim
+  strip on the right edge and expands it again; the choice is
+  remembered, and a conversion starting opens it automatically.
+- **Save file conversion:** the Conversion tab's Save file
+  conversion card converts a Fallout 3, New Vegas, or TTW `.fos`
+  save with the installer's own save converter. Choose the save,
+  choose where the converted save goes — your Downloads folder
+  or the Fallout 34 save folder — and press **Convert save**.
+  The original is never overwritten; if the destination already
+  has a save with that name, the converted copy gets a numbered
+  suffix.
+- **Origin sort and filter:** click the **Origin** column header
+  in the Mods list to group mods in game order — Fallout 3,
+  then New Vegas, Fallout 4, and Fallout 34 base/patch mods
+  last; click again to reverse. The dropdown under the Origin
+  header filters the list to one origin: All origins, Fallout 3,
+  New Vegas, or Fallout 4.
 
 ## Collection registry browsing
 
@@ -209,7 +240,7 @@ against the registry before importing it into Added Collections.
 - Required Fallout 3 / New Vegas mods install from inside Fallout 34 —
   no switching games
 - Conversion run from Vortex, with live log and progress
-- Conversion of Fallout 3 / New Vegas mods only on Play or Convert now — never on Deploy
+- Conversion of Fallout 3 / New Vegas mods from Play or Begin conversion
 - Missing-requirement protection: mods needing another mod are held
   back with an explanation instead of crashing the game
 - Play converts, deploys, sorts, then launches — or explains why not
@@ -218,14 +249,20 @@ against the registry before importing it into Added Collections.
   Fallout 34 setup wizard (exclusions, source games, defaults),
   load-order capture and local
   export/import for sharing
-- Origin column showing which game each mod came from
+- Origin column showing which game each mod came from, sortable
+  in game order with a filter dropdown (All origins / Fallout 3 /
+  New Vegas / Fallout 4)
+- Save file conversion for Fallout 3, New Vegas, and TTW saves,
+  to Downloads or the Fallout 34 save folder
+- Card-based Fallout 34 and Conversion tabs, with a dedicated
+  console pane on the Conversion tab
 - Downloads for all three games route into Fallout 34 while it's active
 - Per-profile plugin lists that never leak into Fallout 4 profiles
 - Reset, clean-removal, and full-uninstall options (full uninstall
   deletes every Fallout 34 trace except the installer and this
-  extension, leaving a clean Fallout 4 copy in the dedicated folder,
-  and Vortex stops managing Fallout 34 with its root locations
-  forgotten)
+  extension, leaving clean Fallout 4, Fallout 3 and New Vegas
+  folders, and Vortex stops managing Fallout 34 with its root
+  locations forgotten)
 
 ## Troubleshooting
 
@@ -257,15 +294,10 @@ against the registry before importing it into Added Collections.
   `Source Files` subfolder when **Keep original files** is on
   (Fallout 34 tab > Conversion & deployment, on by default),
   excluded from deployment and the load order.
-- **Conversion timing** — **Convert mods automatically on install /
-  reinstall / enable** (Fallout 34 tab > Conversion & deployment)
-  is off by default, so you can build your mod list first; mods
-  stay Awaiting until you Deploy, Play, or Convert now. The
-  first base conversion is the exception: deploying never starts
-  it, so it cannot begin while you are still installing the
-  collection or building your mod list — press Convert now (or
-  Play) when you are ready. Play always converts first. Turn it on to convert immediately after
-  installing, reinstalling, or enabling a mod.
+- **Conversion timing** — build your mod list first, then press
+  **Begin conversion** on the Conversion tab (or Play) when you
+  are ready. Deploying leaves mods awaiting conversion. Play
+  converts anything awaiting, deploys, and sorts before launch.
 - **Hover help** — every setting, toggle and button on the Fallout
   34 and Conversion tabs explains itself in plain language when
   you hover over it; toggles and dropdowns also show a short
@@ -281,23 +313,35 @@ against the registry before importing it into Added Collections.
 
 ## Prerequisites and optional components
 
-The Fallout 34 tab lists Prerequisites with plain labels:
-**Required** mods are needed for Fallout 34 to work;
-**Recommended** mods are optional extras — Fallout 34 works
-without them and they install only if you choose them. Both
-are in the Fallout 34 Prerequisites collection: from Check
-setup, press **Install required/recommended mods**. Vortex
-resumes the Prerequisites collection and installs the
-Required mods first, then asks about the Recommended mods.
+The Fallout 34 tab is a set of cards, each with a description
+and a dropdown to open its contents: **Setup & paths** (the
+only card open on startup), **Prerequisites**, **Optional
+components**, **Conversion & deployment**, **Check setup**,
+and **Tools & actions**.
+
+The Prerequisites card describes what the prerequisites are and
+why they matter, shows how many are installed (for example
+"27 of 29 required installed"), and has one button:
+**Resume Prerequisites collection**. **Required** mods are
+needed for Fallout 34 to work; **Recommended** mods are
+optional extras — Fallout 34 works without them and they
+install only if you choose them. From Check setup, **Install
+required/recommended mods** resumes the same collection:
+Vortex installs the Required mods first, then asks about the
+Recommended mods.
 
 Optional components are part of the installer itself, not
-Nexus mods — they are placed by the initial setup and
-re-applied from that section. Installed components are part
-of the Fallout 34 base conversion, so they apply to every
-Fallout 34 profile — they are not chosen separately for
-each profile. Installed components are ticked automatically;
-Apply skips them, and unticking cannot remove one (disable
-its plugin in the load order, or reconvert without it).
+Nexus mods. Tick the ones you want before the initial
+conversion — they are baked into the base games when it runs.
+They can also be added later: tick more and press **Apply**,
+and the installer runs again to patch the base games. Your
+mods are not reconverted, but expect conversion-like time.
+Installed components are part of the Fallout 34 base
+conversion, so they apply to every Fallout 34 profile — they
+are not chosen separately for each profile. Installed
+components are ticked automatically; Apply skips them, and
+unticking cannot remove one (disable its plugin in the load
+order, or reconvert without it).
 
 ## Limitations
 

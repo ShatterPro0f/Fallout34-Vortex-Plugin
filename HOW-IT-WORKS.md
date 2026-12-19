@@ -5,7 +5,7 @@ does it. For installation and everyday use, see `README.md`. For what
 Fallout 34 itself is, see the installer readme:
 https://github.com/cobaltmods/Fallout34_Installer
 
-Current public release: **v0.4.0**.
+Current public release: **v0.5.20**.
 
 ## The problem it solves
 
@@ -46,12 +46,18 @@ Mods from all three games live in one Fallout 34 profile:
 - **Fallout 3 / New Vegas mods** are downloaded from their Nexus pages
   but routed into the Fallout 34 profile automatically while Fallout
   34 is active. Before conversion they are held in a holding folder so
-  original files can never reach Fallout 4. On Deploy, Play, or
-  Convert now, each is converted and the converted output replaces the
+  original files can never reach Fallout 4. On Play or Begin
+  conversion, each is converted and the converted output replaces the
   staging content in place — same mod entry, same metadata, so
   enabling, disabling, updating and uninstalling all behave normally.
 - An **Origin column** in the mod list shows which game each mod came
-  from.
+  from. Clicking its header sorts in game order (Fallout 3, New
+  Vegas, TTW, Fallout 4, Fallout 34 base/patch last; Vortex sorts
+  column values as text, so Origin values carry an internal rank
+  while cells display the clean FO3/NV/TTW/FO4/F34 label), and the
+  dropdown under the header — the same react-select control and
+  `select-compact` styling as Vortex's own table filters — filters
+  to All origins, Fallout 3, New Vegas, or Fallout 4.
 
 Converted plugins are named with a suffix: `_F34` for Fallout 3 mods,
 `_FNV34` for New Vegas mods.
@@ -78,9 +84,21 @@ Recommended mods are extras Fallout 34 works without; they carry
 Vortex's native Recommended tag, start as Not installed, and only
 show Ignore if you choose No Thanks.
 
-Check setup, at the top of the Fallout 34 tab, prints every problem
-it finds with the fix to follow: missing paths, missing or
-wrong-version required mods, unconverted mods, missing requirements.
+The Fallout 34 tab is a set of cards in the same design language
+as the Conversion tab, each showing its description with a dropdown
+to open its contents: Setup & paths (the only card open on
+startup), Prerequisites, Optional components, Conversion &
+deployment, Check setup, and Tools & actions. The Prerequisites
+card carries no mod list — a description of what the prerequisites
+are and why they matter, an installed count, and one button,
+**Resume Prerequisites collection**. Conversion & deployment is a
+single consolidated card (including the LOOT sort option);
+download routing to Fallout 34 is required for the extension to
+function, so it is always on rather than a toggle.
+
+Check setup prints every problem it finds with the fix to follow:
+missing paths, missing or wrong-version required mods, unconverted
+mods, missing requirements.
 
 ### Player collections
 
@@ -209,28 +227,95 @@ cannot handle natively for Fallout 34, each proven from Vortex
   ordering rules apply once from persistent pending state;
   later manual changes are never fought.
 
+### Collection registry browsing
+
+The **Fallout 34 Collections** tab browses community collections
+from the public registry
+(https://github.com/ShatterPro0f/Fallout34-Collections): portrait
+cards with art, search, sorts (Recently Listed, Name, Most Mods,
+Size), and a detail page with description, install instructions,
+and the mod list with per-mod download sizes and total. Nothing
+is fetched from the registry until the user approves the
+disclosure on the tab; refusing leaves Import from zip and an
+Enable button, and turning browsing off clears the caches.
+Browsing and installing need no GitHub account, sign-in, or
+token. **Add collection** downloads the collection zip and
+verifies its exact size and SHA-256 against the registry index
+before importing it into Added Collections for Resume; a
+mismatch imports nothing. Registry text renders as plain text,
+download URLs are restricted to release assets in the registry
+repo, and every fetch rechecks consent and that Fallout 34 is
+the active game. Publishing is by exported zip through the
+registry's Submit a collection form — checking and publishing
+are automatic on the registry side; there is no upload from
+inside the extension. Collection contents are the original
+creators' responsibility; listing is a safety/format gate, not
+verification a collection works.
+
+### The Conversion tab and console pane
+
+The Conversion tab keeps one card layout in every state: a status
+card (state, last base conversion, Next line, and the **Begin
+conversion** / **Apply optional components** / **View setup** /
+**Refresh** actions), the Save file conversion card, a Base games
+card with its plugin list collapsed behind a count, and a
+**Converted mods** dropdown. The dropdown is collapsed between
+conversions with an accurate count in its title and opens to
+every converted mod in the mod list (disabled and
+stale-but-converted included); on conversion completion it opens
+by itself showing just the recently converted batch, and clears
+and collapses after the next deploy. Nothing-to-convert and
+awaiting-conversion messages are notice cards above the Console,
+not a replacement page; there is no Back button. **Refresh**
+returns the tab to its default state — notices and stale status
+cleared, console output kept — and never disturbs a running
+conversion.
+
+The right side of the tab is a dedicated **console pane** whether
+a conversion is running or not: live installer output during a
+run (following the tail; scroll up to read), the last run's
+output afterwards, and an honest empty state before the first
+run, with an Idle/Converting/Done/Failed chip. A chevron button
+minimises it to a slim strip on the right edge; the choice
+persists, and a conversion starting opens it automatically.
+
+### Save file conversion
+
+The Save file conversion card converts a Fallout 3, New Vegas, or
+TTW `.fos` save through the installer's own `--import-save`
+verb. The user picks the save and a destination — Downloads
+folder or the Fallout 34 save folder
+(`Documents\My Games\Fallout4\Saves`) — and the converted save
+is copied there with a numbered suffix on name collision; the
+original is never overwritten. The invocation is guarded: output
+folders are snapshotted before the run and a new or changed
+`.fos` must appear, otherwise it fails plainly, logs the tail,
+and touches nothing. Exact installer arguments beyond the
+`--import-save` verb, and TTW save acceptance, are unverified —
+the guard exists so an interface difference fails safe.
+
 ### Base conversion
 
-Base conversion starts only when you press Convert now (or Play):
-deploying — including deployment during collection installation —
-never starts it, so it cannot
-begin before setup and your mod list are finished. Convert now
-runs the installer silently into a managed "Fallout 34" base mod in Vortex staging, so the converted games deploy, disable
+Base conversion starts when you press Begin conversion (or Play),
+once setup and your mod list are finished. Deploying leaves mods
+awaiting conversion. Begin conversion runs the installer silently into a managed "Fallout 34" base mod in Vortex staging, so the converted games deploy, disable
 and uninstall like any other mod. The Conversion tab shows live
 progress and the installer's log as it runs. Optional components
 (gambling and Caravan, settlements, legendaries, workbenches, the
 NVSS patch, and others) are part of the installer, not Nexus mods:
-tick them in the Fallout 34 tab and Apply re-applies installer options
-without a full reconvert. Installed components are part of the
+tick them in the Fallout 34 tab before the initial conversion.
+They can also be added later: Apply runs the installer again to
+patch the base games — mods are not reconverted, but expect
+conversion-like time. Installed components are part of the
 base conversion and apply to every Fallout 34 profile, rather
 than being chosen separately for each profile. They are ticked
 automatically; Apply skips them.
 
 ### Automatic mod conversion
 
-When a Fallout 3 / New Vegas mod is enabled and you Deploy, Play, or
-Convert now (or immediately on install, if you turn that setting on),
-the extension runs the installer's mod converter for each waiting mod:
+When a Fallout 3 / New Vegas mod is enabled and you press Play or
+Begin conversion, the extension runs the installer's mod converter
+for each waiting mod:
 
 1. The original files are preserved in a source cache first, so
    reconversion after an installer update, and recovery, never depend
@@ -301,13 +386,14 @@ converted output.
 
 ### Prerequisites: Required and Recommended
 
-The Fallout 34 tab lists Prerequisites labelled **Required**
-or **Recommended**. Required mods are needed for Fallout 34
-to work. Recommended mods are optional extras and install
-only if you choose them. Check setup's **Install
-required/recommended mods** button resumes the Prerequisites
-collection directly; Vortex installs
-Required mods first, then asks about Recommended mods.
+The Prerequisites card on the Fallout 34 tab describes the
+prerequisites, shows an installed count, and offers one button:
+**Resume Prerequisites collection**. Required mods are needed
+for Fallout 34 to work. Recommended mods are optional extras
+and install only if you choose them. Check setup's **Install
+required/recommended mods** button resumes the same collection;
+Vortex installs Required mods first, then asks about
+Recommended mods.
 
 ### Reset and removal
 
@@ -346,9 +432,8 @@ discovery are deleted, Vortex stops managing Fallout 34 (it
 returns to Unmanaged with every root location — dedicated copy,
 Fallout 3, New Vegas, installer, work folder — forgotten),
 Fallout 34 files are swept out of the
-dedicated folder leaving a clean Fallout 4 copy intact there,
-extension-placed files are
-swept from the Fallout 3 / New Vegas Data folders, and Fallout 34
+dedicated folder and the Fallout 3 / New Vegas folders, leaving
+clean Fallout 4, Fallout 3 and New Vegas folders, and Fallout 34
 lines are stripped from the shared plugin lists. Downloads also
 listed for another game keep their archive. The main Fallout 4
 install is guarded against overlap and never touched. A

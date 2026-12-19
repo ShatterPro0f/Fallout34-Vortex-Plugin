@@ -8,6 +8,138 @@ It is a beta prototype: expect rough edges, and please report what breaks.
 
 Public version numbers increase once per GitHub release.
 
+## v0.5.20 — 2026-12-18
+
+- **Origin filter dropdown, done the Vortex way.** The Origin
+  filter now uses the same react-select control and
+  `select-compact` styling as Vortex's own table filters
+  (Category, Endorsed): dark field and menu, orange highlight,
+  white text, "All origins" shown in full. Options are
+  All origins, Fallout 3, New Vegas, and Fallout 4.
+
+## v0.5.19 — 2026-12-18
+
+- **Origin filter refined.** The dropdown under the Origin
+  header offers All origins, Fallout 3, New Vegas, and
+  Fallout 4 — full game names, styled like Vortex's native
+  table filters. TTW and Fallout 34 mods still appear under
+  All origins, and sorting by Origin is unchanged.
+
+## v0.5.18 — 2026-12-18
+
+- **Origin filter dropdown.** The Origin column in the Mods
+  list has a dropdown under its header: All origins, Fallout 3,
+  New Vegas, TTW, Fallout 4, or Fallout 34. Sorting by Origin
+  still groups in game order, and cells still show the clean
+  FO3/NV/TTW/FO4/F34 label.
+- **Begin conversion.** The Convert now button is renamed
+  Begin conversion, with every reference updated to match.
+- **Conversion tab keeps its layout.** Nothing-to-convert and
+  awaiting-conversion messages appear as a card above the
+  Console instead of replacing the page. Running, finished,
+  failed, and waiting states use the same cards: status and
+  queue on the left, console on the right. The Back button is
+  removed; Refresh returns the tab to its default state and
+  leaves a running conversion undisturbed.
+- **Wording.** Optional components now say plainly that adding
+  one later runs the installer again to patch the base games
+  (mods are not reconverted, but expect conversion-like time).
+  Tab text describes how things work rather than how they
+  changed. Uninstall text says it leaves the installer and
+  clean Fallout 4, Fallout 3 and New Vegas folders.
+
+## v0.5.17 — 2026-12-18
+
+- **Fallout 34 tab redesigned as cards.** Same design language
+  as the Conversion tab: each card shows its description with a
+  dropdown to open its contents. Order: Setup & paths (the
+  only card open on startup), Prerequisites, Optional
+  components, Conversion & deployment, Check setup, Tools &
+  actions.
+- **Prerequisites card simplified.** No mod list — a
+  description of what the prerequisites are and why they
+  matter, an installed count (for example "27 of 29 required
+  installed"), and one button: Resume Prerequisites
+  collection.
+- **Optional components clearer.** The card now says to tick
+  components before the initial conversion, and that they can
+  also be added later with Apply. Checkboxes are larger, in
+  their own rows, with an Installed tag on installed ones.
+- **Deployment options consolidated.** Conversion &
+  deployment and Downloads & deployment are one card, with
+  the LOOT sort option moved into it. Download routing to
+  Fallout 34 is required, so it is always on and no longer a
+  toggle; the import-offer and separate-plugin-files options
+  are removed and forced off.
+- **Conversion tab alignment.** The Console pane top now
+  aligns with the top of the status card, and Convert save
+  aligns with the left edge of Choose save file.
+
+## v0.5.16 — 2026-12-18
+
+- **Conversion tab console pane.** The right side of the
+  Conversion tab is now dedicated to the console whether a
+  conversion is running or not: live installer output during a
+  run, the last run's output afterwards, and an honest empty
+  state before the first run. A chevron button minimizes it to
+  a slim strip on the right edge and expands it again; the
+  choice is remembered. If it is minimized when a conversion
+  starts, it opens automatically.
+- **Converted mods dropdown counts everything converted.**
+  Opening it manually shows every mod in the mod list that has
+  been converted — disabled and stale-but-converted mods
+  included — and the count beside the title while closed is
+  that same exact total. The automatic post-completion open
+  still shows just the recently converted batch.
+- **Save file conversion card cleaned up.** Proper spacing:
+  description, file picker row with the chosen save shown as a
+  pill, destination choices as selectable cards under a
+  "Converted save goes to" label, then Convert save.
+
+## v0.5.15 — 2026-12-18
+
+- **Sort by Origin.** Click the Origin column header in the Mods
+  list (or a collection's Mods list) to group mods by origin in
+  game order: Fallout 3 first, then New Vegas, Fallout 4, and
+  Fallout 34 base/patch mods last. Click again to reverse.
+  Grouping by Origin follows the same order. (Vortex sorts column
+  values as text with no custom comparator, so Origin values now
+  carry a rank internally; the column still displays the clean
+  FO3/NV/FO4/F34 label.)
+
+## v0.5.14 — 2026-12-18
+
+- **Conversion tab trimmed.** The Required source mods card is
+  gone (it duplicated the Fallout 34 tab's prerequisites) and
+  the LOOT card is gone (display only; LOOT sorting behaviour
+  unchanged). Converted mods is now a collapsed dropdown
+  between conversions — open it manually to see all converted
+  mods. When a conversion completes it opens by itself showing
+  just the recently converted mods, and once those are deployed
+  the recent list clears and it collapses again.
+
+## v0.5.13 — 2026-12-18
+
+- **Conversion tab modernized.** Card layout in the same vibe
+  as the Fallout 34 Collections tab: header status card with
+  state, last base conversion, Next line, and actions; Save
+  file conversion card unchanged; Base games card with the
+  plugin list collapsed behind a count; converted mods as
+  clean rows with origin/state chips instead of wide tables;
+  Awaiting/Blocked sections only when non-empty; compact
+  Required source mods and LOOT cards. No functionality
+  changes.
+
+## v0.5.12 — 2026-12-18
+
+- **Save file conversion** section in the Conversion tab: pick a
+  Fallout 3, New Vegas, or TTW `.fos` save, choose Downloads or
+  the Fallout 34 save folder, and convert via the installer's
+  `--import-save`. Originals are never overwritten; output names
+  are suffixed on collision. Guarded invocation: if the
+  installer produces no converted save, it fails plainly and
+  touches nothing.
+
 ## v0.5.11 — 2026-12-18
 
 - **Security hardening for collection files and the registry.**

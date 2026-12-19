@@ -28,7 +28,7 @@ const { actions, fs, log, selectors, util } = require('vortex-api');
 const GAME_ID = 'fallout34';
 // Visible on the Fallout 34 tab + logged on activation so a stale
 // overtop install is provable from a screenshot/log.
-const EXTENSION_VERSION = '0.5.11';
+const EXTENSION_VERSION = '0.5.20';
 // Set only when a full uninstall verifies clean (an earlier build, live
 // leftovers): event handlers must not resurrect collection,
 // notifications or profile files afterwards. Cleared when a
@@ -1166,10 +1166,10 @@ function buildCollectionManifest(fo4Version, optionalSelected) {
         + '1. Install this collection and let every download '
         + 'finish. Answer the optional-mods popup when the '
         + 'required mods are done.\n'
-        + '2. Deploy mods. Deploying does not start conversion.\n'
+        + '2. Deploy mods.\n'
         + '3. Open the Fallout 34 tab and run Check setup. '
         + 'Fix anything it lists.\n'
-        + '4. Convert now. The first conversion takes hours.\n'
+        + '4. Begin conversion. The first conversion takes hours.\n'
         + '5. Play from Vortex.\n\n'
         + 'Contents credit: Cobalt Mods. Collection created '
         + 'by ShatterPro0f.',
@@ -1180,10 +1180,9 @@ function buildCollectionManifest(fo4Version, optionalSelected) {
         + 'When the required mods are done, Vortex shows the '
         + 'collection-complete popup: choose Install optional '
         + 'mods to install them, or No Thanks to skip them.\n\n'
-        + '1. Let every download finish. 2. Deploy mods '
-        + '(deploying does not start conversion). '
+        + '1. Let every download finish. 2. Deploy mods. '
         + '3. Fallout 34 tab, then Check setup. Fix anything '
-        + 'it lists. 4. Convert now. The first conversion '
+        + 'it lists. 4. Begin conversion. The first conversion '
         + 'takes hours. 5. Play from Vortex.\n\n'
         + 'Contents credit: Cobalt Mods. Collection created '
         + 'by ShatterPro0f.',
@@ -1435,12 +1434,12 @@ function collectionMembers(desc) {
 // collection's required and recommended phases started the
 // hours-long base conversion before setup/mod list was finished.
 // Base conversion is an explicit step, never a deployment side
-// effect: it starts only from Convert now (reason 'manual') or
+// effect: it starts from Begin conversion (reason 'manual') or
 // Play (explicit deploy). Collection completeness + prerequisites
 // are reported as readiness in the waiting state; even a complete
 // collection does not auto-start it, because the user may still
 // be adding their own mods. After the base exists, Deploy/Play/
-// Convert now convert awaiting source mods as before.
+// Begin conversion convert awaiting source mods as before.
 function collectionSetupState(members, described, downloads) {
   const missing = [];
   const disabled = [];
@@ -4218,7 +4217,7 @@ function userCollectionInstructions() {
     'Then install this collection from the Collections tab and '
       + 'let every download finish. Fallout 3 / New Vegas mods '
       + 'download as their original files; Vortex converts them '
-      + 'locally on Deploy / Play / Convert now, exactly like '
+      + 'locally on Deploy / Play / Begin conversion, exactly like '
       + 'mods you downloaded yourself. Fallout 4 mods install '
       + 'as usual.',
     '',
@@ -9190,9 +9189,9 @@ const SETTING_DEFAULTS = {
   maxSpeed: false,         // --max-speed
   moveFiles: false,        // --move
   keepWorkFolder: true,
-  offerImportOnDownload: true,
+  offerImportOnDownload: false, // v0.5.17 removed option, forced off
   autoConvert: false,      // an earlier build default off: build list first;
-                           // Deploy/Play/Convert now still convert
+                           // Deploy/Play/Begin conversion still convert
   routeDownloads: true,    // FO3/NV/FO4 downloads land in F34 while active
   lootSort: true,          // LOOT autosort after deploy / before Play
   redirectLaunch: false,   // LOCALAPPDATA-redirect launch (test first)
@@ -9201,6 +9200,7 @@ const SETTING_DEFAULTS = {
   appliedOptionalComponents: [],
   cancelConfirmHidden: false, // an earlier build Don't show again on cancel dialog
   keepOriginalFiles: true, // an earlier build originals in 'Source Files' subfolder
+  conversionConsoleCollapsed: false, // v0.5.16 console pane minimized
 };
 
 // Work-folder help text (live-test question: "what is it, must I
@@ -9228,11 +9228,11 @@ const HELP_TEXTS = {
   workFolder: WORK_FOLDER_HINT + ' It can grow large during '
     + 'conversion, so only set it if the default drive is short on '
     + 'space.',
-  autoConvert: 'Conversion starts only when you press Play or '
-    + 'Convert now. Deploying — including the automatic deployment '
-    + 'after installing, enabling, removing, or resuming a '
-    + 'collection — never starts conversion; awaiting mods stay '
-    + 'in the holding folder until you convert them.',
+  autoConvert: 'Play and Begin conversion convert awaiting mods. '
+    + 'Deploying — including the automatic deployment after '
+    + 'installing, enabling, removing, or resuming a collection '
+    + '— leaves awaiting mods in the holding folder, ready to '
+    + 'convert.',
   keepOriginalFiles: 'Converted Fallout 3 / New Vegas mods keep their '
     + 'original files in a Source Files subfolder, excluded from '
     + 'deployment and the load order. Turn off to remove them; '
@@ -9279,8 +9279,10 @@ const HELP_TEXTS = {
     + 'removed, partial output is deleted, original mods and the '
     + 'log are kept, and the mods must convert again later.',
   applyOptional: 'Adds the ticked optional components that are not '
-    + 'installed yet, without reconverting the games. Installed '
-    + 'components are skipped. Deploy afterwards.',
+    + 'installed yet. The installer runs again to patch the base '
+    + 'games, so expect conversion-like time; your mods are not '
+    + 'reconverted. Installed components are skipped. Deploy '
+    + 'afterwards.',
   convertNow: 'Converts everything awaiting conversion now: the base '
     + 'games if needed, then enabled Fallout 3 / New Vegas mods. '
     + 'Can take a long time for the base games.',
@@ -9302,22 +9304,24 @@ const HELP_TEXTS = {
   uninstallFallout34: 'Deletes every Fallout 34 trace except '
     + 'the installer and this extension — all Fallout 34 mods, '
     + 'downloads, profiles and records — sweeps Fallout 34 '
-    + 'files out of the dedicated folder, leaving a clean '
-    + 'Fallout 4 copy there, and stops Vortex managing '
+    + 'files out of the dedicated folder and the Fallout 3 / '
+    + 'New Vegas folders, leaving the installer and clean '
+    + 'Fallout 4, Fallout 3 and New Vegas folders, and stops '
+    + 'Vortex managing '
     + 'Fallout 34, forgetting every root location. Your main '
     + 'Fallout 4, Fallout 3 and New Vegas installs are not '
     + 'deleted. Asks for confirmation first; this cannot be '
     + 'undone. A log of the uninstall is saved to your '
     + 'Downloads folder.',
-  refreshConversion: 'Refreshes the conversion and setup state '
-    + 'shown on this tab.',
+  refreshConversion: 'Returns this tab to its default state: '
+    + 'warnings and stale status clear, conversion and setup '
+    + 'state re-read. A running conversion is not disturbed.',
   viewSetup: 'Opens the Fallout 34 tab: setup checks, folders, '
     + 'optional components and settings.',
   openLog: 'Opens the full conversion log file — the detailed '
     + 'record to send when reporting a conversion problem.',
   openLogLocation: 'Opens the folder containing the conversion log '
     + 'in File Explorer, with the log file selected.',
-  back: 'Returns to the tab you were on before conversion started.',
   retryConversion: 'Runs conversion again for everything still '
     + 'awaiting it.',
   browse: 'Pick the folder with a file dialog instead of typing '
@@ -9429,7 +9433,7 @@ const persistentReducer = {
 // conversion begins, focus switches to the progress tab; on success it
 // switches back to the page the user was on; on error it stays on the
 // progress tab showing the errors. This applies whether conversion was
-// started directly (Convert now), by deployment (Apply / auto-deploy),
+// started directly (Begin conversion), by deployment (Apply / auto-deploy),
 // or by clicking Play with unconverted mods. Notification restraint
 // (design decision, same conversation): ONE progress notification updated in place
 // plus ONE completion/failure notice — never a stack. Details live on
@@ -9444,7 +9448,7 @@ function idleProgress() {
     status: 'idle', // idle | running | waiting | done | error
     percent: -1, phase: '', stageSummary: '', queue: [], warnings: [], logLines: [],
     startedAt: 0, finishedAt: 0, error: '', logPath: '', logCandidates: [],
-    priorPage: '', reason: '', summary: '',
+    priorPage: '', reason: '', summary: '', notice: false,
   };
 }
 const sessionReducer = {
@@ -9550,7 +9554,18 @@ function sendConversionProgressNotification(api, progress, force) {
     }],
   });
 }
+// v0.5.16 (Sam): a minimized console pane opens automatically
+// when a conversion starts; the user may re-minimize mid-run.
+function shouldAutoOpenConsole(collapsed, status) {
+  return !!collapsed && status === 'running';
+}
 function beginConversionUi(api, reason, queue) {
+  try {
+    const stored = (((api.getState() || {}).settings || {})[GAME_ID]) || {};
+    if (shouldAutoOpenConsole(stored.conversionConsoleCollapsed, 'running')) {
+      setSetting(api, 'conversionConsoleCollapsed', false);
+    }
+  } catch (err) { /* console preference never blocks conversion */ }
   const priorPage = currentMainPage(api);
   const progress = {
     ...idleProgress(),
@@ -9833,12 +9848,56 @@ function shortNameList(names, max) {
   return `${list.slice(0, limit).join(', ')} and `
     + `${list.length - limit} more`;
 }
+// v0.5.14 (Sam): Converted mods is a collapsed dropdown between
+// conversions (manual open shows all). On completion it auto-opens
+// showing just the recently converted mods; once those are deployed
+// (did-deploy) the recent list clears and it collapses again.
+let recentConverted = { ids: [], at: 0 };
+function noteRecentConverted(ids, at) {
+  const clean = [...new Set((ids || []).filter(
+    (id) => id && id !== 'base'))];
+  recentConverted = { ids: clean, at: clean.length ? (at || Date.now()) : 0 };
+  return getRecentConverted();
+}
+function clearRecentConverted() {
+  const had = recentConverted.ids.length > 0;
+  recentConverted = { ids: [], at: 0 };
+  return had;
+}
+function getRecentConverted() {
+  return { ids: [...recentConverted.ids], at: recentConverted.at };
+}
+// manual: null (follow auto) | 'open' | 'closed' for this recent
+// cycle. Recent rows win while present unless manually closed;
+// manual open with no recent shows the full converted list.
+function convertedSectionView(convertedRows, recent, manual) {
+  const rows = convertedRows || [];
+  const ids = new Set((recent && recent.ids) || []);
+  const recentRows = ids.size
+    ? rows.filter((r) => ids.has(r.id)) : [];
+  // v0.5.16 (Sam): manually opening the dropdown always shows
+  // ALL converted mods in the mod list; only the automatic
+  // post-completion open (manual null) shows the recent batch.
+  if (manual === 'open') {
+    return { expanded: true, showingRecent: false,
+      rows, total: rows.length };
+  }
+  if (recentRows.length && manual !== 'closed') {
+    return { expanded: true, showingRecent: true,
+      rows: recentRows, total: rows.length };
+  }
+  return { expanded: manual === 'open', showingRecent: false,
+    rows, total: rows.length };
+}
 function finishConversionUi(api, outcome) {
   const current = getProgress(api);
   const finishedAt = Date.now();
   api.dismissNotification('fallout34-conversion-progress');
   lastProgressNotificationKey = '';
   if (outcome.status === 'done') {
+    noteRecentConverted(current.queue
+      .filter((q) => !/^skipped/.test(q.status || ''))
+      .map((q) => q.id));
     setProgress(api, {
       status: 'done', percent: 100, phase: 'Conversion complete',
       finishedAt, summary: outcome.summary || '',
@@ -9980,6 +10039,13 @@ function getSettings(api) {
   const state = api.getState();
   const stored = (state.settings && state.settings[GAME_ID]) || {};
   const merged = { ...SETTING_DEFAULTS, ...stored };
+  // v0.5.17 (Sam): download routing is required for the
+  // extension to function, so it is always on; the import offer
+  // and separate-plugin-files launch options are removed and
+  // forced off regardless of any older stored settings.
+  merged.routeDownloads = true;
+  merged.offerImportOnDownload = false;
+  merged.redirectLaunch = false;
   // Suggestions only fill blanks; not persisted until the user confirms
   // on the settings page (which now renders them — an earlier build read stored
   // settings only, so suggestions never appeared; live testing).
@@ -10044,14 +10110,14 @@ function setSetting(api, key, value) {
 // an earlier build: autoConvert shipped default-on through.56, so a stored
 // true is the old default, not necessarily a user choice. One-time
 // migration to the new default (off: build the mod list first, then
-// Deploy/Play/Convert now). Turning it back on afterwards sticks.
+// Deploy/Play/Begin conversion). Turning it back on afterwards sticks.
 function migrateAutoConvertDefault(api) {
   try {
     if (getPersistent(api).autoConvertDefaultMigratedV57) return false;
     setSetting(api, 'autoConvert', false);
     setPersistent(api, 'autoConvertDefaultMigratedV57', true);
     log('info', 'fallout34: Convert mods automatically defaulted '
-      + 'off; Deploy/Play/Convert now still convert', {});
+      + 'off; Deploy/Play/Begin conversion still convert', {});
     return true;
   } catch (err) {
     log('warn', 'fallout34: autoConvert migration failed', err);
@@ -14751,7 +14817,7 @@ const ISSUE_CATEGORIES = {
     healthName: 'Fallout 34 conversions up to date',
     healthDescription: 'Base games converted and every enabled '
       + 'Fallout 3 / New Vegas mod converted for the current installer.',
-    fixLabel: 'Convert now',
+    fixLabel: 'Begin conversion',
   },
   masters: {
     title: 'Fallout 34: missing masters',
@@ -14768,7 +14834,7 @@ const ISSUE_CATEGORIES = {
       + 'the version used for the last successful base conversion. '
       + 'Remote Discord update detection is not available: Cobalt '
       + 'publishes no public version endpoint (DESIGN §18).',
-    fixLabel: 'Convert now',
+    fixLabel: 'Begin conversion',
   },
 };
 
@@ -14861,13 +14927,13 @@ async function collectSetupIssuesUncached(api, discovery) {
       `Fallout 34 installer updated (${updateState.convertedVersion} `
       + `→ ${updateState.currentVersion}) — reconversion recommended. `
       + `Base games and ${updateState.staleModIds.length} converted `
-      + 'mod(s) are stale. Press Play or Convert now to reconvert.');
+      + 'mod(s) are stale. Press Play or Begin conversion to reconvert.');
   } else if (updateState.status === 'downgrade') {
     issues.installerUpdate.push(
       `Fallout 34 installer downgrade detected `
       + `(${updateState.convertedVersion} → ${updateState.currentVersion}). `
       + 'Automatic conversion is paused so newer converted files are '
-      + 'not overwritten; use Convert now only if the downgrade is '
+      + 'not overwritten; use Begin conversion only if the downgrade is '
       + 'intentional.');
   }
   if (baseConversionPending(api, effectiveSettings)) {
@@ -14887,8 +14953,8 @@ async function collectSetupIssuesUncached(api, discovery) {
     } else {
       issues.conversions.push(updateState.status === 'update'
         ? 'Base games and converted mods are stale for installer '
-          + `${updateState.currentVersion} — Convert now, or just deploy.`
-        : 'Base games not converted yet — finish setup, then Convert now.');
+          + `${updateState.currentVersion} — press Begin conversion to reconvert.`
+        : 'Base games not converted yet — finish setup, then Begin conversion.');
     }
   }
   // Missing masters: per-master Health Check entries are
@@ -14942,13 +15008,13 @@ function issueNotifications(issues) {
 // notification points at that section by name.
 const SETUP_CHECK_GUIDANCE = {
   paths: {
-    instruction: 'Fix the folder in Setup & paths below: set it to '
+    instruction: 'Fix the folder in Setup & paths above: set it to '
       + 'the folder named in the problem line (Browse button), then '
       + 'press Check setup again.',
     action: null,
   },
   version: {
-    instruction: 'Point Dedicated Fallout 4 (Setup & paths below) '
+    instruction: 'Point Dedicated Fallout 4 (Setup & paths above) '
       + 'at a copy on a supported runtime: 1.10.163, 1.10.984 or '
       + '1.11.x, then press Check setup again.',
     action: null,
@@ -14971,7 +15037,7 @@ const SETUP_CHECK_GUIDANCE = {
     action: 'open-prerequisites',
   },
   conversions: {
-    instruction: 'Press Convert now (or Play) and let '
+    instruction: 'Press Begin conversion (or Play) and let '
       + 'conversion finish; do not deploy again mid-conversion.',
     action: 'convert',
   },
@@ -14983,8 +15049,8 @@ const SETUP_CHECK_GUIDANCE = {
     action: 'install-masters',
   },
   installerUpdate: {
-    instruction: 'Press Play or Convert now to reconvert with the current '
-      + 'installer. Deploying alone does not convert. '
+    instruction: 'Press Play or Begin conversion to reconvert with the current '
+      + 'installer. '
       + 'For a downgrade, convert only if it is intentional.',
     action: 'convert',
   },
@@ -15505,7 +15571,7 @@ function notifyInstallerUpdate(api, settings, force) {
       ? 'Reconversion recommended.'
       : 'Automatic conversion paused.',
     actions: [{
-      title: 'Convert now',
+      title: 'Begin conversion',
       action: (dismiss) => {
         dismiss();
         convertNow(api);
@@ -18708,7 +18774,7 @@ async function convertOneMod(api, settings, desc, onProgress) {
         + 'folder/source cache, so there is nothing to convert. '
         + 'Reinstall the mod from its archive in Vortex Downloads '
         + '(or redownload it), enable it, then press Play or '
-        + 'Convert now again. The empty carrier output was not installed; '
+        + 'Begin conversion again. The empty carrier output was not installed; '
         + 'the mod is awaiting conversion.');
     }
     if (looseOnly) {
@@ -18978,7 +19044,7 @@ async function convertOneMod(api, settings, desc, onProgress) {
 
 // Waiting presentation: preconditions unmet is not a failure.
 // Automatic (will-deploy) runs get ONE concise, deduped notification and
-// deployment proceeds; manual Convert now gets ONE dialog listing what
+// deployment proceeds; manual Begin conversion gets ONE dialog listing what
 // is missing, without invoking the installer.
 let lastWaitingSignature = '';
 function presentConversionWaiting(api, reason, gate, queue) {
@@ -19005,10 +19071,10 @@ function presentConversionWaiting(api, reason, gate, queue) {
     + (deployNeeded.length && !missingDeps.length
       ? 'These required mods are installed and enabled — they are '
         + 'not missing. Deploy once so their files land, then '
-        + 'press Play or Convert now. The installer was not run.'
+        + 'press Play or Begin conversion. The installer was not run.'
       : 'Install/enable the dependencies in the Fallout 34 '
         + 'profile, deploy so they land in the dedicated copy, '
-        + 'then press Play or Convert now. Files left in the dedicated copy '
+        + 'then press Play or Begin conversion. Files left in the dedicated copy '
         + 'by Fallout 4 or a manual install do not count. '
         + 'The installer was not run.');
   if (reason === 'will-deploy') {
@@ -19026,13 +19092,13 @@ function presentConversionWaiting(api, reason, gate, queue) {
     lastWaitingSignature = signature;
     sendSetupSummary(api, signature,
       deployNeeded.length && !missingDeps.length
-        ? 'Deploy, then press Play or Convert now to convert.'
+        ? 'Deploy, then press Play or Begin conversion to convert.'
         : `Waiting on: ${shortNameList(
           missingDeps.length ? missingDeps : missingFolders)}`,
       missingDeps.length > 0, false);
     return;
   }
-  // Direct start (Convert now / Play / reconvert): requested:
+  // Direct start (Begin conversion / Play / reconvert): requested:
   // conversion, so show the progress tab in its waiting/error state
   // and stay there (the design ruling) instead of a dialog.
   const priorPage = currentMainPage(api);
@@ -19060,7 +19126,7 @@ function presentConversionWaiting(api, reason, gate, queue) {
 // Base conversion deferred: deployment proceeds, focus
 // is not stolen, one deduped notice. The waiting state names what
 // setup still lacks (collection members missing/disabled) or, when
-// collection + prerequisites are ready, that Convert now is the
+// collection + prerequisites are ready, that Begin conversion is the
 // explicit start.
 let lastSetupGateSignature = '';
 function presentBaseConversionDeferred(api, queue, setup) {
@@ -19069,12 +19135,11 @@ function presentBaseConversionDeferred(api, queue, setup) {
     + (st.disabled || []).length;
   const summary = incomplete
     ? 'Base conversion not started — setup is not finished.'
-    : 'Base conversion ready — Convert now when your mod list '
-      + 'is finished.';
+    : 'Base conversion ready — press Begin conversion when your '
+      + 'mod list is finished.';
   const lines = [
-    'Deploying does not start the first base conversion, so it '
-      + 'cannot begin while you are still installing the '
-      + 'collection or building your mod list.',
+    'The first base conversion starts from Begin conversion or '
+      + 'Play, when setup and your mod list are ready.',
   ];
   if ((st.missing || []).length) {
     lines.push(`Collection mods not installed yet: ${
@@ -19089,7 +19154,7 @@ function presentBaseConversionDeferred(api, queue, setup) {
       + 'prerequisites are ready.');
   }
   lines.push('When setup and your mod list are complete, press '
-    + 'Convert now on the Conversion tab (or Play). The first '
+    + 'Begin conversion on the Conversion tab (or Play). The first '
     + 'conversion takes hours.');
   setProgress(api, {
     ...idleProgress(), status: 'waiting', reason: 'setup-gate',
@@ -19106,8 +19171,8 @@ function presentBaseConversionDeferred(api, queue, setup) {
       title: incomplete ? 'Fallout 34 setup not finished'
         : 'Fallout 34 ready to convert',
       message: incomplete
-        ? 'Base conversion waits until you press Convert now.'
-        : 'Press Convert now when your mod list is finished.',
+        ? 'Finish setup, then press Begin conversion.'
+        : 'Press Begin conversion when your mod list is finished.',
       actions: [{
         title: 'Show progress',
         action: (dismiss) => {
@@ -19142,7 +19207,7 @@ function missingMasterDetail(skipped, blocked) {
   lines.push('');
   lines.push('Install/enable the missing master mod(s) — Health '
     + 'Check has one entry per missing master with a fix link — '
-    + 'then press Play or Convert now again.');
+    + 'then press Play or Begin conversion again.');
   return lines.join('\n');
 }
 function presentMissingMasters(api, reason, opts) {
@@ -19491,7 +19556,7 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
       return lastPipelineOutcome;
     }
     // an earlier build setup gate: prerequisites ready is not permission
-    // to start the hours-long base conversion. Only Convert now
+    // to start the hours-long base conversion. Only Begin conversion
     // (manual) or Play (explicit deploy) starts it; a deployment
     // -- collection phase switch, auto-deploy, manual Deploy --
     // defers with a waiting state and deployment proceeds.
@@ -19506,7 +19571,7 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
         ? h.collectionSetupState
         : collectionSetupStateForPipeline(api, settings, described);
       log('info', 'fallout34: base conversion deferred until '
-        + 'Convert now / Play', { reason, setup });
+        + 'Begin conversion / Play', { reason, setup });
       presentBaseConversionDeferred(api, queue, setup);
       lastPipelineOutcome = {
         converted: 0, waiting: true, skipped: true,
@@ -19705,10 +19770,10 @@ async function runConversionPipeline(api, reason, profileId, hooks) {
             + 'Conversion tab.',
         error: err.cancelled
           ? `${err.message}\n\nDeployment was halted. Deploy or `
-            + 'Convert now to convert the mods again.'
+            + 'press Begin conversion to convert the mods again.'
           : `${err.message}\n\nDeployment was halted so a `
             + 'half-converted state is not deployed. Fix the cause, then '
-            + 'deploy again or use Convert now.',
+            + 'deploy again or use Begin conversion.',
         logPath: err.logPath || '',
       });
       lastPipelineOutcome = { converted: 0, halted: true,
@@ -19779,7 +19844,7 @@ function isDeploymentCanceled(err) {
 let conversionRetrySignature = '';
 // an earlier build Convert mods automatically (default off). Vortex gives
 // will-deploy no source, so explicit intent is tracked: Play and
-// Convert now mark their deploys explicit; install/reinstall/enable
+// Begin conversion mark their deploys explicit; install/reinstall/enable
 // arms a one-shot suppression for the auto-deploy that follows
 // them. A later manual Deploy (suppression consumed/expired)
 // converts. On = every deploy converts (previous behaviour).
@@ -19799,7 +19864,7 @@ function clearAutoConvertSuppression() {
 function conversionDeployDecision(input) {
   const o = input || {};
   // Sam ruling 2026-12-18 (live): conversion starts ONLY on an
-  // explicit Play or Convert now. Every other deployment --
+  // explicit Play or Begin conversion. Every other deployment --
   // manual Deploy, install/reinstall/enable/remove auto-deploy,
   // collection Resume postprocess -- deploys the safe set and
   // leaves pending mods awaiting. No setting overrides this.
@@ -19827,7 +19892,7 @@ function profileEnableChanges(prev, cur) {
 }
 function maybeRetryConversionAfterDeploy(api, profileId, hooks) {
   // Sam ruling 2026-12-18: did-deploy must never re-emit a deploy
-  // to start conversion. Play's own loop and Convert now carry
+  // to start conversion. Play's own loop and Begin conversion carry
   // their explicit conversion; everything else waits.
   return false;
   const h = hooks || {};
@@ -19836,7 +19901,7 @@ function maybeRetryConversionAfterDeploy(api, profileId, hooks) {
       ? h.outcome : lastPipelineOutcome;
     if (!outcome || !outcome.waiting || !outcome.gate) return false;
     // an earlier build: a deploy-needed retry must never become the
-    // explicit start of base conversion. Play/Convert now carry
+    // explicit start of base conversion. Play/Begin conversion carry
     // their own explicit deploy/manual pipeline; a plain
     // deployment leaves base conversion deferred.
     if (outcome.setupGate) return false;
@@ -19915,7 +19980,7 @@ const DID_DEPLOY_TIMEOUT_MS = 90000;
 // scan (capped at 90s) and did-deploy ran LOOT/profile-file
 // work (another 90s) on every setup deployment. Neither is
 // needed before the base exists: conversion is deferred until
-// Convert now / Play by design, and the load order
+// Begin conversion / Play by design, and the load order
 // is recomputed then. So a non-explicit deployment while the
 // base conversion is pending takes a light synchronous pass
 // only -- reconcile, prerequisite nesting, pending typing,
@@ -19963,7 +20028,7 @@ function setupPhaseDeployPass(api, profileId, settings) {
   // an earlier build: setup-only. A collection postprocess / setup
   // deployment must not enter the conversion pipeline at all:
   // no deferred presentation, no progress/notification churn.
-  // Conversion starts only from Convert now / Play.
+  // Conversion starts from Begin conversion / Play.
   log('info', 'fallout34: setup deployment is setup-only; '
     + 'conversion pipeline not entered', { profileId });
   return { converted: 0, waiting: true, skipped: true,
@@ -20010,12 +20075,21 @@ function deployWithoutConversionPass(api, profileId, settings) {
       + pending.map((entry) => entry.id).sort().join('|');
     try {
       if (getProgress(api).status !== 'running') {
+        const current = getProgress(api);
         setProgress(api, {
-          ...idleProgress(), status: 'waiting',
+          ...idleProgress(),
+          logLines: current.logLines || [],
+          logPath: current.logPath || '',
+          logCandidates: current.logCandidates || [],
           reason: 'awaiting-explicit-conversion',
-          phase: 'Mods awaiting conversion',
-          summary: 'Conversion starts only on Play or Convert now '
-            + '— deploying does not convert.',
+          summary: 'Mods are awaiting conversion. Press Play or '
+            + 'Begin conversion to convert them.',
+          notice: {
+            kind: 'info',
+            title: 'Mods awaiting conversion',
+            message: 'Press Play or Begin conversion to convert '
+              + 'them.',
+          },
           finishedAt: Date.now(),
         });
       }
@@ -20026,8 +20100,8 @@ function deployWithoutConversionPass(api, profileId, settings) {
         api.sendNotification({
           id: 'fallout34-awaiting-conversion', type: 'info',
           title: 'Mods awaiting conversion',
-          message: 'Deployment finished without converting. '
-            + 'Press Play or Convert now to convert awaiting mods.',
+          message: 'Mods are awaiting conversion. Press Play or '
+            + 'Begin conversion to convert them.',
         });
       } catch (err) { /* notification is best-effort */ }
     }
@@ -20035,7 +20109,7 @@ function deployWithoutConversionPass(api, profileId, settings) {
     awaitingConversionNoticeSignature = '';
   }
   log('info', 'fallout34: deployment without conversion '
-    + '(conversion starts only on Play or Convert now)',
+    + '(awaiting mods convert on Play or Begin conversion)',
     { profileId, pending: pending.length, basePending });
   return { converted: 0, waiting: pending.length > 0 || basePending,
     skipped: true, pending: pending.length, basePending };
@@ -20097,7 +20171,7 @@ function makeWillDeployHandler(api, pipeline) {
         if (raced.timedOut) {
           log('warn', 'fallout34: will-deploy setup check timed '
             + 'out; deployment proceeds, conversion stays '
-            + 'deferred until Convert now / Play', {});
+            + 'deferred until Begin conversion / Play', {});
           result = { converted: 0, waiting: true, skipped: true,
             setupGate: true, basePending: true, timedOut: true };
         } else if (raced.error) {
@@ -20125,7 +20199,7 @@ function makeWillDeployHandler(api, pipeline) {
             + 'Unconverted mods were not deployed.',
           error: `${err.message}\n\nUnconverted mods stay in the `
             + 'holding folder and out of the load order; fix the '
-            + 'cause, then press Play or Convert now.',
+            + 'cause, then press Play or Begin conversion.',
         });
       } catch (surfaceErr) { /* nothing left to surface with */ }
       result = { halted: true, error: err };
@@ -20286,6 +20360,273 @@ function modOrigin(api, mod) {
     return 'fo4';
   }
 }
+// v0.5.15 (Sam): sort by Origin. ITableAttribute has no custom
+// comparator (Vortex source-checked shape below): the table sorts
+// calc values as text, so bare labels sorted F34, FO3, FO4, NV.
+// Calc therefore returns a rank-prefixed value ("1 · FO3") and
+// customRenderer strips the rank for display; surfaces that ignore
+// the renderer still show a readable, correctly ordered value.
+// Grouping uses the same value, so groups land in game order too.
+const ORIGIN_SORT_RANKS = { FO3: 1, NV: 2, TTW: 3, FO4: 4, F34: 5 };
+function originSortValue(label) {
+  const rank = ORIGIN_SORT_RANKS[label];
+  return rank ? `${rank} · ${label}` : (label || '');
+}
+function originDisplayLabel(value) {
+  return String(value || '').replace(/^\d+ · /, '');
+}
+// v0.5.18 (Sam): Origin filter dropdown under the column header,
+// like Category's. ITableFilter shape verified against Vortex
+// source (types/ITableAttribute.ts + controls/table/
+// OptionsFilter.tsx): { component, raw, matches, isEmpty }.
+// raw:false passes the calc value ("1 \u00b7 FO3") to matches;
+// the rank is stripped before comparing with the chosen label.
+// An empty selection (All origins) matches everything.
+// v0.5.19 (Sam): full game names only, no TTW/Fallout 34
+// options. TTW/F34 mods still show under All origins; their
+// cell labels and sort ranks are unchanged.
+const ORIGIN_FILTER_OPTIONS = [
+  { value: '', label: 'All origins' },
+  { value: 'FO3', label: 'Fallout 3' },
+  { value: 'NV', label: 'New Vegas' },
+  { value: 'FO4', label: 'Fallout 4' },
+];
+// v0.5.20 (Sam): custom dropdown, not a native <select> — the
+// OS paints a select's open menu light grey with a blue
+// highlight, while Vortex's own OptionsFilter menu is dark with
+// an orange highlight and white text. This mirrors that look:
+// dark field + caret, dark menu, orange selected/hovered row.
+// min-width keeps "All origins" fully visible in the narrow
+// Origin column instead of truncating to "All or…".
+const ORIGIN_FILTER_STYLE = {
+  position: 'relative',
+  minWidth: '112px',
+  width: '100%',
+  boxSizing: 'border-box',
+};
+const ORIGIN_FILTER_FIELD_STYLE = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+  width: '100%',
+  minWidth: '112px',
+  boxSizing: 'border-box',
+  height: '30px',
+  padding: '4px 8px',
+  fontSize: '13px',
+  lineHeight: '1.4',
+  color: '#f0f0f0',
+  backgroundColor: '#1c1e24',
+  border: '1px solid rgba(255, 255, 255, 0.22)',
+  borderRadius: '4px',
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+  textAlign: 'left',
+};
+const ORIGIN_FILTER_MENU_STYLE = {
+  position: 'absolute',
+  top: 'calc(100% + 2px)',
+  left: '0',
+  minWidth: '140px',
+  zIndex: 1000,
+  padding: '4px 0',
+  backgroundColor: '#22242a',
+  border: '1px solid rgba(255, 255, 255, 0.22)',
+  borderRadius: '4px',
+  boxShadow: '0 6px 18px rgba(0, 0, 0, 0.55)',
+};
+const ORIGIN_FILTER_OPTION_STYLE = {
+  padding: '6px 12px',
+  fontSize: '13px',
+  lineHeight: '1.4',
+  color: '#ffffff',
+  backgroundColor: 'transparent',
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+};
+const ORIGIN_FILTER_OPTION_ACTIVE_STYLE = {
+  ...ORIGIN_FILTER_OPTION_STYLE,
+  backgroundColor: '#d2691e',
+  color: '#ffffff',
+};
+function originFilterMatches(filter, value) {
+  if (!filter) return true;
+  return originDisplayLabel(value) === filter;
+}
+class OriginFilterDropdown extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { open: false, highlight: -1 };
+    this.rootNode = null;
+    this.onDocumentMouseDown = (evt) => {
+      if (this.state.open && this.rootNode
+        && evt && evt.target
+        && !this.rootNode.contains(evt.target)) {
+        this.setState({ open: false });
+      }
+    };
+  }
+  componentDidMount() {
+    if (typeof document !== 'undefined'
+      && document.addEventListener) {
+      document.addEventListener('mousedown',
+        this.onDocumentMouseDown, true);
+    }
+  }
+  componentWillUnmount() {
+    if (typeof document !== 'undefined'
+      && document.removeEventListener) {
+      document.removeEventListener('mousedown',
+        this.onDocumentMouseDown, true);
+    }
+  }
+  selectedIndex() {
+    const filter = (this.props && this.props.filter) || '';
+    const idx = ORIGIN_FILTER_OPTIONS
+      .findIndex((opt) => opt.value === filter);
+    return idx >= 0 ? idx : 0;
+  }
+  choose(opt) {
+    this.setState({ open: false, highlight: -1 });
+    if (this.props && this.props.onSetFilter) {
+      this.props.onSetFilter(this.props.attributeId,
+        opt.value || undefined);
+    }
+  }
+  onKeyDown(evt) {
+    const key = evt && evt.key;
+    const count = ORIGIN_FILTER_OPTIONS.length;
+    if (key === 'Escape') {
+      this.setState({ open: false });
+    } else if (key === 'ArrowDown' || key === 'ArrowUp') {
+      if (evt.preventDefault) evt.preventDefault();
+      const delta = key === 'ArrowDown' ? 1 : -1;
+      const current = this.state.highlight >= 0
+        ? this.state.highlight : this.selectedIndex();
+      this.setState({ open: true,
+        highlight: (current + delta + count) % count });
+    } else if (key === 'Enter' || key === ' ') {
+      if (evt.preventDefault) evt.preventDefault();
+      if (this.state.open && this.state.highlight >= 0) {
+        this.choose(ORIGIN_FILTER_OPTIONS[this.state.highlight]);
+      } else {
+        this.setState({ open: !this.state.open,
+          highlight: this.selectedIndex() });
+      }
+    }
+  }
+  render() {
+    const selected = ORIGIN_FILTER_OPTIONS[this.selectedIndex()];
+    const children = [
+      React.createElement('button', {
+        key: 'field',
+        type: 'button',
+        className: 'f34-origin-filter-field',
+        style: ORIGIN_FILTER_FIELD_STYLE,
+        title: 'Show only mods from one origin',
+        'aria-label': 'Filter by origin',
+        'aria-haspopup': 'listbox',
+        'aria-expanded': this.state.open,
+        onClick: () => this.setState({
+          open: !this.state.open,
+          highlight: this.selectedIndex(),
+        }),
+        onKeyDown: (evt) => this.onKeyDown(evt),
+      },
+      React.createElement('span', { key: 'label' }, selected.label),
+      React.createElement('span', {
+        key: 'caret',
+        style: { fontSize: '9px', color: '#9aa1ad' },
+      }, '\u25bc')),
+    ];
+    if (this.state.open) {
+      children.push(React.createElement('div', {
+        key: 'menu',
+        className: 'f34-origin-filter-menu',
+        role: 'listbox',
+        style: ORIGIN_FILTER_MENU_STYLE,
+      }, ...ORIGIN_FILTER_OPTIONS.map((opt, idx) => {
+        const active = idx === this.state.highlight
+          || (this.state.highlight < 0
+            && idx === this.selectedIndex());
+        return React.createElement('div', {
+          key: opt.value || 'all',
+          role: 'option',
+          'aria-selected': idx === this.selectedIndex(),
+          style: active ? ORIGIN_FILTER_OPTION_ACTIVE_STYLE
+            : ORIGIN_FILTER_OPTION_STYLE,
+          onMouseEnter: () => this.setState({ highlight: idx }),
+          onClick: () => this.choose(opt),
+        }, opt.label);
+      })));
+    }
+    return React.createElement('div', {
+      className: 'f34-origin-filter',
+      style: ORIGIN_FILTER_STYLE,
+      ref: (node) => {
+        this.rootNode = node;
+        if (this.props && this.props.domRef) {
+          this.props.domRef(node);
+        }
+      },
+    }, ...children);
+  }
+  renderSelect(Select) {
+    // Exactly Vortex's OptionsFilterComponent render
+    // (controls/table/OptionsFilter.tsx): react-select v1,
+    // className "select-compact" (Vortex's own CSS paints the
+    // dark field/menu and orange highlight), placeholder
+    // "Select...", autosize off. Wrapper min-width keeps
+    // "All origins" from truncating in the narrow column.
+    const props = this.props || {};
+    return React.createElement('div', {
+      className: 'f34-origin-filter',
+      style: ORIGIN_FILTER_STYLE,
+      ref: props.domRef || undefined,
+    }, React.createElement(Select, {
+      multi: false,
+      className: 'select-compact',
+      options: ORIGIN_FILTER_OPTIONS,
+      value: props.filter,
+      onChange: (newFilter) => {
+        if (props.onSetFilter) {
+          props.onSetFilter(props.attributeId,
+            newFilter !== undefined && newFilter !== null
+              ? newFilter.value : undefined);
+        }
+      },
+      autosize: false,
+      placeholder: 'Select...',
+    }));
+  }
+}
+let cachedReactSelect;
+function loadReactSelect() {
+  if (cachedReactSelect !== undefined) return cachedReactSelect;
+  try {
+    const mod = require('react-select');
+    cachedReactSelect = (mod && mod.default) || mod || null;
+  } catch (err) {
+    cachedReactSelect = null;
+  }
+  return cachedReactSelect;
+}
+class OriginFilterComponent extends OriginFilterDropdown {
+  render() {
+    const Select = !(this.props && this.props.__forceFallback)
+      && loadReactSelect();
+    return Select ? this.renderSelect(Select) : super.render();
+  }
+}
+function makeOriginTableFilter() {
+  return {
+    component: OriginFilterComponent,
+    raw: false,
+    matches: originFilterMatches,
+    isEmpty: (filter) => !filter,
+  };
+}
 function makeOriginTableAttribute(api) {
   // Shape per Vortex 2.10.1 types/ITableAttribute.ts: `edit` is
   // REQUIRED ({} = readonly; TableDetail dereferences
@@ -20295,19 +20636,7 @@ function makeOriginTableAttribute(api) {
   // `edit` and invented `isFilterable: true`; with no mod rows the
   // page rendered, with test mods rows it went red "Failed to
   // render" (testing).
-  return {
-    id: 'fallout34-origin',
-    name: 'Origin',
-    description: 'Which game this mod belongs to: FO3 (Fallout 3), '
-      + 'NV (Fallout New Vegas, converted), or FO4 (Fallout 4). F34 '
-      + 'means the base conversion, installer community-plugin output, '
-      + 'or a cross-game patch. All share one Mods list in the '
-      + 'Fallout 34 profile.',
-    icon: 'filter',
-    placement: 'table',
-    position: 90,
-    condition: () => isFallout34Active(api),
-    calc: (mod) => {
+  const labelCalc = (mod) => {
       try {
         if (!isFallout34Active(api)) return '';
         // Collection Mods rows (tableId 'collection-mods',
@@ -20337,9 +20666,43 @@ function makeOriginTableAttribute(api) {
       } catch (err) {
         return '';
       }
+  };
+  return {
+    id: 'fallout34-origin',
+    name: 'Origin',
+    description: 'Which game this mod belongs to: FO3 (Fallout 3), '
+      + 'NV (Fallout New Vegas, converted), or FO4 (Fallout 4). F34 '
+      + 'means the base conversion, installer community-plugin output, '
+      + 'or a cross-game patch. All share one Mods list in the '
+      + 'Fallout 34 profile. Click the Origin header to sort by '
+      + 'origin: FO3 first, then NV, TTW, FO4, and F34 last. '
+      + 'Use the dropdown under the header to show only mods '
+      + 'from one origin.',
+    icon: 'filter',
+    placement: 'table',
+    position: 90,
+    condition: () => isFallout34Active(api),
+    calc: (mod) => originSortValue(labelCalc(mod)),
+    // Display the clean label; calc carries the sort rank.
+    // Defensive about call shape: classic table passes
+    // (object, detail, t), component-style passes props.
+    customRenderer: (objectOrProps) => {
+      let label = '';
+      try {
+        const props = objectOrProps || {};
+        if (typeof props.value === 'string') {
+          label = originDisplayLabel(props.value);
+        } else {
+          const obj = props.object || props.mod || props.row
+            || objectOrProps;
+          label = labelCalc(obj);
+        }
+      } catch (err) { label = ''; }
+      return React.createElement('span', null, label);
     },
     isSortable: true,
     isGroupable: true,
+    filter: makeOriginTableFilter(),
     isToggleable: true,
     isDefaultVisible: true,
     // an earlier build: ITableAttribute has no width field (Vortex source);
@@ -22114,7 +22477,7 @@ function makeStartHook(api, hooks) {
     }
   };
 }
-// Convert now (an earlier build, live testing.30: click did nothing visible).
+// Begin conversion (an earlier build, live testing.30: click did nothing visible).
 // Always a visible outcome: conversion starts, or a notification +
 // Conversion-tab status line naming the exact reason. Gate
 // deploy-needed-only: deploy once first, then convert — no silent
@@ -22122,7 +22485,7 @@ function makeStartHook(api, hooks) {
 async function convertNow(api, hooks) {
   const h = hooks || {};
   if (!isFallout34Active(api)) return { started: false, reason: 'inactive' };
-  log('info', 'fallout34: Convert now clicked', { version: EXTENSION_VERSION });
+  log('info', 'fallout34: Begin conversion clicked', { version: EXTENSION_VERSION });
   const notify = (title, message) => {
     try {
       api.sendNotification({
@@ -22139,9 +22502,28 @@ async function convertNow(api, hooks) {
   };
   const showStatus = (summary, error) => {
     showMainPage(api, F34_PROGRESS_PAGE_ID);
+    const current = getProgress(api);
     setProgress(api, {
       ...idleProgress(), status: 'waiting', reason: 'manual',
       phase: summary, summary, error: error || summary,
+      logLines: current.logLines || [],
+      logPath: current.logPath || '',
+      logCandidates: current.logCandidates || [],
+      finishedAt: Date.now(),
+    });
+  };
+  // v0.5.18 (Sam): nothing-to-convert keeps the tab's normal
+  // layout; the warning is a card above the Console.
+  const showNotice = (title, message) => {
+    showMainPage(api, F34_PROGRESS_PAGE_ID);
+    const current = getProgress(api);
+    setProgress(api, {
+      ...idleProgress(), reason: 'manual',
+      summary: title,
+      notice: { kind: 'warning', title, message },
+      logLines: current.logLines || [],
+      logPath: current.logPath || '',
+      logCandidates: current.logCandidates || [],
       finishedAt: Date.now(),
     });
   };
@@ -22151,7 +22533,7 @@ async function convertNow(api, hooks) {
       showMainPage(api, F34_PROGRESS_PAGE_ID);
       notify('Fallout 34 conversion already running',
         'A conversion is already running — watch the Conversion tab.');
-      log('info', 'fallout34: Convert now: already running', {});
+      log('info', 'fallout34: Begin conversion: already running', {});
       return { converted: 0, waiting: true, alreadyRunning: true };
     }
     // Deploy-needed gate: land dependency files first.
@@ -22167,7 +22549,7 @@ async function convertNow(api, hooks) {
           && (gate.deployNeededDependencies || []).length
           && !(gate.missingDependencies || []).length
           && !(gate.missingFolders || []).length) {
-          log('info', 'fallout34: Convert now gate deploy-needed; '
+          log('info', 'fallout34: Begin conversion gate deploy-needed; '
             + 'deploying first', { missing: gate.missing });
           notify('Fallout 34: deploying required mods first',
             'Required mods are installed and enabled; deploying so '
@@ -22176,17 +22558,17 @@ async function convertNow(api, hooks) {
           { explicitConversion: true });
           if (deployErr) {
             const msg = `Deployment failed: ${deployErr.message || deployErr}`;
-            showStatus('Convert now blocked — deployment failed.', msg);
+            showStatus('Begin conversion blocked — deployment failed.', msg);
             notify('Fallout 34 conversion blocked', msg);
             return { converted: 0, halted: true, error: deployErr };
           }
         }
       }
     } catch (err) {
-      log('warn', 'fallout34: Convert now pre-check failed', err);
+      log('warn', 'fallout34: Begin conversion pre-check failed', err);
     }
     const outcome = await (h.runPipeline || runConversionPipeline)(api, 'manual');
-    log('info', 'fallout34: Convert now outcome', {
+    log('info', 'fallout34: Begin conversion outcome', {
       converted: outcome && outcome.converted,
       waiting: !!(outcome && outcome.waiting),
       halted: !!(outcome && outcome.halted),
@@ -22199,7 +22581,7 @@ async function convertNow(api, hooks) {
     }
     if (outcome && outcome.waiting) {
       // Gate/missing-master presentation already fired; ensure a
-      // Convert-now-specific visible line if tab is idle.
+      // Begin-conversion-specific visible line if tab is idle.
       if (getProgress(api).status === 'idle') {
         const reason = playBlockReason(outcome, null, null);
         showStatus('Conversion waiting.', reason);
@@ -22208,18 +22590,18 @@ async function convertNow(api, hooks) {
       return outcome;
     }
     if (!outcome || !outcome.converted) {
-      const msg = 'Nothing to convert: no enabled Fallout 3 / New Vegas '
-        + 'mods are awaiting conversion in the active profile, and '
-        + 'the base games are converted. If a mod shows Awaiting '
-        + 'below, enable it in this profile, then Convert now again.';
-      showStatus('Nothing to convert.', msg);
+      const msg = 'No enabled Fallout 3 / New Vegas mods are '
+        + 'awaiting conversion in the active profile, and the '
+        + 'base games are converted. Enable a mod in this '
+        + 'profile, then press Begin conversion.';
+      showNotice('Nothing to convert', msg);
       notify('Fallout 34: nothing to convert', msg);
       return outcome || { converted: 0 };
     }
     return outcome;
   } catch (err) {
-    log('error', 'fallout34: Convert now failed', err);
-    showStatus('Convert now failed.', String(err.message || err));
+    log('error', 'fallout34: Begin conversion failed', err);
+    showStatus('Begin conversion failed.', String(err.message || err));
     notify('Fallout 34 conversion failed', String(err.message || err));
     return { converted: 0, halted: true, error: err };
   }
@@ -22950,8 +23332,8 @@ function buildUninstallPlan(input) {
     dedicated
       ? `Sweep Fallout 34 files out of the dedicated folder `
         + `${dedicated} (deployed mod files, Fallout34_Work, `
-        + 'converted plugins, installer logs), leaving the clean '
-        + 'Fallout 4 copy intact.'
+        + 'converted plugins, installer logs), leaving clean '
+        + 'Fallout 4, Fallout 3 and New Vegas folders.'
       : 'Dedicated copy folder is not set.',
     ...sourceSweeps.map((sweep) => 'Sweep extension-placed files '
       + `out of ${sweep.dataDir} (prerequisite copies, deployment `
@@ -22981,9 +23363,9 @@ function buildUninstallPlan(input) {
     dedicatedSweep: dedicated ? { path: dedicated } : null,
     keep: [
       'clean Fallout 4 copy in the dedicated folder',
+      'clean Fallout 3 folder', 'clean New Vegas folder',
       'Fallout 34 installer folder', 'this extension',
-      'main Fallout 4 install', 'Fallout 3 install',
-      'Fallout: New Vegas install',
+      'main Fallout 4 install',
       'shared Fallout 4 saves and config',
     ],
   };
@@ -24047,8 +24429,9 @@ async function showUninstallDialog(api) {
       id: 'understand', value: false,
       text: 'I understand this deletes all Fallout 34 mods, '
         + 'downloads and profiles, and sweeps Fallout 34 files out '
-        + 'of the dedicated folder (the clean Fallout 4 copy and '
-        + 'the installer are kept)',
+        + 'of the dedicated folder and the Fallout 3 / New Vegas '
+        + 'folders (the clean game folders and the installer '
+        + 'are kept)',
     }],
   }, [{ label: 'Cancel' }, { label: 'Uninstall everything' }]);
   if (!result || result.action !== 'Uninstall everything') return null;
@@ -24077,9 +24460,9 @@ async function showUninstallDialog(api) {
       : outcome.logError
         ? [`Uninstall log could not be written: ${outcome.logError}`, '']
         : []),
-    'Kept: clean Fallout 4 copy in the dedicated folder, '
+    'Kept: clean Fallout 4, Fallout 3 and New Vegas folders, '
       + 'installer folder, this extension, main Fallout 4, '
-      + 'Fallout 3, New Vegas, shared saves/config.',
+      + 'shared saves/config.',
     'Vortex no longer manages Fallout 34 and has forgotten its '
       + 'root locations. To set up again: manage Fallout 34 in '
       + 'Vortex again, set the paths (the dedicated folder '
@@ -24095,7 +24478,8 @@ async function showUninstallDialog(api) {
       ? 'Uninstall finished with leftovers' : 'Fallout 34 uninstalled',
     message: problems.length
       ? `${problems.length} problem(s) — see the report.`
-      : 'All traces removed; installer and clean Fallout 4 kept.',
+      : 'All traces removed; installer and clean Fallout 4, '
+        + 'Fallout 3 and New Vegas folders kept.',
   });
   await api.showDialog(problems.length ? 'warning' : 'info',
     'Fallout 34 uninstall report', { text: report },
@@ -25301,11 +25685,10 @@ function catalogCounts(rows) {
   return { present, total: list.length };
 }
 function subsectionDefaultOpen(id, counts) {
-  if (id === 'checksetup') return true;
-  if (id === 'prerequisites') return true;
-  if (id === 'setup') return true;
-  if (id === 'tools') return true;
-  return false;
+  // v0.5.17 (Sam): Setup & paths is the only card open on
+  // startup; every other Fallout 34 tab card starts collapsed
+  // behind its description + dropdown header.
+  return id === 'setup';
 }
 function filterCatalogRows(rows, query) {
   const q = String(query || '').trim().toLowerCase();
@@ -26991,11 +27374,18 @@ function makeFallout34PageComponent(api) {
     .f34-page { width:100%; min-width:0; }
     .f34-page h2 { margin: 0 0 4px; font-size: 20px; }
     .f34-page .f34-sub { opacity: .65; margin: 0 0 8px; }
-    .f34-section { padding: 12px 0 4px; border-top: 1px solid
-      var(--theme-border, rgba(128,128,128,.25)); margin-top: 12px; }
-    .f34-section:first-of-type { border-top: none; margin-top: 6px; }
-    .f34-section h3 { margin: 0 0 2px; font-size: 15px; font-weight: 600; }
-    .f34-section .f34-desc { opacity: .65; margin: 0 0 14px; font-size: 12.5px; }
+    /* v0.5.17: Fallout 34 tab cards, same design language as
+       the Conversion tab (border, radius, secondary surface). */
+    .f34-section { border:1px solid
+      var(--theme-border,rgba(128,128,128,.25)); border-radius:8px;
+      padding:14px 16px; margin:0 0 12px;
+      background:var(--theme-background-secondary,rgba(128,128,128,.04)); }
+    .f34-section h3 { margin: 0; font-size: 15px; font-weight: 600; }
+    .f34-section .f34-desc { opacity: .7; margin: 6px 0 0;
+      font-size: 12.5px; line-height: 1.5; }
+    .f34-card-body { margin-top: 12px; padding-top: 12px;
+      border-top: 1px solid
+      var(--theme-border,rgba(128,128,128,.2)); }
     .f34-row { display:flex; align-items:center; gap:12px; margin:0 0 8px; flex-wrap:wrap; width:100%; }
     .f34-row label { flex:0 1 240px; min-width:min(240px,100%); margin:0; font-weight:normal; }
     .f34-row .form-control { flex:1 1 280px; min-width:0; }
@@ -27012,7 +27402,20 @@ function makeFallout34PageComponent(api) {
     .f34-toggle input:checked + .f34-switch {
       background: var(--theme-primary, #d97706); }
     .f34-toggle input:checked + .f34-switch::after { left: 18px; }
-    .f34-checks { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr)); gap:4px 18px; margin:6px 0 8px; width:100%; }
+    .f34-checks { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr)); gap:8px 14px; margin:6px 0 12px; width:100%; }
+    .f34-checks label { display:flex; align-items:center; gap:10px;
+      padding:8px 12px; border-radius:8px; border:1px solid
+      var(--theme-border,rgba(128,128,128,.3));
+      background:var(--theme-background,rgba(128,128,128,.06));
+      font-size:13px; }
+    .f34-checks input[type="checkbox"] { width:18px; height:18px;
+      flex:0 0 auto; margin:0; cursor:pointer;
+      accent-color:var(--theme-primary,#d97706); }
+    .f34-checks input[type="checkbox"]:disabled { cursor:default; }
+    .f34-comp-tag { margin-left:auto; font-size:11px;
+      padding:2px 8px; border-radius:999px; white-space:nowrap;
+      color:var(--theme-success,#5cb85c); border:1px solid
+      var(--theme-success,rgba(92,184,92,.55)); }
     .f34-page details { margin: 0 0 8px; }
     .f34-page summary { cursor: pointer; opacity: .85; }
     .f34-checks label { font-weight: normal; margin: 0; cursor: pointer; }
@@ -27060,11 +27463,12 @@ function makeFallout34PageComponent(api) {
         h('h3', null, props.title),
         props.countLabel
           ? h('span', { className: 'count' }, props.countLabel) : null),
-      props.open && props.desc
+      props.desc
         ? h('p', { className: 'f34-desc' }, props.desc) : null,
       props.open
-        ? (typeof props.children === 'function'
-          ? props.children() : props.children)
+        ? h('div', { className: 'f34-card-body' },
+          typeof props.children === 'function'
+            ? props.children() : props.children)
         : null);
   }
 
@@ -27278,10 +27682,14 @@ function makeFallout34PageComponent(api) {
             installedMap, 'Fallout 34 Prerequisites',
             evidencePlugins));
       } catch (err) { prerequisiteLabelList = []; }
-      const requiredCount = prerequisiteLabelList.filter(
-        (r) => r.requirementLabel === 'Required').length;
-      const recommendedCount = prerequisiteLabelList.length
-        - requiredCount;
+      // v0.5.17 (Sam): prerequisites card shows installed
+      // counts only (e.g. 27 of 29 required installed), no list.
+      const requiredCounts = catalogCounts(
+        prerequisiteLabelList.filter(
+          (r) => r.requirementLabel === 'Required'));
+      const recommendedCounts = catalogCounts(
+        prerequisiteLabelList.filter(
+          (r) => r.requirementLabel === 'Recommended'));
       let installedComponents = [];
       try {
         installedComponents = detectInstalledOptionalComponents(api, s);
@@ -27301,22 +27709,6 @@ function makeFallout34PageComponent(api) {
             ? prev.openSections[id]
             : subsectionDefaultOpen(id, counts)) },
       }));
-      const catalogRow = (r) => h('div',
-        { className: 'f34-prereq', key: r.key },
-        h('span', {
-          className: `st ${r.status === 'Present' ? 'present' : 'missing'}`,
-        }, r.status),
-        h('div', { className: 'body' },
-          h('div', null, r.name),
-          h('div', { className: 'meta' },
-            (r.requirementLabel
-              ? `${r.requirementLabel} — ${r.requirementNote} `
-              : '')
-            + `${r.requiredBy} · Version: ${r.version}`
-            + (r.fileHint ? ` · File: ${r.fileHint}` : '')
-            + (r.note ? ` · ${r.note}` : '')),
-          r.detail ? h('div', { className: 'meta' }, r.detail) : null));
-
       return h('div', {
         className: 'f34-page f34-scroll', style: PAGE_SCROLL_STYLE,
       }, h('div', { className: 'f34-page-inner' },
@@ -27326,6 +27718,193 @@ function makeFallout34PageComponent(api) {
           'Fallout 3 + New Vegas inside Fallout 4, managed as its own game. '
           + 'Your main Fallout 4 install is never touched. '
           + `Extension v${EXTENSION_VERSION}.`),
+        h(Subsection, {
+          title: 'Setup & paths', open: isOpen('setup'),
+          onToggle: toggle('setup'),
+          desc: 'The dedicated copy is where Fallout 34 lives; '
+            + 'Fallout 3 and New Vegas are converted from your installs.',
+        },
+          h(PathRow, {
+            label: 'Dedicated Fallout 4', value: s.dedicatedFo4Path,
+            onChange: set('dedicatedFo4Path'),
+            help: HELP_TEXTS.dedicatedFo4Path,
+            hint: 'Folder with Fallout4.exe (1.10.163 / 1.10.984 / 1.11.x).',
+          }),
+          h('p', { className: 'f34-help' },
+            runtime.version
+              ? `Detected game version: ${runtime.label}`
+                + (runtime.supported
+                  ? ' — dependency links select files for this version.'
+                  : ' — unsupported runtime; dependency links list all variants.')
+              : 'Detected game version: undetected '
+                + '(set the dedicated Fallout 4 folder above).'),
+          h(PathRow, {
+            label: 'Fallout 3', value: s.fo3Path, onChange: set('fo3Path'),
+            help: HELP_TEXTS.fo3Path,
+            hint: 'Folder with Fallout3.exe. Read from, never changed.',
+          }),
+          h(PathRow, {
+            label: 'Fallout New Vegas', value: s.fnvPath,
+            onChange: set('fnvPath'),
+            help: HELP_TEXTS.fnvPath,
+            hint: 'Folder with FalloutNV.exe. Read from, never changed.',
+          }),
+          h(PathRow, {
+            label: 'Fallout 34 installer', value: s.installerPath,
+            onChange: set('installerPath'),
+            help: HELP_TEXTS.installerPath,
+            hint: 'Folder with Fallout34Setup.exe (from the Cobalt Discord).',
+          }),
+          h(PathRow, {
+            label: 'Work folder', value: s.workFolder,
+            onChange: set('workFolder'),
+            placeholder: 'Leave blank — installer default',
+            help: HELP_TEXTS.workFolder,
+            hint: WORK_FOLDER_HINT,
+          })),
+        h(Subsection, {
+          title: 'Prerequisites', open: isOpen('prerequisites'),
+          onToggle: toggle('prerequisites'),
+          countLabel: `${requiredCounts.present} of `
+            + `${requiredCounts.total} required installed · `
+            + `${recommendedCounts.present} of `
+            + `${recommendedCounts.total} recommended installed`,
+          desc: 'The prerequisites are the foundation mods '
+            + 'Fallout 34 is built on — script extenders, '
+            + 'libraries, UI and fixes for all three games, '
+            + 'pinned to the exact versions the conversion '
+            + 'expects. The Required ones are not optional: '
+            + 'without them Fallout 34 will not run correctly, '
+            + 'or at all. Recommended ones are extras that '
+            + 'install only if you choose them. They all live '
+            + 'in the Fallout 34 Prerequisites collection — '
+            + 'resume it and Vortex installs Required first, '
+            + 'then asks about Recommended.',
+        },
+          h('div', { className: 'f34-actions' },
+            h('button', {
+              className: 'btn btn-primary',
+              title: 'Resume Fallout 34 Prerequisites: Required '
+                + 'mods install first, then Vortex asks about '
+                + 'Recommended mods.',
+              onClick: () => openPrerequisitesCollection(api),
+            }, 'Resume Prerequisites collection'))),
+        h(Subsection, {
+          id: 'f34-optional-components',
+          title: 'Optional components',
+          open: isOpen('components'), onToggle: toggle('components'),
+          desc: 'Tick the components you want before the '
+            + 'initial conversion — they are baked into the '
+            + 'base games when it runs. Components can also be '
+            + 'added later: tick more and Apply, and the '
+            + 'installer runs again to patch the base games. '
+            + 'Your mods are not reconverted, but expect it to '
+            + 'take a while, much like the initial conversion. '
+            + 'These are part of the installer itself, not '
+            + 'Nexus mods. Installed components are part of '
+            + 'the Fallout 34 base conversion, so they apply '
+            + 'to every Fallout 34 profile — they are not '
+            + 'chosen separately for each profile. Installed '
+            + 'components are ticked automatically, and Apply '
+            + 'skips them. Unticking cannot remove an '
+            + 'installed component — disable its plugin in '
+            + 'the load order, or reconvert without it.',
+        },
+          h('div', { className: 'f34-checks' },
+            OPTIONAL_COMPONENTS.map((opt) => {
+              const installed = installedComponents.includes(opt.id);
+              return h('label', {
+                key: opt.id,
+                title: (opt.help || opt.label)
+                  + (installed
+                    ? ' Installed — ticked automatically. Apply '
+                      + 'skips it; unticking cannot remove it.'
+                    : ' Tick, then Apply optional components to add it.'),
+              },
+                h('input', {
+                  type: 'checkbox',
+                  checked: effectiveSelected.includes(opt.id),
+                  disabled: installed,
+                  onChange: (evt) => toggleOption(opt.id)(
+                    evt.target.checked),
+                }),
+                h('span', null, opt.label),
+                installed
+                  ? h('span', { className: 'f34-comp-tag' },
+                    'Installed')
+                  : null);
+            })),
+          h('div', { className: 'f34-actions' },
+            h('button', {
+              className: 'btn btn-default',
+              title: HELP_TEXTS.applyOptional,
+              onClick: () => applyOptionalComponents(api),
+            }, 'Apply optional components')),
+          h('p', { className: 'f34-help' },
+            'To add a component later: tick it, press Apply, '
+            + 'then deploy. Apply runs the installer again to '
+            + 'patch the base games, so expect conversion-like '
+            + 'time; installed components are skipped.')),
+        h(Subsection, {
+          title: 'Conversion & deployment',
+          open: isOpen('conversion'), onToggle: toggle('conversion'),
+          desc: 'Play and Begin conversion convert awaiting mods. '
+            + 'Deploying leaves awaiting mods in the holding '
+            + 'folder, ready to convert. While '
+            + 'Fallout 34 is the active game, Fallout 3, New '
+            + 'Vegas and Fallout 4 downloads are routed here '
+            + 'automatically — that routing is required and '
+            + 'always on.',
+        },
+          h(ToggleRow, {
+            label: 'Keep original files (Source Files subfolder)',
+            value: s.keepOriginalFiles !== false,
+            onChange: set('keepOriginalFiles'),
+            help: HELP_TEXTS.keepOriginalFiles,
+          }),
+          h(SelectRow, {
+            label: 'Packaging', value: s.packaging,
+            onChange: set('packaging'),
+            help: HELP_TEXTS.packaging,
+            options: [
+              { value: 'archives', label: 'BA2 archives (recommended)',
+                help: 'Pack converted files into Fallout 4 BA2 '
+                  + 'archives. Recommended.' },
+              { value: 'loose', label: 'Loose files',
+                help: 'Leave converted files loose/separate. Easier '
+                  + 'to inspect or patch by hand.' },
+            ],
+          }),
+          h(SelectRow, {
+            label: 'Distant LOD quality', value: s.lodQuality,
+            onChange: set('lodQuality'),
+            help: HELP_TEXTS.lodQuality,
+            options: [
+              { value: 'low', label: 'Low',
+                help: 'Fastest conversion, least distant detail.' },
+              { value: 'medium', label: 'Medium (default)',
+                help: 'Installer default balance of detail and '
+                  + 'conversion time.' },
+              { value: 'high', label: 'High',
+                help: 'Most distant detail, longest conversion, '
+                  + 'more disk space.' },
+            ],
+          }),
+          h(ToggleRow, {
+            label: 'Max speed conversion',
+            value: s.maxSpeed, onChange: set('maxSpeed'),
+            help: HELP_TEXTS.maxSpeed,
+          }),
+          h(ToggleRow, {
+            label: 'Move files instead of copying',
+            value: s.moveFiles, onChange: set('moveFiles'),
+            help: HELP_TEXTS.moveFiles,
+          }),
+          h(ToggleRow, {
+            label: 'Sort load order with LOOT after deploying',
+            value: s.lootSort, onChange: set('lootSort'),
+            help: HELP_TEXTS.lootSort,
+          })),
         h(Subsection, {
           title: 'Check setup', open: isOpen('checksetup'),
           onToggle: toggle('checksetup'),
@@ -27411,198 +27990,13 @@ function makeFallout34PageComponent(api) {
               }, 'Cancel conversion')
               : null)),
         h(Subsection, {
-          title: 'Prerequisites', open: isOpen('prerequisites'),
-          onToggle: toggle('prerequisites'),
-          countLabel: `${requiredCount} required · `
-            + `${recommendedCount} recommended`,
-          desc: 'Required mods are needed for Fallout 34 to '
-            + 'work. Recommended mods are optional extras — '
-            + 'Fallout 34 works without them, and they install '
-            + 'only if you choose them. Both are in the Fallout '
-            + '34 Prerequisites collection: open it from Check '
-            + 'setup above and click Resume.',
-        },
-          prerequisiteLabelList.length
-            ? prerequisiteLabelList.map(catalogRow)
-            : h('p', { className: 'f34-desc' },
-              'Prerequisites are not available yet.')),
-        h(Subsection, {
-          title: 'Setup & paths', open: isOpen('setup'),
-          onToggle: toggle('setup'),
-          desc: 'The dedicated copy is where Fallout 34 lives; '
-            + 'Fallout 3 and New Vegas are converted from your installs.',
-        },
-          h(PathRow, {
-            label: 'Dedicated Fallout 4', value: s.dedicatedFo4Path,
-            onChange: set('dedicatedFo4Path'),
-            help: HELP_TEXTS.dedicatedFo4Path,
-            hint: 'Folder with Fallout4.exe (1.10.163 / 1.10.984 / 1.11.x).',
-          }),
-          h('p', { className: 'f34-help' },
-            runtime.version
-              ? `Detected game version: ${runtime.label}`
-                + (runtime.supported
-                  ? ' — dependency links select files for this version.'
-                  : ' — unsupported runtime; dependency links list all variants.')
-              : 'Detected game version: undetected '
-                + '(set the dedicated Fallout 4 folder above).'),
-          h(PathRow, {
-            label: 'Fallout 3', value: s.fo3Path, onChange: set('fo3Path'),
-            help: HELP_TEXTS.fo3Path,
-            hint: 'Folder with Fallout3.exe. Read from, never changed.',
-          }),
-          h(PathRow, {
-            label: 'Fallout New Vegas', value: s.fnvPath,
-            onChange: set('fnvPath'),
-            help: HELP_TEXTS.fnvPath,
-            hint: 'Folder with FalloutNV.exe. Read from, never changed.',
-          }),
-          h(PathRow, {
-            label: 'Fallout 34 installer', value: s.installerPath,
-            onChange: set('installerPath'),
-            help: HELP_TEXTS.installerPath,
-            hint: 'Folder with Fallout34Setup.exe (from the Cobalt Discord).',
-          }),
-          h(PathRow, {
-            label: 'Work folder', value: s.workFolder,
-            onChange: set('workFolder'),
-            placeholder: 'Leave blank — installer default',
-            help: HELP_TEXTS.workFolder,
-            hint: WORK_FOLDER_HINT,
-          })),
-        h(Subsection, {
-          id: 'f34-optional-components',
-          title: 'Optional components',
-          open: isOpen('components'), onToggle: toggle('components'),
-          desc: 'Part of the installer itself, not Nexus mods. '
-            + 'Installed components are part of the Fallout 34 '
-            + 'base conversion, so they apply to every Fallout 34 '
-            + 'profile — they are not chosen separately for each '
-            + 'profile. Installed components are ticked '
-            + 'automatically. Tick more and Apply to add them '
-            + 'without reconverting; Apply skips installed ones. '
-            + 'Unticking cannot remove an installed component — '
-            + 'disable its plugin in the load order, or reconvert '
-            + 'without it.',
-        },
-          h('div', { className: 'f34-checks' },
-            OPTIONAL_COMPONENTS.map((opt) => {
-              const installed = installedComponents.includes(opt.id);
-              return h('label', {
-                key: opt.id,
-                title: (opt.help || opt.label)
-                  + (installed
-                    ? ' Installed — ticked automatically. Apply '
-                      + 'skips it; unticking cannot remove it.'
-                    : ' Tick, then Apply optional components to add it.'),
-              },
-                h('input', {
-                  type: 'checkbox',
-                  checked: effectiveSelected.includes(opt.id),
-                  disabled: installed,
-                  onChange: (evt) => toggleOption(opt.id)(
-                    evt.target.checked),
-                }),
-                ` ${opt.label}`);
-            })),
-          h('div', { className: 'f34-actions' },
-            h('button', {
-              className: 'btn btn-default',
-              title: HELP_TEXTS.applyOptional,
-              onClick: () => applyOptionalComponents(api),
-            }, 'Apply optional components')),
-          h('p', { className: 'f34-help' },
-            'To add a component later: tick it, press Apply, '
-            + 'then deploy. Only newly ticked components are '
-            + 'added; installed ones are skipped.')),
-        h(Subsection, {
-          title: 'Conversion & deployment',
-          open: isOpen('conversion'), onToggle: toggle('conversion'),
-          desc: 'Conversion starts only on Play or Convert now. '
-            + 'Deploying never converts — awaiting mods wait in '
-            + 'the holding folder until you convert them.',
-        },
-          h(ToggleRow, {
-            label: 'Keep original files (Source Files subfolder)',
-            value: s.keepOriginalFiles !== false,
-            onChange: set('keepOriginalFiles'),
-            help: HELP_TEXTS.keepOriginalFiles,
-          }),
-          h(SelectRow, {
-            label: 'Packaging', value: s.packaging,
-            onChange: set('packaging'),
-            help: HELP_TEXTS.packaging,
-            options: [
-              { value: 'archives', label: 'BA2 archives (recommended)',
-                help: 'Pack converted files into Fallout 4 BA2 '
-                  + 'archives. Recommended.' },
-              { value: 'loose', label: 'Loose files',
-                help: 'Leave converted files loose/separate. Easier '
-                  + 'to inspect or patch by hand.' },
-            ],
-          }),
-          h(SelectRow, {
-            label: 'Distant LOD quality', value: s.lodQuality,
-            onChange: set('lodQuality'),
-            help: HELP_TEXTS.lodQuality,
-            options: [
-              { value: 'low', label: 'Low',
-                help: 'Fastest conversion, least distant detail.' },
-              { value: 'medium', label: 'Medium (default)',
-                help: 'Installer default balance of detail and '
-                  + 'conversion time.' },
-              { value: 'high', label: 'High',
-                help: 'Most distant detail, longest conversion, '
-                  + 'more disk space.' },
-            ],
-          }),
-          h(ToggleRow, {
-            label: 'Max speed conversion',
-            value: s.maxSpeed, onChange: set('maxSpeed'),
-            help: HELP_TEXTS.maxSpeed,
-          }),
-          h(ToggleRow, {
-            label: 'Move files instead of copying',
-            value: s.moveFiles, onChange: set('moveFiles'),
-            help: HELP_TEXTS.moveFiles,
-          })),
-        h(Subsection, {
-          title: 'Downloads & deployment',
-          open: isOpen('downloads'), onToggle: toggle('downloads'),
-          desc: 'While Fallout 34 is the active game, downloads for all '
-            + 'three games land here. Before downloading a mod, open '
-            + 'its Nexus page and download the prerequisites shown '
-            + 'there too.',
-        },
-          h(ToggleRow, {
-            label: 'Route Fallout 3 / New Vegas / Fallout 4 downloads to Fallout 34',
-            value: s.routeDownloads, onChange: set('routeDownloads'),
-            help: HELP_TEXTS.routeDownloads,
-          }),
-          h(ToggleRow, {
-            label: 'Offer import when a download finishes (routing off)',
-            value: s.offerImportOnDownload,
-            onChange: set('offerImportOnDownload'),
-            help: HELP_TEXTS.offerImportOnDownload,
-          }),
-          h(ToggleRow, {
-            label: 'Sort load order with LOOT after deploying',
-            value: s.lootSort, onChange: set('lootSort'),
-            help: HELP_TEXTS.lootSort,
-          }),
-          h(ToggleRow, {
-            label: 'Separate plugin files at launch (redirect, experimental)',
-            value: s.redirectLaunch, onChange: set('redirectLaunch'),
-            help: HELP_TEXTS.redirectLaunch,
-          })),
-        h(Subsection, {
           title: 'Tools & actions', open: isOpen('tools'),
           onToggle: toggle('tools'),
           desc: 'Uninstall Fallout 34 deletes its mods, downloads, '
             + 'profiles and records, stops Vortex managing it and '
-            + 'forgets its root locations, leaving only the '
-            + 'installer and a clean Fallout 4 copy in the '
-            + 'dedicated folder.',
+            + 'forgets its root locations, leaving the installer '
+            + 'and clean Fallout 4, Fallout 3 and New Vegas '
+            + 'folders.',
         },
           h('div', { className: 'f34-actions' },
             h('button', {
@@ -27615,21 +28009,21 @@ function makeFallout34PageComponent(api) {
               className: 'f34-link',
               title: 'Opens the ' + NEXUS_PAGES.fallout3.label
                 + ' page on Nexus. Downloads land in Fallout 34 '
-                + 'while it is the active game (if routing is on).',
+                + 'while it is the active game.',
               onClick: () => openNexusPage('fallout3'),
             }, NEXUS_PAGES.fallout3.label),
             h('button', {
               className: 'f34-link',
               title: 'Opens the ' + NEXUS_PAGES.newvegas.label
                 + ' page on Nexus. Downloads land in Fallout 34 '
-                + 'while it is the active game (if routing is on).',
+                + 'while it is the active game.',
               onClick: () => openNexusPage('newvegas'),
             }, NEXUS_PAGES.newvegas.label),
             h('button', {
               className: 'f34-link',
               title: 'Opens the ' + NEXUS_PAGES.fallout4.label
                 + ' page on Nexus. Downloads land in Fallout 34 '
-                + 'while it is the active game (if routing is on).',
+                + 'while it is the active game.',
               onClick: () => openNexusPage('fallout4'),
             }, NEXUS_PAGES.fallout4.label)),
           h('p', { className: 'f34-sub' },
@@ -27703,7 +28097,7 @@ function buildConversionStatusData(input) {
     if (d.origin !== 'fo3' && d.origin !== 'fnv') { fo4Count += 1; return; }
     const rec = records[d.id];
     const missing = missingByMod.get(d.id) || missingByMod.get(label(d)) || [];
-    const row = { label: label(d), origin: d.origin,
+    const row = { id: d.id, label: label(d), origin: d.origin,
       enabled: !!d.enabled,
       plugins: rec && rec.outputPlugins && rec.outputPlugins.length
         ? rec.outputPlugins.join(', ')
@@ -27715,16 +28109,20 @@ function buildConversionStatusData(input) {
         || (o.installerVersion && rec.installerVersion
           && rec.installerVersion !== o.installerVersion))),
       missingMasters: missing.filter(Boolean) };
-    if (!d.enabled) { awaiting.push({ ...row, state: 'disabled' }); }
-    else if (pendingIds.has(d.id) && row.missingMasters.length) {
+    // v0.5.16 (Sam): the Converted mods dropdown lists every mod
+    // in the mod list that has been converted — disabled and
+    // stale-but-converted mods included — so its count is exact.
+    // Awaiting/Blocked hold only mods with no completed conversion.
+    if (isCompleteConversionRecord(d, rec)
+      || conversionStateForDescriptor(d, rec).outputOnly) {
+      converted.push({ ...row, state: 'converted' });
+    } else if (!d.enabled) {
+      awaiting.push({ ...row, state: 'disabled' });
+    } else if (pendingIds.has(d.id) && row.missingMasters.length) {
       blocked.push({ ...row, state: 'blocked' });
     } else if (pendingIds.has(d.id)) {
       awaiting.push({ ...row, state: rec ? 'stale' : 'awaiting' });
-    } else if (isCompleteConversionRecord(d, rec)
-      || conversionStateForDescriptor(d, rec).outputOnly) {
-      converted.push({ ...row, state: 'converted' });
-    }
-    else awaiting.push({ ...row, state: 'awaiting' });
+    } else awaiting.push({ ...row, state: 'awaiting' });
   });
   const base = o.baseRecord || records.base || null;
   const prereq = o.prerequisiteRows || [];
@@ -27734,17 +28132,16 @@ function buildConversionStatusData(input) {
   if (o.basePending) {
     nextAction = prereqPresent < prereq.length
       ? 'Install/enable the missing prerequisites on the Fallout 34 '
-        + 'tab, deploy, then Convert now.'
-      : 'Base games not converted yet — finish setup, then Convert now.';
+        + 'tab, deploy, then Begin conversion.'
+      : 'Base games not converted yet — finish setup, then Begin conversion.';
   } else if (blocked.length) {
     nextAction = 'Install/enable the missing masters listed below '
       + '(dependent mod Nexus page prerequisites), then deploy.';
   } else if (awaiting.some((r) => r.state === 'awaiting'
     || r.state === 'stale')) {
-    nextAction = 'Mods stay Awaiting until you press Play or '
-      + 'Convert now — deploying does not convert. Play converts '
-      + 'and deploys first and will not launch until conversion '
-      + 'completes.';
+    nextAction = 'Mods are awaiting conversion. Press Play or '
+      + 'Begin conversion to convert them. Play converts and '
+      + 'deploys first, and launches once conversion completes.';
   } else if (prereqPresent < prereq.length) {
     nextAction = 'Some prerequisites are not present — see Fallout 34 tab.';
   }
@@ -27809,11 +28206,98 @@ function refreshConversionStatus() {
   invalidateHealthSnapshots();
   return true;
 }
+// v0.5.18 (Sam): Refresh returns the Conversion tab to its
+// default state — warnings, notices and stale status cleared,
+// console output kept. A running conversion is never disturbed:
+// refreshedProgress returns null for it and Refresh then only
+// re-reads status.
+function refreshedProgress(progress) {
+  const current = progress || idleProgress();
+  if (current.status === 'running') return null;
+  return {
+    ...idleProgress(),
+    logLines: current.logLines || [],
+    logPath: current.logPath || '',
+    logCandidates: current.logCandidates || [],
+  };
+}
+function refreshConversionPage(api) {
+  refreshConversionStatus();
+  const next = refreshedProgress(getProgress(api));
+  if (next) setProgress(api, next);
+  return !!next;
+}
 function warningDisplay(warnings) {
   const all = (warnings || []).filter(Boolean);
   return { latest: all.length ? all[all.length - 1] : '',
     all, count: all.length };
 }
+
+// --- Save file conversion (v0.5.12) ---
+// Cobalt installer root launcher verb --import-save [strings,
+// INSTALLER-NOTES]; exact convert_save.py args unverified, so
+// invocation is guarded: snapshot candidate output folders,
+// run verb, require a new/changed .fos, else clear error.
+function validateSaveFilePath(filePath) {
+  if (!filePath || typeof filePath !== 'string') return { ok:false, reason:'no-file' };
+  if (!/\.fos$/i.test(filePath)) return { ok:false, reason:'not-fos' };
+  return { ok:true };
+}
+function fallout34SaveDir(env, homeDir) {
+  const e=env||process.env; const home=homeDir||os.homedir();
+  const docs=e.USERPROFILE?winPath.join(e.USERPROFILE,'Documents'):(home?path.join(home,'Documents'):'');
+  return docs?path.join(docs,'My Games','Fallout4','Saves'):'';
+}
+function saveDestinationDir(choice, env, homeDir) {
+  return choice==='saves' ? fallout34SaveDir(env,homeDir) : userDownloadsDir(env,homeDir);
+}
+function uniqueSavePath(dir, fileName, existsFn) {
+  const exists=existsFn||((f)=>nodeFs.existsSync(f));
+  let candidate=path.join(dir,fileName); let n=2;
+  while(exists(candidate)){ candidate=path.join(dir,fileName.replace(/\.fos$/i,`-${n}.fos`)); n+=1; }
+  return candidate;
+}
+function buildSaveConvertArgs(filePath){ return ['--import-save', String(filePath)]; }
+function snapshotSaveFiles(dirs){
+  const out=new Map();
+  (dirs||[]).filter(Boolean).forEach((dir)=>{ try{ nodeFs.readdirSync(dir).filter(f=>/\.fos$/i.test(f)).forEach(f=>{ const fp=path.join(dir,f); try{const st=nodeFs.statSync(fp); out.set(fp,`${st.size}:${st.mtimeMs}`);}catch(e){} }); }catch(e){} });
+  return out;
+}
+async function convertSaveFile(api, filePath, choice, hooks){
+  const h=hooks||{};
+  if(!isFallout34Active(api)) return {ok:false,reason:'inactive'};
+  const valid=validateSaveFilePath(filePath);
+  if(!valid.ok){ api.sendNotification({id:'fallout34-save-convert',type:'warning',title:'Save conversion',message:'Choose a .fos save file (Fallout 3, New Vegas, or TTW).'}); return valid; }
+  const settings=getSettings(api);
+  if(!settings.installerPath){ api.sendNotification({id:'fallout34-save-convert',type:'warning',title:'Save conversion',message:'Set the Fallout 34 installer folder on the Fallout 34 tab first.'}); return {ok:false,reason:'no-installer'}; }
+  const destDir=h.destDir||saveDestinationDir(choice);
+  if(!destDir) return {ok:false,reason:'no-destination'};
+  nodeFs.mkdirSync(destDir,{recursive:true});
+  const exe=path.join(settings.installerPath,'Fallout34Setup.exe');
+  const watchDirs=[destDir, fallout34SaveDir(), userDownloadsDir(), path.dirname(filePath)];
+  const before=snapshotSaveFiles(watchDirs);
+  api.sendNotification({id:'fallout34-save-convert',type:'info',title:'Save conversion',message:`Converting ${path.basename(filePath)}…`});
+  let result;
+  try{ result=await (h.spawnAndWait||spawnAndWait)(exe, buildSaveConvertArgs(filePath), {cwd:settings.installerPath, hiddenConsole:true}); }
+  catch(err){ result={code:-1,tail:String(err&&err.message||err)}; }
+  if(!isFallout34Active(api)) return {ok:false,reason:'inactive'};
+  const after=snapshotSaveFiles(watchDirs);
+  const produced=[...after.entries()].filter(([fp,sig])=>before.get(fp)!==sig && path.resolve(fp)!==path.resolve(filePath)).map(([fp])=>fp);
+  if(result.code!==0 || !produced.length){
+    log('warn','fallout34: save conversion produced no save',{code:result.code,tail:(result.tail||'').slice(-500)});
+    api.sendNotification({id:'fallout34-save-convert',type:'warning',title:'Save conversion failed',message:'The installer did not produce a converted save. Its --import-save interface may differ in this installer version; original save untouched.'});
+    return {ok:false,reason:'no-output',code:result.code};
+  }
+  const src=produced[0];
+  let finalPath=src;
+  if(path.resolve(path.dirname(src))!==path.resolve(destDir)){
+    finalPath=uniqueSavePath(destDir,path.basename(src));
+    nodeFs.copyFileSync(src,finalPath);
+  }
+  api.sendNotification({id:'fallout34-save-convert',type:'success',title:'Save converted',message:path.basename(finalPath),actions:[{title:'Open file location',action:(dismiss)=>{if(dismiss)dismiss();openExportedCollectionLocation(api,finalPath);}}]});
+  return {ok:true,path:finalPath,produced:src};
+}
+
 function makeConversionProgressComponent(api) {
   const h = React.createElement;
   const css = `
@@ -27846,21 +28330,135 @@ function makeConversionProgressComponent(api) {
       border-radius: 6px; padding: 8px 10px; margin: 0 0 14px; }
     .f34-actions { display: flex; gap: 8px; flex-wrap: wrap; }
     .f34-section { margin: 18px 0 6px; font-size: 15px; }
-    .f34-table { width:100%; table-layout:auto; border-collapse:collapse;
-      font-size:12.5px; margin:0 0 10px; }
-    .f34-table td { overflow-wrap:anywhere; }
-    .f34-table th, .f34-table td { text-align: left;
-      padding: 4px 8px 4px 0; vertical-align: top;
-      border-bottom: 1px solid var(--theme-border, rgba(128,128,128,.25)); }
-    .f34-table th { opacity: .65; font-weight: 600; }
     .f34-next { border: 1px solid var(--theme-border, rgba(128,128,128,.3));
       border-radius: 6px; padding: 10px 12px; margin: 14px 0;
       font-size: 13px; }
+
+    .f34-card { border:1px solid
+      var(--theme-border,rgba(128,128,128,.25)); border-radius:8px;
+      padding:16px 18px; margin:0 0 14px;
+      background:var(--theme-background-secondary,rgba(128,128,128,.04)); }
+    .f34-card > h3 { margin:0 0 12px; font-size:16px;
+      padding-bottom:8px; border-bottom:1px solid
+      var(--theme-border,rgba(128,128,128,.25)); }
+    .f34-card .f34-section { margin-top:0; }
+    .f34-head-card { padding:18px; }
+    .f34-status-line { display:flex; align-items:center; gap:10px;
+      flex-wrap:wrap; font-size:14px; margin:0 0 6px; }
+    .f34-chip { padding:3px 10px; border-radius:999px;
+      font-size:12px; white-space:nowrap; border:1px solid
+      var(--theme-border,rgba(128,128,128,.4));
+      background:var(--theme-background,rgba(128,128,128,.08)); }
+    .f34-chip.ok { color:var(--theme-success,#5cb85c);
+      border-color:var(--theme-success,rgba(92,184,92,.55)); }
+    .f34-chip.warn { color:var(--theme-warning,#d97706);
+      border-color:var(--theme-warning,rgba(217,119,6,.55)); }
+    .f34-next-line { font-size:13px; margin:8px 0 14px;
+      padding:10px 12px; border-radius:6px;
+      border:1px solid var(--theme-border,rgba(128,128,128,.3));
+      background:var(--theme-background,rgba(128,128,128,.06)); }
+    .f34-meta-row { display:flex; flex-wrap:wrap; gap:6px;
+      margin:0 0 12px; }
+    .f34-plugin-list { font-family:Consolas,monospace;
+      font-size:11.5px; line-height:1.6; opacity:.8;
+      overflow-wrap:anywhere; margin:8px 0 0; }
+    .f34-card details summary { cursor:pointer; opacity:.85;
+      font-size:13px; }
+    .f34-mod-row { display:flex; gap:10px; align-items:baseline;
+      padding:8px 2px; border-top:1px solid
+      var(--theme-border,rgba(128,128,128,.18)); }
+    .f34-mod-row:first-of-type { border-top:0; padding-top:2px; }
+    .f34-mod-main { flex:1 1 auto; min-width:0; }
+    .f34-mod-name { font-size:13.5px; font-weight:600;
+      overflow-wrap:anywhere; }
+    .f34-mod-sub { opacity:.65; font-size:12px; margin-top:2px;
+      overflow-wrap:anywhere; }
+    .f34-mod-missing { color:var(--theme-warning,#d97706);
+      font-size:12px; margin-top:2px; overflow-wrap:anywhere; }
+    .f34-mod-side { display:flex; gap:6px; flex:0 0 auto;
+      align-items:center; }
+    .f34-empty-line { opacity:.65; font-size:13px; margin:0; }
+    .f34-collapse-head { display:flex; width:100%;
+      align-items:center; gap:8px; background:none; border:0;
+      color:inherit; font:inherit; font-size:16px;
+      font-weight:600; text-align:left; cursor:pointer;
+      padding:0 0 8px; border-bottom:1px solid
+      var(--theme-border,rgba(128,128,128,.25)); }
+    .f34-collapse-head .f34-caret { opacity:.7; font-size:13px; }
+    .f34-collapse-body { padding-top:8px; }
+    .f34-collapse-head { border-bottom:0; padding:0; }
+    .f34-collapse-head.open { padding-bottom:8px; border-bottom:1px solid
+      var(--theme-border,rgba(128,128,128,.25)); }
+    /* v0.5.16 save card breathing room */
+    .f34-save-desc { opacity:.75; font-size:13px; line-height:1.5;
+      margin:0 0 16px; }
+    .f34-save-row { display:flex; align-items:center; gap:12px;
+      flex-wrap:wrap; margin:0 0 16px; }
+    .f34-save-file { font-size:13px; opacity:.8; padding:5px 12px;
+      border-radius:999px; border:1px dashed
+      var(--theme-border,rgba(128,128,128,.45)); overflow-wrap:anywhere; }
+    .f34-save-dest-label { font-size:12px; text-transform:uppercase;
+      letter-spacing:.06em; opacity:.6; margin:0 0 8px; }
+    .f34-save-dest { display:flex; gap:10px; flex-wrap:wrap;
+      margin:0 0 18px; }
+    .f34-save-dest label { display:flex; align-items:center; gap:8px;
+      font-size:13px; cursor:pointer; padding:8px 14px;
+      border-radius:8px; border:1px solid
+      var(--theme-border,rgba(128,128,128,.35)); }
+    .f34-save-msg { font-size:13px; margin:12px 0 0;
+      overflow-wrap:anywhere; }
+    /* v0.5.17: Convert save flush left with Choose save file */
+    .f34-save-actions { justify-content:flex-start;
+      margin-left:0; padding-left:0; }
+    .f34-save-actions .btn { margin-left:0; }
+    /* v0.5.16 console pane: right side, minimizable */
+    .f34-conv-layout { display:flex; gap:14px; align-items:flex-start; }
+    .f34-conv-main { flex:1 1 auto; min-width:0; }
+    /* v0.5.18: right column holds notice card above console */
+    .f34-conv-side { flex:0 0 38%; max-width:560px; min-width:280px;
+      position:sticky; top:0; display:flex; flex-direction:column;
+      gap:14px; box-sizing:border-box; }
+    .f34-notice { border:1px solid
+      var(--theme-warning,rgba(217,119,6,.65)); border-radius:8px;
+      padding:14px 16px; box-sizing:border-box;
+      background:var(--theme-background-secondary,rgba(217,119,6,.07)); }
+    .f34-notice h3 { margin:0 0 6px; font-size:15px;
+      color:var(--theme-warning,#d97706); }
+    .f34-notice p { margin:0; font-size:13px; line-height:1.5; }
+    .f34-console { width:100%; box-sizing:border-box;
+      border:1px solid var(--theme-border,rgba(128,128,128,.25));
+      border-radius:8px; padding:14px 16px;
+      background:var(--theme-background-secondary,rgba(128,128,128,.04)); }
+    .f34-console.collapsed { width:44px; min-width:44px;
+      max-width:44px; padding:10px 6px; margin-left:auto; }
+    .f34-console-head { display:flex; align-items:center; gap:8px;
+      margin:0 0 10px; }
+    .f34-console-head h3 { margin:0; font-size:15px; flex:1 1 auto; }
+    .f34-console-toggle { background:none; border:1px solid
+      var(--theme-border,rgba(128,128,128,.4)); color:inherit;
+      border-radius:6px; width:28px; height:28px; cursor:pointer;
+      font-size:16px; line-height:1; flex:0 0 auto; }
+    .f34-console .f34-log { height:calc(100vh - 300px);
+      min-height:260px; margin:0; }
+    .f34-console-empty { opacity:.65; font-size:13px; line-height:1.5;
+      margin:0; }
+    .f34-console-vert { writing-mode:vertical-rl; font-size:12px;
+      letter-spacing:.08em; opacity:.7; margin:10px auto 0;
+      text-align:center; }
+    @media (max-width: 900px) {
+      .f34-conv-layout { flex-direction:column; }
+      .f34-conv-side { flex:1 1 auto; width:100%; max-width:none;
+        position:static; }
+      .f34-console { width:100%; }
+      .f34-console.collapsed { width:100%; max-width:none; }
+    }
   `;
   class ConversionProgressPage extends React.Component {
     constructor(props) {
       super(props);
-      this.state = { now: Date.now() };
+      this.state = { now: Date.now(), savePath:'', saveDest:'downloads', saveBusy:false, saveMsg:'',
+        convertedManual: null, convertedManualAt: -1,
+        consoleCollapsedLocal: null };
       // an earlier build live log: follow the tail like a CLI until the user
       // scrolls up to read; scrolling back to the bottom resumes.
       this.followLog = true;
@@ -27871,7 +28469,18 @@ function makeConversionProgressComponent(api) {
         () => this.setState({ now: Date.now() }), 1000);
       this.scrollLogToBottom();
     }
-    componentDidUpdate() {
+    componentDidUpdate(prevProps) {
+      // v0.5.16: conversion starting auto-opens a minimized
+      // console (persisted flag cleared in beginConversionUi;
+      // drop any local minimized override from this mount).
+      const was = prevProps && prevProps.progress
+        && prevProps.progress.status;
+      const nowStatus = this.props.progress
+        && this.props.progress.status;
+      if (was !== 'running' && nowStatus === 'running'
+        && this.state.consoleCollapsedLocal) {
+        this.setState({ consoleCollapsedLocal: null });
+      }
       this.scrollLogToBottom();
     }
     componentWillUnmount() {
@@ -27900,165 +28509,282 @@ function makeConversionProgressComponent(api) {
           - progress.startedAt)
         : null;
 
-      const statusSections = () => {
-        if (running) return [];
-        const st = buildConversionStatus(api);
-        if (!st) return [];
+
+      const saveSection = () => h('div', { key:'save-convert', className:'f34-card' },
+        h('h3', null, 'Save file conversion'),
+        h('p', { className:'f34-save-desc' }, 'Convert a Fallout 3, New Vegas, or TTW .fos save with the Fallout 34 installer. The original is never overwritten.'),
+        h('div', { className:'f34-save-row' },
+          h('button', { className:'btn btn-default', title:'Choose a Fallout 3, New Vegas, or TTW .fos save file', disabled:this.state.saveBusy,
+            onClick: async () => { if(!api.selectFile) return; const picked=await api.selectFile({title:'Select a .fos save file',filters:[{name:'Fallout save',extensions:['fos']},{name:'All files',extensions:['*']}]}).catch(()=> ''); if(typeof picked==='string'&&picked) this.setState({savePath:picked,saveMsg:''}); } }, 'Choose save file'),
+          h('span', { className:'f34-save-file' }, this.state.savePath ? this.state.savePath.split(/[\\/]/).pop() : 'No save selected')),
+        h('p', { className:'f34-save-dest-label' }, 'Converted save goes to'),
+        h('div', { className:'f34-save-dest' },
+          h('label', null, h('input',{type:'radio',name:'f34-save-dest',checked:this.state.saveDest==='downloads',onChange:()=>this.setState({saveDest:'downloads'})}), 'Downloads folder'),
+          h('label', null, h('input',{type:'radio',name:'f34-save-dest',checked:this.state.saveDest==='saves',onChange:()=>this.setState({saveDest:'saves'})}), 'Fallout 34 save folder')),
+        h('div', { className:'f34-actions f34-save-actions' },
+          h('button', { className:'btn btn-primary', title:'Convert the selected save with the Fallout 34 installer', disabled:this.state.saveBusy||!this.state.savePath,
+            onClick: async () => { this.setState({saveBusy:true,saveMsg:'Converting\u2026'}); const r=await convertSaveFile(api,this.state.savePath,this.state.saveDest).catch(e=>({ok:false,reason:String(e&&e.message||e)})); this.setState({saveBusy:false,saveMsg:r.ok?`Converted: ${r.path}`:'Conversion failed \u2014 see notification.'}); } },
+            this.state.saveBusy?'Converting\u2026':'Convert save')),
+        this.state.saveMsg ? h('p',{className:'f34-save-msg'},this.state.saveMsg) : null);
+      const fmtDate = (v) => v
+        ? new Date(v).toLocaleString() : '\u2014';
+      const chip = (text, kind) => h('span',
+        { className: 'f34-chip' + (kind ? ` ${kind}` : '') }, text);
+      const modRows = (key, rows, emptyText) =>
+        rows.length ? rows.map((r, i) => {
+          const stateText = r.state
+            + (r.stale && r.state === 'converted' ? ' (stale)' : '')
+            + (r.state === 'converted' && r.enabled === false
+              ? ' \u00b7 disabled' : '');
+          const kind = r.state === 'converted' && !r.stale ? 'ok'
+            : r.state === 'blocked' || r.stale ? 'warn' : '';
+          const sub = [r.plugins || null,
+            r.convertedAt ? fmtDate(r.convertedAt) : null]
+            .filter(Boolean).join(' \u00b7 ');
+          return h('div', { key: `${key}-${i}`,
+            className: 'f34-mod-row' },
+            h('div', { className: 'f34-mod-main' },
+              h('div', { className: 'f34-mod-name' }, r.label),
+              sub ? h('div', { className: 'f34-mod-sub' }, sub)
+                : null,
+              r.missingMasters && r.missingMasters.length
+                ? h('div', { className: 'f34-mod-missing' },
+                  `Missing masters: ${r.missingMasters.join(', ')}`)
+                : null),
+            h('div', { className: 'f34-mod-side' },
+              chip(originLabel(r.origin)), chip(stateText, kind)));
+        }) : [h('p', { key: `${key}-empty`,
+          className: 'f34-empty-line' }, emptyText)];
+      const modCard = (key, title, rows, emptyText) =>
+        h('div', { key, className: 'f34-card' },
+          h('h3', null, title), modRows(key, rows, emptyText));
+      // v0.5.14: collapsed dropdown between conversions (manual
+      // open = all converted); auto-opens with recently converted
+      // on completion; clears/collapses after deploy. A manual
+      // toggle only applies to the current recent cycle (keyed by
+      // its timestamp), so the next completion/deploy resets it.
+      const convertedCard = (st) => {
+        const recent = getRecentConverted();
+        const manual = this.state.convertedManualAt === recent.at
+          ? this.state.convertedManual : null;
+        const view = convertedSectionView(st.converted, recent, manual);
+        const title = view.showingRecent
+          ? `Recently converted (${view.rows.length} of ${view.total})`
+          : `Converted mods (${view.total})`;
+        return h('div', { key: 'converted', className: 'f34-card' },
+          h('button', { className: 'f34-collapse-head'
+            + (view.expanded ? ' open' : ''),
+            title: view.expanded ? 'Collapse' : 'Show converted mods',
+            onClick: () => this.setState({
+              convertedManual: view.expanded ? 'closed' : 'open',
+              convertedManualAt: recent.at }) },
+            h('span', { className: 'f34-caret' },
+              view.expanded ? '\u25be' : '\u25b8'),
+            h('span', null, title)),
+          view.expanded
+            ? h('div', { className: 'f34-collapse-body' },
+              modRows('converted', view.rows,
+                'No converted mods yet.'))
+            : null);
+      };
+      const statusSections = (st) => {
+        if (running || !st) return [];
         const out = [];
-        const fmtDate = (v) => v
-          ? new Date(v).toLocaleString() : '—';
-        const table = (key, title, heads, rows) => {
-          out.push(h('h3', { key: `${key}-h`, className: 'f34-section' },
-            title));
-          if (!rows.length) {
-            out.push(h('p', { key: `${key}-none`, className: 'f34-meta' },
-              'None.'));
-            return;
-          }
-          out.push(h('table', { key, className: 'f34-table' },
-            h('thead', null, h('tr', null,
-              heads.map((hd) => h('th', { key: hd }, hd)))),
-            h('tbody', null, rows.map((cells, i) => h('tr',
-              { key: `${key}-${i}` },
-              cells.map((c, j) => h('td', { key: j }, String(c))))))));
-        };
-        out.push(h('div', { key: 'next', className: 'f34-next' },
-          `Next: ${st.nextAction} (Extension v${EXTENSION_VERSION})`));
-        table('base', 'Base games', ['State', 'Installer', 'Finished',
-          'Duration', 'Plugins'], [[
-          st.base.converted ? 'Converted'
-            : st.base.pending ? 'Not converted / stale' : 'Unknown',
-          st.base.installerVersion || '—',
-          fmtDate(st.base.finishedAt),
-          st.base.durationMs ? formatElapsed(st.base.durationMs) : '—',
-          st.base.plugins.join(', ') || '—',
-        ]]);
-        const modRow = (r) => [r.label, originLabel(r.origin),
-          r.state + (r.stale && r.state === 'converted' ? ' (stale)' : ''),
-          r.plugins || '—', fmtDate(r.convertedAt),
-          r.missingMasters.length
-            ? r.missingMasters.join(', ') : '—'];
-        table('converted', `Converted mods (${st.converted.length})`,
-          ['Mod', 'Origin', 'State', 'Converted plugins', 'Converted',
-            'Missing masters'], st.converted.map(modRow));
-        table('awaiting', 'Awaiting conversion',
-          ['Mod', 'Origin', 'State', 'Plugins', 'Converted',
-            'Missing masters'], st.awaiting.map(modRow));
-        table('blocked', 'Blocked — missing masters',
-          ['Mod', 'Origin', 'State', 'Plugins', 'Converted',
-            'Missing masters'], st.blocked.map(modRow));
-        table('source', 'Required source mods (nested in Source Files)',
-          ['Mod', 'Origin', 'Enabled', 'Plugins'],
-          st.sourceMods.map((r) => [r.label, originLabel(r.origin),
-            r.enabled ? 'Yes' : 'No', r.plugins || '—']));
-        table('loot', 'LOOT', ['Last sort', 'Result', 'Plugins'], [[
-          st.lastLootSort ? fmtDate(st.lastLootSort.at) : 'Never (this build)',
-          st.lastLootSort
-            ? `${st.lastLootSort.ok ? 'Sorted' : 'Failed'} `
-              + `(${st.lastLootSort.inputSource || ''} input, `
-              + `${st.lastLootSort.reason || ''})` : '—',
-          st.lastLootSort ? String(st.lastLootSort.validCount || 0) : '—',
-        ]]);
-        out.push(h('p', { key: 'fo4count', className: 'f34-meta' },
-          `Fallout 4-native mods in profile: ${st.fo4Count} `
-          + '(no conversion needed).'));
+        const baseState = st.base.converted ? 'Converted'
+          : st.base.pending ? 'Not converted / stale' : 'Unknown';
+        out.push(h('div', { key: 'base', className: 'f34-card' },
+          h('h3', null, 'Base games'),
+          h('div', { className: 'f34-meta-row' },
+            chip(baseState, st.base.converted ? 'ok' : 'warn'),
+            chip(`Installer ${st.base.installerVersion || '\u2014'}`),
+            chip(`Finished ${fmtDate(st.base.finishedAt)}`),
+            st.base.durationMs
+              ? chip(`Took ${formatElapsed(st.base.durationMs)}`)
+              : null),
+          st.base.plugins.length
+            ? h('details', null,
+              h('summary', null,
+                `Plugins (${st.base.plugins.length})`),
+              h('p', { className: 'f34-plugin-list' },
+                st.base.plugins.join(', ')))
+            : h('p', { className: 'f34-empty-line' },
+              'No base plugins recorded.')));
+        out.push(convertedCard(st));
+        if (st.awaiting.length) {
+          out.push(modCard('awaiting',
+            `Awaiting conversion (${st.awaiting.length})`,
+            st.awaiting, ''));
+        }
+        if (st.blocked.length) {
+          out.push(modCard('blocked',
+            `Blocked \u2014 missing masters (${st.blocked.length})`,
+            st.blocked, ''));
+        }
         return out;
       };
+      // v0.5.16 (Sam): right side of the tab is the console,
+      // converting or not; chevron minimizes/expands it from
+      // the right edge. Collapsed state persists in settings;
+      // beginConversionUi clears it so a starting conversion
+      // always opens the console.
+      const consoleCollapsed = this.state.consoleCollapsedLocal !== null
+        ? this.state.consoleCollapsedLocal
+        : !!this.props.consoleCollapsed;
+      const toggleConsole = () => {
+        const next = !consoleCollapsed;
+        this.setState({ consoleCollapsedLocal: next });
+        try { setSetting(api, 'conversionConsoleCollapsed', next); }
+        catch (err) { /* preference only */ }
+      };
+      const consolePane = () => {
+        const lines = (progress.logLines || []).slice(-200);
+        const statusChip = running ? chip('Converting', 'warn')
+          : progress.status === 'done' ? chip('Done', 'ok')
+          : progress.status === 'error' ? chip('Failed', 'warn')
+          : chip('Idle', 'ok');
+        if (consoleCollapsed) {
+          return h('aside', { key: 'console',
+            className: 'f34-console collapsed' },
+            h('button', { className: 'f34-console-toggle',
+              title: 'Expand console', 'aria-label': 'Expand console',
+              onClick: toggleConsole }, '\u2039'),
+            h('div', { className: 'f34-console-vert' }, 'Console'));
+        }
+        return h('aside', { key: 'console', className: 'f34-console' },
+          h('div', { className: 'f34-console-head' },
+            h('h3', null, 'Console'), statusChip,
+            h('button', { className: 'f34-console-toggle',
+              title: 'Minimize console',
+              'aria-label': 'Minimize console',
+              onClick: toggleConsole }, '\u203a')),
+          lines.length
+            ? h('div', { className: 'f34-log',
+              ref: (el) => { this.logEl = el;
+                this.scrollLogToBottom(); },
+              onScroll: () => this.onLogScroll() },
+              lines.join('\n'))
+            : h('p', { className: 'f34-console-empty' }, running
+              ? 'Waiting for installer output\u2026'
+              : 'No conversion output yet. Installer output '
+                + 'appears here live when a conversion runs, and '
+                + 'the last run stays here until the next one.'));
+      };
+      // v0.5.17 (Sam): title sits above the two-column layout
+      // so the Console pane top aligns with the top of the
+      // status / Begin conversion card.
+      const noticeCard = () => (progress.notice
+        ? h('div', { key: 'notice', className: 'f34-notice' },
+          h('h3', null, progress.notice.title),
+          h('p', null, progress.notice.message))
+        : null);
+      const doRefresh = () => {
+        refreshConversionPage(api);
+        this.setState({ now: Date.now(),
+          convertedManual: null, convertedManualAt: -1 });
+      };
+      const wrapLayout = (mainChildren) =>
+        h('div', { className: 'f34-progress f34-scroll',
+          style: PAGE_SCROLL_STYLE },
+          h('div', { className: 'f34-progress-inner' },
+            h('style', { key: 'scroll-css' }, PAGE_SCROLL_CSS),
+            h('h2', { key: 'title' }, 'Conversion'),
+            h('div', { className: 'f34-conv-layout' },
+              h('div', { className: 'f34-conv-main' }, mainChildren),
+              h('div', { className: 'f34-conv-side' },
+                noticeCard(), consolePane()))));
       const children = [
         h('style', { key: 'css' }, css),
-        h('h2', { key: 'title' }, 'Conversion'),
       ];
       if (progress.status === 'idle') {
         const last = this.props.lastBaseRecord;
-        children.push(h('p', { key: 'idle', className: 'f34-sub' },
-          last && last.exitCode === 0
-            ? 'No conversion running. Last base conversion finished '
-              + `successfully${last.finishedAt
-                ? ` (${new Date(last.finishedAt).toLocaleString()})`
-                : ''}.`
-            : 'No conversion running.'));
-        children.push(h('div', { key: 'actions', className: 'f34-actions' },
-          h('button', {
-            className: 'btn btn-default',
-            title: HELP_TEXTS.convertNow,
-            onClick: () => convertNow(api),
-          }, 'Convert now'),
-          h('button', {
-            className: 'btn btn-default',
-            title: HELP_TEXTS.applyOptional,
-            onClick: () => applyOptionalComponents(api),
-          }, 'Apply optional components'),
-          h('button', {
-            className: 'btn btn-default',
-            title: HELP_TEXTS.viewSetup,
-            onClick: () => showMainPage(api, F34_PAGE_ID),
-          }, 'View setup'),
-          h('button', {
-            className: 'btn btn-default',
-            title: HELP_TEXTS.refreshConversion,
-            onClick: () => { refreshConversionStatus();
-              this.setState({ now: Date.now() }); },
-          }, 'Refresh')));
-        children.push(...statusSections());
-        return h('div', { className: 'f34-progress f34-scroll',
-          style: PAGE_SCROLL_STYLE },
-          h('div', { className: 'f34-progress-inner' },
-            h('style', { key: 'scroll-css' }, PAGE_SCROLL_CSS), children));
+        const st = buildConversionStatus(api);
+        const statusText = last && last.exitCode === 0
+          ? 'No conversion running. Last base conversion finished '
+            + `successfully${last.finishedAt
+              ? ` (${new Date(last.finishedAt).toLocaleString()})`
+              : ''}.`
+          : 'No conversion running.';
+        children.push(h('div',
+          { key: 'head', className: 'f34-card f34-head-card' },
+          h('p', { className: 'f34-status-line' },
+            chip('Idle', 'ok'), h('span', null, statusText)),
+          st ? h('div', { className: 'f34-next-line' },
+            `Next: ${st.nextAction} `
+            + `(Extension v${EXTENSION_VERSION})`) : null,
+          h('div', { className: 'f34-actions' },
+            h('button', {
+              className: 'btn btn-default',
+              title: HELP_TEXTS.convertNow,
+              onClick: () => convertNow(api),
+            }, 'Begin conversion'),
+            h('button', {
+              className: 'btn btn-default',
+              title: HELP_TEXTS.applyOptional,
+              onClick: () => applyOptionalComponents(api),
+            }, 'Apply optional components'),
+            h('button', {
+              className: 'btn btn-default',
+              title: HELP_TEXTS.viewSetup,
+              onClick: () => showMainPage(api, F34_PAGE_ID),
+            }, 'View setup'),
+            h('button', {
+              className: 'btn btn-default',
+              title: HELP_TEXTS.refreshConversion,
+              onClick: doRefresh,
+            }, 'Refresh'))));
+        children.push(saveSection());
+        children.push(...statusSections(st));
+        return wrapLayout(children);
       }
-      children.push(h('p', { key: 'sub', className: 'f34-sub' },
-        running
-          ? 'Converting — a full base conversion can take ~2 hours. '
-            + 'Do not close Vortex or sleep the PC.'
-          : (progress.summary || '')));
-      children.push(h('div', { key: 'bar', className: 'f34-bar' },
-        h('div', {
-          className: 'f34-bar-fill'
-            + (percent === null && running ? ' indeterminate' : ''),
-          style: { width: `${percent === null ? 0 : percent}%` },
-        })));
+      // v0.5.18 (Sam): running / done / error / waiting keep the
+      // tab's normal card layout — status card and queue on the
+      // left, console streaming on the right. No full-page error
+      // state, no Back button; Refresh returns to default.
+      const statusChip = running ? chip('Converting', 'warn')
+        : progress.status === 'done' ? chip('Done', 'ok')
+        : progress.status === 'error' ? chip('Failed', 'warn')
+        : chip('Waiting', 'warn');
+      const statusBody = [
+        h('p', { key: 'status-line', className: 'f34-status-line' },
+          statusChip,
+          h('span', null, running
+            ? 'Converting — a full base conversion can take '
+              + '~2 hours. Do not close Vortex or sleep the PC.'
+            : (progress.summary || progress.phase || ''))),
+        h('div', { key: 'bar', className: 'f34-bar' },
+          h('div', {
+            className: 'f34-bar-fill'
+              + (percent === null && running ? ' indeterminate' : ''),
+            style: { width: `${percent === null ? 0 : percent}%` },
+          })),
+      ];
       if (progress.stageSummary) {
-        children.push(h('p', { key: 'stages', className: 'f34-meta' },
+        statusBody.push(h('p', { key: 'stages', className: 'f34-meta' },
           progress.stageSummary));
       }
-      children.push(h('p', { key: 'phase', className: 'f34-phase' },
+      statusBody.push(h('p', { key: 'phase', className: 'f34-phase' },
         (progress.phase || 'Converting…')
         + (percent !== null
           ? ` — ${percent.toFixed(1).replace(/\.0$/, '')}%` : '')));
       if (elapsed) {
-        children.push(h('p', { key: 'meta', className: 'f34-meta' },
+        statusBody.push(h('p', { key: 'meta', className: 'f34-meta' },
           `${running ? 'Elapsed' : 'Took'}: ${elapsed}`));
-      }
-      if (progress.queue && progress.queue.length) {
-        children.push(h('ul', { key: 'queue', className: 'f34-queue' },
-          progress.queue.map((q) => h('li', { key: q.id },
-            q.label,
-            h('span', { className: 'st' }, q.status)))));
       }
       const warn = warningDisplay(progress.warnings);
       if (warn.count) {
-        children.push(h('div', { key: 'warn', className: 'f34-warnings' },
+        statusBody.push(h('div', { key: 'warn', className: 'f34-warnings' },
           warn.latest));
         if (warn.count > 1) {
-          children.push(h('details', { key: 'warn-all',
+          statusBody.push(h('details', { key: 'warn-all',
             className: 'f34-warnings' },
-            h('summary', null,
-              `All warnings (${warn.count})`),
+            h('summary', null, `All warnings (${warn.count})`),
             h('div', null, warn.all.join('\n'))));
         }
       }
       if ((progress.status === 'error' || progress.status === 'waiting')
         && progress.error) {
-        children.push(h('div', { key: 'error', className: 'f34-error' },
+        statusBody.push(h('div', { key: 'error', className: 'f34-error' },
           progress.error));
-      }
-      if (running || (progress.logLines && progress.logLines.length)) {
-        children.push(h('div', {
-          key: 'log', className: 'f34-log',
-          ref: (el) => { this.logEl = el; this.scrollLogToBottom(); },
-          onScroll: () => this.onLogScroll(),
-        }, (progress.logLines && progress.logLines.length)
-          ? progress.logLines.slice(-200).join('\n')
-          : 'Waiting for installer output…'));
       }
       const actions = [];
       if (running) {
@@ -28074,7 +28800,8 @@ function makeConversionProgressComponent(api) {
           title: progress.status === 'done'
             ? HELP_TEXTS.convertNow : HELP_TEXTS.retryConversion,
           onClick: () => convertNow(api),
-        }, progress.status === 'done' ? 'Convert now' : 'Retry conversion'));
+        }, progress.status === 'done'
+          ? 'Begin conversion' : 'Retry conversion'));
       }
       if (progress.logPath
         || (progress.logCandidates && progress.logCandidates.length)) {
@@ -28104,22 +28831,26 @@ function makeConversionProgressComponent(api) {
       actions.push(h('button', {
         key: 'refresh', className: 'btn btn-default',
         title: HELP_TEXTS.refreshConversion,
-        onClick: () => { refreshConversionStatus();
-          this.setState({ now: Date.now() }); },
+        onClick: doRefresh,
       }, 'Refresh'));
-      actions.push(h('button', {
-        key: 'back', className: 'btn btn-default',
-        title: HELP_TEXTS.back,
-        onClick: () => showMainPage(
-          api, progress.priorPage || F34_PAGE_ID),
-      }, 'Back'));
-      children.push(h('div',
+      statusBody.push(h('div',
         { key: 'actions', className: 'f34-actions' }, actions));
-      children.push(...statusSections());
-      return h('div', { className: 'f34-progress f34-scroll',
-        style: PAGE_SCROLL_STYLE },
-        h('div', { className: 'f34-progress-inner' },
-          h('style', { key: 'scroll-css' }, PAGE_SCROLL_CSS), children));
+      children.push(h('div',
+        { key: 'head', className: 'f34-card f34-head-card' },
+        statusBody));
+      if (progress.queue && progress.queue.length) {
+        children.push(h('div', { key: 'queue', className: 'f34-card' },
+          h('h3', null, 'Queue'),
+          h('ul', { className: 'f34-queue' },
+            progress.queue.map((q) => h('li', { key: q.id },
+              q.label,
+              h('span', { className: 'st' }, q.status))))));
+      }
+      if (!running) {
+        children.push(saveSection());
+        children.push(...statusSections(buildConversionStatus(api)));
+      }
+      return wrapLayout(children);
     }
   }
   return connect(
@@ -28128,6 +28859,8 @@ function makeConversionProgressComponent(api) {
         ...((((state.session || {})[GAME_ID]) || {}).progress || {}) },
       lastBaseRecord: (((((state.persistent || {})[GAME_ID]) || {})
         .conversionRecords || {}).base) || null,
+      consoleCollapsed: !!(((state.settings || {})[GAME_ID]) || {})
+        .conversionConsoleCollapsed,
     }),
     () => ({}),
 )(ConversionProgressPage);
@@ -28648,7 +29381,7 @@ function main(context) {
     'Import into Fallout 34',
     () => { importBridgeAction(api); }, f34Only);
   context.registerAction('mod-icons', 101, 'refresh', {},
-    'Convert now',
+    'Begin conversion',
     () => { convertNow(api); }, f34Only);
   context.registerAction('mod-icons', 102, 'check', {},
     'Check Fallout 34 setup',
@@ -28901,11 +29634,14 @@ function main(context) {
       }
       lastAutoDeployKey = '';
       invalidateHealthSnapshots();
+      // v0.5.14: deployment settled — recently converted list
+      // clears and the Converted mods dropdown collapses.
+      clearRecentConverted();
       if (resetInProgress) return Promise.resolve();
       // an earlier build: setup-phase deployment settles immediately --
       // no LOOT sort or profile-file write while the base
       // conversion is pending and this is not the explicit
-      // Convert now / Play deploy. The load order is recomputed
+      // Begin conversion / Play deploy. The load order is recomputed
       // when conversion actually runs; holding deployment here
       // stalls Vortex's collection phase walk and the optional
       // mods never start (live AE setup, an earlier build).
@@ -29202,7 +29938,13 @@ module.exports = {
     matchInstalledCollectionIdentity, syncUserCollectionRuleIdHints,
     userCollectionRuleKey, editableCollectionConfig,
     mergeEditableCollectionConfig, authoringRuleFromPortable,
-    makeOriginTableAttribute,
+    makeOriginTableAttribute, originSortValue, originDisplayLabel,
+    ORIGIN_FILTER_OPTIONS, ORIGIN_FILTER_STYLE, ORIGIN_FILTER_FIELD_STYLE,
+    ORIGIN_FILTER_MENU_STYLE, ORIGIN_FILTER_OPTION_STYLE,
+    ORIGIN_FILTER_OPTION_ACTIVE_STYLE, OriginFilterDropdown,
+    OriginFilterComponent, loadReactSelect,
+    originFilterMatches,
+    makeOriginTableFilter,
     COLLECTION_WIZARD_DEFAULTS, normalizeCollectionWizardSettings,
     normalizeExternalCollectionEntry, cleanModInstructions,
     safePathSegment, collectionNameProblem, containedPath,
@@ -29372,7 +30114,7 @@ module.exports = {
     normalizeStoredLoadOrder,
     LOAD_ORDER_USAGE_INSTRUCTIONS,
     modOrigin,
-    makeOriginTableAttribute,
+    makeOriginTableAttribute, originSortValue, originDisplayLabel,
     pluginOwnerMap,
     scanDataPlugins,
     buildCurrentLoadOrderEntries,
@@ -29421,6 +30163,7 @@ module.exports = {
     enforceMasterOrderNames,
     correctLoadOrderEntries,
     buildConversionStatusData, warningDisplay, refreshConversionStatus,
+    refreshedProgress, refreshConversionPage,
     OPTIONAL_COMPONENT_PREREQUISITES, optionalPrerequisiteEntries,
     optionalPrerequisiteTag, optionalDependencyRules,
     stampOptionalPrerequisiteTags, syncOptionalDependencyRules,
@@ -29471,6 +30214,8 @@ module.exports = {
     formatElapsed,
     beginConversionUi,
     finishConversionUi,
+    noteRecentConverted, clearRecentConverted, getRecentConverted,
+    convertedSectionView, shouldAutoOpenConsole, beginConversionUi,
     noteConversionLine,
     makeLogTailer,
     resetConversionLogBuffer,
@@ -29479,7 +30224,7 @@ module.exports = {
     spawnAndWait, hiddenConsoleCommand, mergeEnvCaseInsensitive,
     killProcessTree,
     requestCancelConversion,
-    makeConversionProgressComponent,
+    makeConversionProgressComponent, validateSaveFilePath, fallout34SaveDir, saveDestinationDir, uniqueSavePath, buildSaveConvertArgs, convertSaveFile,
     makeStartHook,
     convertNow,
     playBlockReason,

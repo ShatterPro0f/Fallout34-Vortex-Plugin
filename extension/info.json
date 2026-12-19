@@ -1,7 +1,7 @@
 {
   "id": "fallout34-support",
   "author": "ShatterPro0f",
-  "description": "Adds Fallout 34 (Cobalt Mods' Fallout 3 + New Vegas conversion for Fallout 4) as a separate game in Vortex, with guided setup, mod conversion on Play or Convert now, a Load Order tab, LOOT sorting, and player collections. Beta.",
+  "description": "Adds Fallout 34 (Cobalt Mods' Fallout 3 + New Vegas conversion for Fallout 4) as a separate game in Vortex, with guided setup, mod conversion on Play or Begin conversion, a Load Order tab, LOOT sorting, and player collections. Beta.",
   "name": "Fallout 34 Support",
-  "version": "0.5.11"
+  "version": "0.5.20"
 }
